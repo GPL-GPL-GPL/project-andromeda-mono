@@ -19,6 +19,7 @@ function mission(overrides: Partial<Mission> = {}): Mission {
     eventStreamId: "es-1",
     reviewBundleId: null,
     memoryLinkIds: [],
+    lastTurnAt: null,
     ...overrides
   };
 }

@@ -16,7 +16,8 @@ const baseMission: Mission = {
   status: "running",
   eventStreamId: "stream-api",
   reviewBundleId: null,
-  memoryLinkIds: []
+  memoryLinkIds: [],
+  lastTurnAt: null
 };
 
 function streamingResponse(chunks: readonly string[]): Response {

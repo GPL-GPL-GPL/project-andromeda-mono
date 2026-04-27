@@ -247,6 +247,7 @@ function runtimeIdentityTokenPath(runtime: WorkerRuntime): string {
     case "codex-cli":
       return "runtimeIdentity.codexWorker";
     case "claude-code-cli":
+    case "andromeda-agent":
       return "runtimeIdentity.claudeWorker";
     case "openai-api":
     case "anthropic-api":

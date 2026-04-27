@@ -35,11 +35,16 @@ const STALE_PRELOAD_MESSAGE =
   "preload bundle is likely stale. Stop the dev server (Ctrl+C in the npm run dev " +
   "terminal) and restart it to rebuild the preload from current source.";
 
+/**
+ * Runtimes selectable in the composer dropdown. `claude-code-cli` and
+ * `anthropic-api` are deprecated (Claude Agent SDK supersedes them) and no
+ * longer offered for new missions, but their RUNTIME_LABELS entries below
+ * stay so existing mission rows still render a friendly label.
+ */
 const RUNTIMES: readonly WorkerRuntime[] = [
+  "andromeda-agent",
   "codex-cli",
-  "claude-code-cli",
-  "openai-api",
-  "anthropic-api"
+  "openai-api"
 ];
 
 const ROLES: readonly WorkerRole[] = [
@@ -57,10 +62,11 @@ const SANDBOX_MODES: readonly Mission["sandboxMode"][] = [
 ];
 
 const RUNTIME_LABELS: Readonly<Record<WorkerRuntime, string>> = {
+  "andromeda-agent": "Andromeda Agent",
   "codex-cli": "Codex CLI",
-  "claude-code-cli": "Claude Code CLI",
   "openai-api": "OpenAI API",
-  "anthropic-api": "Anthropic API"
+  "claude-code-cli": "Claude Code CLI (legacy)",
+  "anthropic-api": "Anthropic API (legacy)"
 };
 
 function buildPanelStyle(): CSSProperties {

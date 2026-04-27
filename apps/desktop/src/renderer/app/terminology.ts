@@ -106,6 +106,11 @@ export const ANDROMEDA_TERMS = {
     title: "Running",
     body: "Worker is actively executing inside the worktree. The active-mission ring shows on the target star."
   },
+  "missionStatus:awaiting": {
+    category: "missionStatus",
+    title: "Awaiting",
+    body: "Agent finished its turn and is parked at the planet awaiting a follow-up. Use the inline composer to send another instruction, or click Complete to bring the agent home."
+  },
   "missionStatus:reviewing": {
     category: "missionStatus",
     title: "Reviewing",

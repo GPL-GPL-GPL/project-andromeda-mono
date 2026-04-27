@@ -48,7 +48,8 @@ const baseMission: Mission = {
   status: "running",
   eventStreamId: "stream-1",
   reviewBundleId: null,
-  memoryLinkIds: []
+  memoryLinkIds: [],
+  lastTurnAt: null
 };
 
 // Hoisted refs so vi.mock factories can reach them.

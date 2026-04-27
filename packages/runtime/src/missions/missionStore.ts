@@ -3,18 +3,25 @@ import { randomUUID } from "node:crypto";
 import type { Mission, MissionStatus, WorkerRole, WorkerRuntime } from "@andromeda/shared/domain/types";
 
 /**
- * Lifecycle transitions for `Mission.status`. The only real data exported by the Phase 3 scaffold.
+ * Lifecycle transitions for `Mission.status`.
  *
- * Rationale: matches the lifecycle controls (stop/rerun/pause/interject) in step 63 and the
- * review loop in Phase 4. `reviewing -> running` allows rerun-after-review without inventing
- * a new state. `complete` and `cancelled` are terminal.
+ * `running -> awaiting` is the SDK-backed parked-between-turns terminus:
+ * the model emitted `end_turn` and the agent waits at the planet for a
+ * follow-up. `running -> complete` is retained for legacy one-shot CLI
+ * adapters (codex, openai) that auto-promote on subprocess exit.
+ *
+ * The "ship orbits until the user explicitly says complete" guarantee for
+ * SDK missions is enforced at the *adapter* layer (the SDK adapter picks
+ * `awaiting`, not `complete`, on turn end), not at the transition table
+ * layer. `awaiting -> complete` is the explicit-user-action path.
  */
 export const validMissionTransitions = {
   draft: ["planned", "cancelled"],
   planned: ["running", "cancelled"],
-  running: ["reviewing", "blocked", "cancelled", "complete"],
+  running: ["awaiting", "reviewing", "blocked", "cancelled", "complete"],
+  awaiting: ["running", "complete", "cancelled", "blocked"],
   reviewing: ["running", "complete", "blocked", "cancelled"],
-  blocked: ["running", "cancelled"],
+  blocked: ["running", "awaiting", "cancelled"],
   complete: [],
   cancelled: []
 } as const satisfies Readonly<Record<MissionStatus, readonly MissionStatus[]>>;
@@ -71,7 +78,8 @@ export class InMemoryMissionStore implements MissionStore {
       status: "draft",
       eventStreamId,
       reviewBundleId: null,
-      memoryLinkIds: input.memoryLinkIds ?? []
+      memoryLinkIds: input.memoryLinkIds ?? [],
+      lastTurnAt: null
     };
 
     this.missions.set(id, mission);

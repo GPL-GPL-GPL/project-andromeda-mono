@@ -30,6 +30,7 @@ const verticalPadding = 18;
 export const runtimeIdentityTokenPaths: Readonly<Record<WorkerRuntime, string>> = {
   "codex-cli": "runtimeIdentity.codexWorker",
   "claude-code-cli": "runtimeIdentity.claudeWorker",
+  "andromeda-agent": "runtimeIdentity.claudeWorker",
   "openai-api": "runtimeIdentity.apiWorker",
   "anthropic-api": "runtimeIdentity.apiWorker"
 };

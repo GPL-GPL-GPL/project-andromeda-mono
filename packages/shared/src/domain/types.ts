@@ -87,7 +87,40 @@ export interface ProjectStar {
   readonly usageLedgerIds: readonly string[];
 }
 
-export type WorkerRuntime = "codex-cli" | "claude-code-cli" | "openai-api" | "anthropic-api";
+/**
+ * Available worker runtimes. `andromeda-agent` is the in-process Claude Agent
+ * SDK harness (recommended; supports follow-ups + persistent sessions).
+ *
+ * `claude-code-cli` and `anthropic-api` are deprecated legacy values retained
+ * only for DB back-compat with older mission rows. New missions cannot select
+ * them; the composer dropdown drops them. Spawn attempts surface a structured
+ * error pointing at `andromeda-agent`.
+ */
+export type WorkerRuntime =
+  | "codex-cli"
+  | "openai-api"
+  | "andromeda-agent"
+  /** @deprecated replaced by `andromeda-agent` (Claude Agent SDK). DB read-only. */
+  | "claude-code-cli"
+  /** @deprecated replaced by `andromeda-agent` (Claude Agent SDK). DB read-only. */
+  | "anthropic-api";
+
+/**
+ * Runtime IDs that the composer can offer for new missions. Excludes the two
+ * deprecated values above; legacy missions retain their original runtime in
+ * the DB but cannot be re-spawned with it.
+ */
+export const SELECTABLE_WORKER_RUNTIMES: readonly WorkerRuntime[] = [
+  "andromeda-agent",
+  "codex-cli",
+  "openai-api"
+];
+
+/**
+ * Runtime IDs that support interactive follow-ups (sendPrompt). Other runtimes
+ * stay one-shot — the renderer disables the follow-up composer for them.
+ */
+export const FOLLOW_UP_CAPABLE_RUNTIMES: readonly WorkerRuntime[] = ["andromeda-agent"];
 export type WorkerProvider = "openai" | "anthropic" | "local";
 export type WorkerRole = "architect" | "implementer" | "reviewer" | "researcher" | "operator";
 export type WorkerStatus = "idle" | "planning" | "running" | "blocked" | "stopped" | "complete";
@@ -106,7 +139,22 @@ export interface WorkerUnit {
   readonly safetyPolicyId: string;
 }
 
-export type MissionStatus = "draft" | "planned" | "running" | "reviewing" | "blocked" | "complete" | "cancelled";
+/**
+ * `awaiting` is the parked-between-turns state for SDK-backed missions. The
+ * agent has finished a turn but the user has not yet marked the mission
+ * complete; the orbiting ship stays at the planet awaiting follow-up. Only
+ * `mission.complete` (explicit user action) can move a mission from
+ * `awaiting` to `complete`.
+ */
+export type MissionStatus =
+  | "draft"
+  | "planned"
+  | "running"
+  | "awaiting"
+  | "reviewing"
+  | "blocked"
+  | "complete"
+  | "cancelled";
 
 export interface Mission {
   readonly id: string;
@@ -120,6 +168,13 @@ export interface Mission {
   readonly eventStreamId: string;
   readonly reviewBundleId: string | null;
   readonly memoryLinkIds: readonly string[];
+  /**
+   * ISO timestamp of the most recent SDK turn boundary (model emitted
+   * `end_turn` or the user sent a new follow-up). `null` until the first
+   * turn completes. Drives "X ago" rendering in the mission row + ordering
+   * in the renderer's mission list.
+   */
+  readonly lastTurnAt: string | null;
 }
 
 export type AndromedaEventKind =
