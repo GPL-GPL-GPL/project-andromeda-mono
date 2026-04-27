@@ -289,12 +289,18 @@ export class MissionIpc {
       });
       void recordedAlloc;
 
+      // 3a. Persist the allocated worktreePath onto the mission record so
+      // the renderer's mission row shows Open/Merge/Discard buttons (those
+      // affordances key off `mission.worktreePath !== null`). Without this,
+      // the row stays in its "Resolved" branch even while the worktree is
+      // live on disk and the user has no way to merge the agent's work.
+      const missionWithWorktree = await this.deps.missionStore.setWorktreePath(
+        runningMission.id,
+        allocation.path
+      );
+
       // 4. Spawn the runtime adapter.
       const adapter = this.deps.runtimeRegistry.get(runningMission.runtime);
-      const missionWithWorktree: Mission = {
-        ...runningMission,
-        worktreePath: allocation.path
-      };
       const worker = await adapter.spawn(missionWithWorktree);
       await this.recordAudit(auditEntries, {
         missionId: runningMission.id,

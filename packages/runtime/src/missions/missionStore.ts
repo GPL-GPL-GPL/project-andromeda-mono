@@ -48,6 +48,15 @@ export interface MissionStore {
   get(id: string): Promise<Mission | null>;
   list(filter: MissionFilter): Promise<readonly Mission[]>;
   transition(id: string, nextStatus: MissionStatus): Promise<Mission>;
+  /**
+   * Update the worktreePath on an existing mission record. Called from
+   * `mission:start` after the WorktreeManager allocates a fresh worktree
+   * so the renderer's mission row picks up Open/Merge/Discard affordances
+   * (which key off `worktreePath !== null`). Without this update the
+   * store keeps the create-time `null` and the row falls into its
+   * "Resolved" branch even while the worktree is live on disk.
+   */
+  setWorktreePath(id: string, path: string | null): Promise<Mission>;
 }
 
 /**
@@ -123,6 +132,19 @@ export class InMemoryMissionStore implements MissionStore {
     }
 
     const updated: Mission = { ...existing, status: nextStatus };
+    this.missions.set(id, updated);
+    return updated;
+  }
+
+  public async setWorktreePath(id: string, path: string | null): Promise<Mission> {
+    const existing = this.missions.get(id);
+    if (existing === undefined) {
+      throw new Error(`MissionStore.setWorktreePath: no mission with id "${id}".`);
+    }
+    if (existing.worktreePath === path) {
+      return existing;
+    }
+    const updated: Mission = { ...existing, worktreePath: path };
     this.missions.set(id, updated);
     return updated;
   }
