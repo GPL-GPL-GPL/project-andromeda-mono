@@ -27,6 +27,7 @@ import {
 import { useFirstRunState, type FirstRunCatalogPort } from "./firstRunState";
 import { MissionsTab } from "./MissionsTab";
 import { Onboarding, type OnboardingProps } from "./Onboarding";
+import { TermTooltip } from "./TermTooltip";
 import { toProjectStar } from "./toProjectStar";
 import "./App.css";
 
@@ -810,18 +811,19 @@ function MainShell(props: MainShellProps): ReactElement {
             {(["catalog", "missions", "observatory"] as const).map((tab) => {
               const isActive = tab === activeTab;
               return (
-                <button
-                  key={tab}
-                  type="button"
-                  data-tab={tab}
-                  data-active={isActive}
-                  onClick={() => {
-                    setActiveTab(tab);
-                  }}
-                  style={buildTabButtonStyle(isActive)}
-                >
-                  {tab}
-                </button>
+                <TermTooltip key={tab} term={`tab:${tab}` as const}>
+                  <button
+                    type="button"
+                    data-tab={tab}
+                    data-active={isActive}
+                    onClick={() => {
+                      setActiveTab(tab);
+                    }}
+                    style={buildTabButtonStyle(isActive)}
+                  >
+                    {tab}
+                  </button>
+                </TermTooltip>
               );
             })}
           </div>
@@ -862,7 +864,20 @@ function MainShell(props: MainShellProps): ReactElement {
                         >
                           <span style={buildProjectNameStyle()}>{entry.name}</span>
                           <span style={buildProjectMetaStyle()}>
-                            {stackTokens || "unknown stack"} · {locFormatted} LOC · {entry.lifecycle}
+                            {stackTokens || "unknown stack"} · {locFormatted} LOC ·{" "}
+                            <TermTooltip
+                              term={`lifecycle:${entry.lifecycle}` as const}
+                              placement="top"
+                            >
+                              <span
+                                tabIndex={0}
+                                onClick={(event) => event.stopPropagation()}
+                                onKeyDown={(event) => event.stopPropagation()}
+                                style={{ textDecoration: "underline dotted", cursor: "help" }}
+                              >
+                                {entry.lifecycle}
+                              </span>
+                            </TermTooltip>
                           </span>
                         </li>
                       );

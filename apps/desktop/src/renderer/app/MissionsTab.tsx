@@ -16,6 +16,9 @@ import type {
 } from "@andromeda/shared/domain/types";
 import type { MissionPreviewGitInitResponsePayload } from "@andromeda/shared/ipc/missionChannels";
 
+import { TermTooltip } from "./TermTooltip";
+import { getTermByCategoryValue } from "./terminology";
+
 const MISSION_REFRESH_INTERVAL_MS = 2000;
 
 const RUNTIMES: readonly WorkerRuntime[] = [
@@ -445,6 +448,7 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                 </option>
               ))}
             </select>
+            <SelectionDescriptionLine category="runtime" value={runtime} />
           </label>
 
           <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -463,6 +467,7 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                 </option>
               ))}
             </select>
+            <SelectionDescriptionLine category="role" value={role} />
           </label>
         </div>
 
@@ -482,6 +487,7 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
               </option>
             ))}
           </select>
+          <SelectionDescriptionLine category="sandbox" value={sandboxMode} />
         </label>
 
         <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -553,7 +559,12 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                 >
                   <span style={{ fontSize: "0.86rem", fontWeight: 600 }}>{targetName}</span>
                   <span style={buildMissionMetaStyle()}>
-                    {mission.runtime} · {mission.role} · {mission.sandboxMode} · {mission.status}
+                    {mission.runtime} · {mission.role} · {mission.sandboxMode} ·{" "}
+                    <TermTooltip term={`missionStatus:${mission.status}` as const} placement="top">
+                      <span tabIndex={0} style={{ textDecoration: "underline dotted", cursor: "help" }}>
+                        {mission.status}
+                      </span>
+                    </TermTooltip>
                   </span>
                   <span style={{ ...buildMissionMetaStyle(), opacity: 0.85 }}>{promptPreview}</span>
                 </li>
@@ -574,6 +585,37 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
  */
 function isNotGitRepoError(rawError: string): boolean {
   return /is not a git repository/iu.test(rawError);
+}
+
+/**
+ * Live description shown directly below a select. Reads from the
+ * terminology dictionary so meaning is one source-of-truth across
+ * tooltips + inline text. Renders nothing when no entry matches the
+ * value (e.g. an unknown role from a future enum extension).
+ */
+function SelectionDescriptionLine(props: {
+  readonly category: "role" | "runtime" | "sandbox";
+  readonly value: string;
+}): ReactElement | null {
+  const term = getTermByCategoryValue(props.category, props.value);
+  if (term === null) {
+    return null;
+  }
+  return (
+    <span
+      data-component="andromeda-selection-description"
+      data-category={props.category}
+      data-value={props.value}
+      style={{
+        fontSize: "0.74rem",
+        color: readDesignTokenValue("appChrome.textSecondary"),
+        lineHeight: 1.45,
+        marginTop: "2px"
+      }}
+    >
+      {term.body}
+    </span>
+  );
 }
 
 interface GitInitAffordanceProps {
