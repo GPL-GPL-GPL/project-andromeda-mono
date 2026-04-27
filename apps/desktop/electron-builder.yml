@@ -1,0 +1,28 @@
+appId: com.gabrielperezlopez.andromeda
+productName: Andromeda
+copyright: Copyright (c) 2026 Gabriel Perez-Lopez
+directories:
+  output: out/installer
+  buildResources: build
+files:
+  - out/main/**/*
+  - out/preload/**/*
+  - out/renderer/**/*
+  - node_modules/sql.js/dist/**/*
+  - package.json
+asar: true
+asarUnpack:
+  - node_modules/sql.js/dist/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  signtoolOptions:
+    publisherName: Gabriel Perez-Lopez
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
