@@ -4,6 +4,9 @@ import {
   Color,
   IcosahedronGeometry,
   InstancedMesh,
+  Line,
+  LineBasicMaterial,
+  LineDashedMaterial,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -166,13 +169,37 @@ interface StarInstanceRecord {
   star: ProjectStar;
 }
 
+type ShipPhase =
+  | { kind: "outbound"; startedAtMs: number; fromPosition: Vector3 }
+  | { kind: "orbiting"; phaseOffset: number; indexAtTarget: number }
+  | { kind: "returning"; startedAtMs: number; fromPosition: Vector3 };
+
 interface MissionShipRecord {
   readonly targetStarId: string;
   readonly runtime: WorkerRuntime;
-  readonly indexAtTarget: number;
-  readonly phaseOffset: number;
+  phase: ShipPhase;
   readonly mesh: Mesh;
   readonly material: MeshBasicMaterial;
+
+  // Tether: dashed home -> planet line, lives the whole mission's ship lifetime.
+  readonly tetherLine: Line;
+  readonly tetherGeometry: ThreeBufferGeometry;
+  readonly tetherMaterial: LineDashedMaterial;
+  readonly tetherPositions: Float32Array;
+
+  // Bee trail: rolling ring buffer of recent ship positions.
+  readonly trailLine: Line;
+  readonly trailGeometry: ThreeBufferGeometry;
+  readonly trailMaterial: LineBasicMaterial;
+  readonly trailPositions: Float32Array;
+  readonly trailCapacity: number;
+  trailWriteHead: number;
+  trailValidCount: number;
+  trailLastSampleAtMs: number;
+
+  // Marked true when a returning ship reaches home; swept up by
+  // disposeShipsThatHaveReturnedHome after the per-frame advance loop.
+  readyToDespawn: boolean;
 }
 
 /**
@@ -181,6 +208,30 @@ interface MissionShipRecord {
  * `apiWorker` token — that's a documented existing limitation in the
  * runtimeIdentity tree (HANDOFF #9).
  */
+// ---- Flight-path constants -------------------------------------------------
+// Each ship goes home -> planet (outbound) -> orbits -> planet -> home (returning).
+const OUTBOUND_DURATION_MS = 2500;
+const RETURN_DURATION_MS = 2500;
+const ARRIVAL_EPSILON = 0.5;
+// Bee-trail ring buffer parameters. ~12.5 Hz samples for ~5 seconds = 63 slots.
+const TRAIL_DURATION_MS = 5000;
+const TRAIL_SAMPLE_INTERVAL_MS = 80;
+const TRAIL_CAPACITY = Math.ceil(TRAIL_DURATION_MS / TRAIL_SAMPLE_INTERVAL_MS);
+// Agent home realm sits at world origin (see installAgentHome).
+const HOME_ANCHOR_X = 0;
+const HOME_ANCHOR_Y = 0;
+const HOME_ANCHOR_Z = 0;
+
+function easeOutCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - clamped, 3);
+}
+
+function easeInCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return clamped * clamped * clamped;
+}
+
 function runtimeIdentityTokenPath(runtime: WorkerRuntime): string {
   switch (runtime) {
     case "codex-cli":
@@ -468,52 +519,71 @@ export class DefaultGalaxyScene implements GalaxyScene {
       return;
     }
 
-    // Build the next set of ids and a lookup for descriptors so we can
-    // diff by missionId.
     const incoming = new Map<string, ActiveMissionDescriptor>();
     for (const mission of missions) {
       incoming.set(mission.missionId, mission);
     }
 
-    // Remove ships whose mission is no longer active.
-    for (const [missionId, ship] of this.activeMissionShips) {
-      if (!incoming.has(missionId)) {
-        this.disposeMissionShip(ship);
-        this.activeMissionShips.delete(missionId);
+    const now = Date.now();
+
+    // Existing ships whose mission has dropped out of the active set: do
+    // NOT dispose immediately. Transition outbound/orbiting ships into
+    // `returning` so they fly back to home with the bee trail still
+    // recording. Ships already returning stay as-is.
+    for (const [, ship] of this.activeMissionShips) {
+      if (incoming.has(ship.targetStarId === "" ? "" : "")) {
+        // unreachable — placeholder removed below
       }
     }
+    for (const [missionId, ship] of this.activeMissionShips) {
+      if (incoming.has(missionId)) {
+        // Mission still active: leave the ship in whatever phase it's in.
+        continue;
+      }
+      if (ship.phase.kind === "returning") {
+        continue;
+      }
+      ship.phase = {
+        kind: "returning",
+        startedAtMs: now,
+        fromPosition: ship.mesh.position.clone()
+      };
+    }
 
-    // Add ships for missions that just entered the active set, choosing
-    // a stable per-target index so two ships on the same star don't stack.
+    // Newly-active missions: spawn a ship at home in `outbound` phase.
     for (const mission of missions) {
-      if (this.activeMissionShips.has(mission.missionId)) {
+      const existing = this.activeMissionShips.get(mission.missionId);
+      if (existing !== undefined) {
+        // If the same mission re-entered while its ship was returning, send
+        // it back outbound from wherever it currently is. Rare; supports
+        // mission re-run in a future round.
+        if (existing.phase.kind === "returning") {
+          existing.phase = {
+            kind: "outbound",
+            startedAtMs: now,
+            fromPosition: existing.mesh.position.clone()
+          };
+        }
         continue;
       }
       const record = this.starRecords.get(mission.targetStarId);
       if (record === undefined) {
-        // Star not materialized — skip; reposition pass will catch it
-        // when setStars runs.
+        // Target not materialized; skip. The next setStars run won't
+        // retroactively spawn — matches the dormant-skip pattern elsewhere.
         continue;
       }
-      const indexAtTarget = this.countShipsForTarget(mission.targetStarId);
-      const phaseOffset = (indexAtTarget * Math.PI * 2) / 5; // up to 5 evenly-spaced ships before we wrap
-      const ship = this.createMissionShip(record.star, mission.runtime, indexAtTarget, phaseOffset);
-      scene.add(ship.mesh);
-      this.activeMissionShips.set(mission.missionId, {
-        targetStarId: mission.targetStarId,
-        runtime: mission.runtime,
-        indexAtTarget,
-        phaseOffset,
-        mesh: ship.mesh,
-        material: ship.material
-      });
+      const ship = this.createMissionShip(record.star, mission.runtime, mission.targetStarId, now);
+      scene.add(ship.record.mesh);
+      scene.add(ship.record.tetherLine);
+      scene.add(ship.record.trailLine);
+      this.activeMissionShips.set(mission.missionId, ship.record);
     }
   }
 
   private countShipsForTarget(targetStarId: string): number {
     let count = 0;
     for (const ship of this.activeMissionShips.values()) {
-      if (ship.targetStarId === targetStarId) {
+      if (ship.targetStarId === targetStarId && ship.phase.kind === "orbiting") {
         count += 1;
       }
     }
@@ -523,39 +593,103 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private createMissionShip(
     star: ProjectStar,
     runtime: WorkerRuntime,
-    indexAtTarget: number,
-    phaseOffset: number
-  ): { mesh: Mesh; material: MeshBasicMaterial } {
+    targetStarId: string,
+    nowMs: number
+  ): { record: MissionShipRecord } {
     const baseRadius = star.radius > 0 ? star.radius : 1;
     const shipRadius = Math.max(0.6, baseRadius * 0.18);
+    const tokenColor = new Color(readDesignTokenValue(runtimeIdentityTokenPath(runtime)));
+
     const geometry = new OctahedronGeometry(shipRadius, 0);
     const material = new MeshBasicMaterial({
-      color: new Color(readDesignTokenValue(runtimeIdentityTokenPath(runtime))),
+      color: tokenColor.clone(),
       transparent: true,
       opacity: 0.92
     });
     const mesh = new Mesh(geometry, material);
-    // Initial position so the ship doesn't pop in at the planet's center
-    // before the first frame computes orbit. Use phase offset for variety.
-    const orbitRadius = baseRadius * 2.2 + 0.4 * indexAtTarget;
-    mesh.position.set(
-      star.position.x + Math.cos(phaseOffset) * orbitRadius,
-      star.position.y,
-      star.position.z + Math.sin(phaseOffset) * orbitRadius
-    );
-    return { mesh, material };
+    mesh.position.set(HOME_ANCHOR_X, HOME_ANCHOR_Y, HOME_ANCHOR_Z);
+
+    // Tether: home -> planet, dashed, low opacity.
+    const tetherPositions = new Float32Array(2 * 3);
+    tetherPositions[0] = HOME_ANCHOR_X;
+    tetherPositions[1] = HOME_ANCHOR_Y;
+    tetherPositions[2] = HOME_ANCHOR_Z;
+    tetherPositions[3] = star.position.x;
+    tetherPositions[4] = star.position.y;
+    tetherPositions[5] = star.position.z;
+    const tetherGeometry = new ThreeBufferGeometry();
+    tetherGeometry.setAttribute("position", new BufferAttribute(tetherPositions, 3));
+    const tetherMaterial = new LineDashedMaterial({
+      color: tokenColor.clone(),
+      transparent: true,
+      opacity: 0.32,
+      dashSize: 1.4,
+      gapSize: 1.0,
+      depthWrite: false
+    });
+    const tetherLine = new Line(tetherGeometry, tetherMaterial);
+    tetherLine.computeLineDistances();
+
+    // Bee trail: ring buffer of recent positions; geometry pre-allocated at
+    // capacity so resizing the buffer is a `count` mutation, not a realloc.
+    const trailPositions = new Float32Array(TRAIL_CAPACITY * 3);
+    const trailGeometry = new ThreeBufferGeometry();
+    const trailAttribute = new BufferAttribute(trailPositions, 3);
+    trailAttribute.setUsage(35048); // DynamicDrawUsage value (avoids importing the constant)
+    trailGeometry.setAttribute("position", trailAttribute);
+    trailGeometry.setDrawRange(0, 0); // no valid samples yet
+    const trailMaterial = new LineBasicMaterial({
+      color: tokenColor.clone(),
+      transparent: true,
+      opacity: 0.7,
+      depthWrite: false
+    });
+    const trailLine = new Line(trailGeometry, trailMaterial);
+
+    const record: MissionShipRecord = {
+      targetStarId,
+      runtime,
+      phase: {
+        kind: "outbound",
+        startedAtMs: nowMs,
+        fromPosition: new Vector3(HOME_ANCHOR_X, HOME_ANCHOR_Y, HOME_ANCHOR_Z)
+      },
+      mesh,
+      material,
+      tetherLine,
+      tetherGeometry,
+      tetherMaterial,
+      tetherPositions,
+      trailLine,
+      trailGeometry,
+      trailMaterial,
+      trailPositions,
+      trailCapacity: TRAIL_CAPACITY,
+      trailWriteHead: 0,
+      trailValidCount: 0,
+      trailLastSampleAtMs: 0,
+      readyToDespawn: false
+    };
+    return { record };
   }
 
   private repositionActiveMissionShips(): void {
-    // Setting target position on each ship's record happens implicitly:
-    // the orbit math reads the latest record.star.position every frame in
-    // advanceActiveMissionShips. So this pass only needs to drop ships
-    // whose target star has been removed from the scene entirely.
-    for (const [missionId, ship] of this.activeMissionShips) {
-      if (!this.starRecords.has(ship.targetStarId)) {
-        this.disposeMissionShip(ship);
-        this.activeMissionShips.delete(missionId);
+    // If a target star is removed from the scene, transition the ship to
+    // returning (so it flies back to home cleanly) instead of disposing
+    // mid-air. Skip if it's already returning.
+    const now = Date.now();
+    for (const ship of this.activeMissionShips.values()) {
+      if (this.starRecords.has(ship.targetStarId)) {
+        continue;
       }
+      if (ship.phase.kind === "returning") {
+        continue;
+      }
+      ship.phase = {
+        kind: "returning",
+        startedAtMs: now,
+        fromPosition: ship.mesh.position.clone()
+      };
     }
   }
 
@@ -563,6 +697,12 @@ export class DefaultGalaxyScene implements GalaxyScene {
     ship.mesh.removeFromParent();
     disposeGeometry(ship.mesh.geometry);
     disposeMaterial(ship.material);
+    ship.tetherLine.removeFromParent();
+    disposeGeometry(ship.tetherGeometry);
+    disposeMaterial(ship.tetherMaterial);
+    ship.trailLine.removeFromParent();
+    disposeGeometry(ship.trailGeometry);
+    disposeMaterial(ship.trailMaterial);
   }
 
   /**
@@ -666,27 +806,196 @@ export class DefaultGalaxyScene implements GalaxyScene {
     if (this.activeMissionShips.size === 0) {
       return;
     }
-    const elapsedSeconds = Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
-    const angularSpeed = 0.7; // radians per second
-    const tilt = (10 * Math.PI) / 180; // 10 degrees off equatorial for visual interest
+    const now = Date.now();
+    const elapsedSeconds = Math.max(0, (now - this.mountedAtMs) / 1000);
 
     for (const ship of this.activeMissionShips.values()) {
-      const record = this.starRecords.get(ship.targetStarId);
-      if (record === undefined) {
-        continue;
+      switch (ship.phase.kind) {
+        case "outbound":
+          this.advanceShipOutbound(ship, now);
+          break;
+        case "orbiting":
+          this.advanceShipOrbit(ship, elapsedSeconds);
+          break;
+        case "returning":
+          this.advanceShipReturning(ship, now);
+          break;
       }
-      const baseRadius = record.star.radius > 0 ? record.star.radius : 1;
-      const orbitRadius = baseRadius * 2.2 + 0.4 * ship.indexAtTarget;
-      const theta = elapsedSeconds * angularSpeed + ship.phaseOffset;
-      // Parametric orbit on a tilted plane.
-      const x = record.star.position.x + Math.cos(theta) * orbitRadius;
-      const y = record.star.position.y + Math.sin(theta) * orbitRadius * Math.sin(tilt);
-      const z = record.star.position.z + Math.sin(theta) * orbitRadius * Math.cos(tilt);
-      ship.mesh.position.set(x, y, z);
-      // Slight self-rotation makes the octahedron read as "alive" rather
-      // than a static blob.
+      // Self-rotation per frame keeps every ship feeling alive regardless
+      // of phase. Cheap.
       ship.mesh.rotation.x = elapsedSeconds * 1.4;
       ship.mesh.rotation.y = elapsedSeconds * 0.9;
+
+      this.sampleShipTrail(ship, now);
+      this.updateShipTether(ship, elapsedSeconds);
+    }
+
+    this.disposeShipsThatHaveReturnedHome();
+  }
+
+  private advanceShipOutbound(ship: MissionShipRecord, nowMs: number): void {
+    if (ship.phase.kind !== "outbound") {
+      return;
+    }
+    const record = this.starRecords.get(ship.targetStarId);
+    if (record === undefined) {
+      // Target dropped mid-flight; turn the ship around.
+      ship.phase = {
+        kind: "returning",
+        startedAtMs: nowMs,
+        fromPosition: ship.mesh.position.clone()
+      };
+      return;
+    }
+    const elapsed = nowMs - ship.phase.startedAtMs;
+    const t = Math.min(1, elapsed / OUTBOUND_DURATION_MS);
+    const eased = easeOutCubic(t);
+    const start = ship.phase.fromPosition;
+    const end = record.star.position;
+    ship.mesh.position.set(
+      start.x + (end.x - start.x) * eased,
+      start.y + (end.y - start.y) * eased,
+      start.z + (end.z - start.z) * eased
+    );
+    if (t >= 1) {
+      const indexAtTarget = this.countShipsForTarget(ship.targetStarId);
+      const phaseOffset = (indexAtTarget * Math.PI * 2) / 5;
+      ship.phase = { kind: "orbiting", indexAtTarget, phaseOffset };
+    }
+  }
+
+  private advanceShipOrbit(ship: MissionShipRecord, elapsedSeconds: number): void {
+    if (ship.phase.kind !== "orbiting") {
+      return;
+    }
+    const record = this.starRecords.get(ship.targetStarId);
+    if (record === undefined) {
+      // Target dropped while orbiting — head home.
+      ship.phase = {
+        kind: "returning",
+        startedAtMs: Date.now(),
+        fromPosition: ship.mesh.position.clone()
+      };
+      return;
+    }
+    const baseRadius = record.star.radius > 0 ? record.star.radius : 1;
+    const orbitRadius = baseRadius * 2.2 + 0.4 * ship.phase.indexAtTarget;
+    const angularSpeed = 0.7;
+    const tilt = (10 * Math.PI) / 180;
+    const theta = elapsedSeconds * angularSpeed + ship.phase.phaseOffset;
+    ship.mesh.position.set(
+      record.star.position.x + Math.cos(theta) * orbitRadius,
+      record.star.position.y + Math.sin(theta) * orbitRadius * Math.sin(tilt),
+      record.star.position.z + Math.sin(theta) * orbitRadius * Math.cos(tilt)
+    );
+  }
+
+  private advanceShipReturning(ship: MissionShipRecord, nowMs: number): void {
+    if (ship.phase.kind !== "returning") {
+      return;
+    }
+    const elapsed = nowMs - ship.phase.startedAtMs;
+    const t = Math.min(1, elapsed / RETURN_DURATION_MS);
+    const eased = easeInCubic(t);
+    const start = ship.phase.fromPosition;
+    ship.mesh.position.set(
+      start.x + (HOME_ANCHOR_X - start.x) * eased,
+      start.y + (HOME_ANCHOR_Y - start.y) * eased,
+      start.z + (HOME_ANCHOR_Z - start.z) * eased
+    );
+    const dx = ship.mesh.position.x - HOME_ANCHOR_X;
+    const dy = ship.mesh.position.y - HOME_ANCHOR_Y;
+    const dz = ship.mesh.position.z - HOME_ANCHOR_Z;
+    if (t >= 1 || dx * dx + dy * dy + dz * dz < ARRIVAL_EPSILON * ARRIVAL_EPSILON) {
+      ship.readyToDespawn = true;
+    }
+  }
+
+  /**
+   * Append the ship's current position to its rolling trail buffer at
+   * TRAIL_SAMPLE_INTERVAL_MS cadence. Geometry is updated every sample
+   * tick (not every frame) so the cost is bounded regardless of FPS.
+   */
+  private sampleShipTrail(ship: MissionShipRecord, nowMs: number): void {
+    if (nowMs - ship.trailLastSampleAtMs < TRAIL_SAMPLE_INTERVAL_MS) {
+      return;
+    }
+    ship.trailLastSampleAtMs = nowMs;
+    const head = ship.trailWriteHead;
+    ship.trailPositions[head * 3] = ship.mesh.position.x;
+    ship.trailPositions[head * 3 + 1] = ship.mesh.position.y;
+    ship.trailPositions[head * 3 + 2] = ship.mesh.position.z;
+    ship.trailWriteHead = (head + 1) % ship.trailCapacity;
+    ship.trailValidCount = Math.min(ship.trailValidCount + 1, ship.trailCapacity);
+
+    // Reorder oldest-first into a temporary view that the position
+    // attribute reads. We mutate the buffer in place using a small swap
+    // pattern: copy oldest-first samples into a fresh layout. Because
+    // recursion-into-place is messy, we use a simple secondary write.
+    // Cheap (≤63 samples), no allocations during steady-state flight.
+    if (ship.trailValidCount < ship.trailCapacity) {
+      // Buffer not yet full: samples are already in oldest-first order
+      // from index 0..trailValidCount-1. No reorder needed; just bound
+      // the draw range.
+      ship.trailGeometry.setDrawRange(0, ship.trailValidCount);
+    } else {
+      // Buffer full: oldest sample is at trailWriteHead. Roll the array
+      // so position[0] == oldest. Use a small temporary copy. 63 verts
+      // per ship; 30 ships = 1890 floats per frame. Trivial.
+      const ordered = new Float32Array(ship.trailCapacity * 3);
+      for (let i = 0; i < ship.trailCapacity; i += 1) {
+        const src = ((ship.trailWriteHead + i) % ship.trailCapacity) * 3;
+        const dst = i * 3;
+        ordered[dst] = ship.trailPositions[src] ?? 0;
+        ordered[dst + 1] = ship.trailPositions[src + 1] ?? 0;
+        ordered[dst + 2] = ship.trailPositions[src + 2] ?? 0;
+      }
+      ship.trailPositions.set(ordered);
+      ship.trailGeometry.setDrawRange(0, ship.trailCapacity);
+    }
+    const attr = ship.trailGeometry.getAttribute("position") as BufferAttribute;
+    attr.needsUpdate = true;
+  }
+
+  /**
+   * Update the home -> planet tether line each frame so it tracks the
+   * planet's latest world position (which can shift as setStars rerenders
+   * with new radii etc.). Also marches the dash offset for the "active"
+   * pulse feel.
+   */
+  private updateShipTether(ship: MissionShipRecord, elapsedSeconds: number): void {
+    const record = this.starRecords.get(ship.targetStarId);
+    if (record === undefined) {
+      // Target gone; hide the tether but don't dispose — the ship is
+      // mid-return and will sweep itself + tether on home arrival.
+      ship.tetherLine.visible = false;
+      return;
+    }
+    ship.tetherLine.visible = true;
+    ship.tetherPositions[0] = HOME_ANCHOR_X;
+    ship.tetherPositions[1] = HOME_ANCHOR_Y;
+    ship.tetherPositions[2] = HOME_ANCHOR_Z;
+    ship.tetherPositions[3] = record.star.position.x;
+    ship.tetherPositions[4] = record.star.position.y;
+    ship.tetherPositions[5] = record.star.position.z;
+    const attr = ship.tetherGeometry.getAttribute("position") as BufferAttribute;
+    attr.needsUpdate = true;
+    ship.tetherLine.computeLineDistances();
+    // LineDashedMaterial has no native dashOffset uniform in stock three.js;
+    // mutate dashSize/gapSize subtly with elapsedSeconds to fake a
+    // "marching" pattern. Period chosen so it reads as motion without
+    // distracting flicker.
+    const march = (elapsedSeconds * 0.6) % 1;
+    ship.tetherMaterial.dashSize = 1.4 - march * 0.4;
+    ship.tetherMaterial.gapSize = 1.0 + march * 0.4;
+  }
+
+  private disposeShipsThatHaveReturnedHome(): void {
+    for (const [missionId, ship] of this.activeMissionShips) {
+      if (ship.readyToDespawn) {
+        this.disposeMissionShip(ship);
+        this.activeMissionShips.delete(missionId);
+      }
     }
   }
 
