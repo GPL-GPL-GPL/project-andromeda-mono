@@ -26,7 +26,12 @@ export const missionIpcChannels = {
   revealWorktree: "andromeda:mission:revealWorktree",
   summarizeWorktreeDiff: "andromeda:mission:summarizeWorktreeDiff",
   mergeWorktree: "andromeda:mission:mergeWorktree",
-  discardWorktree: "andromeda:mission:discardWorktree"
+  discardWorktree: "andromeda:mission:discardWorktree",
+  // Andromeda Agent SDK runtime affordances: send a follow-up turn to a
+  // session that's parked in `awaiting`, or mark the mission complete to
+  // close the session and bring the orbiting ship home.
+  followUp: "andromeda:mission:followUp",
+  complete: "andromeda:mission:complete"
 } as const;
 
 export type MissionIpcChannel = (typeof missionIpcChannels)[keyof typeof missionIpcChannels];
@@ -121,6 +126,25 @@ export interface MissionStartResponsePayload {
 }
 
 export interface MissionStopResponsePayload {
+  readonly mission: Mission;
+  readonly auditEntries: readonly MissionAuditEntry[];
+}
+
+export interface MissionFollowUpRequestPayload {
+  readonly missionId: string;
+  readonly prompt: string;
+}
+
+export interface MissionFollowUpResponsePayload {
+  readonly mission: Mission;
+  readonly auditEntries: readonly MissionAuditEntry[];
+}
+
+export interface MissionCompleteRequestPayload {
+  readonly missionId: string;
+}
+
+export interface MissionCompleteResponsePayload {
   readonly mission: Mission;
   readonly auditEntries: readonly MissionAuditEntry[];
 }
@@ -255,7 +279,11 @@ export type MissionIpcResponse =
   | MissionIpcSuccess<typeof missionIpcChannels.mergeWorktree, MissionMergeWorktreeResponsePayload>
   | MissionIpcFailure<typeof missionIpcChannels.mergeWorktree>
   | MissionIpcSuccess<typeof missionIpcChannels.discardWorktree, MissionDiscardWorktreeResponsePayload>
-  | MissionIpcFailure<typeof missionIpcChannels.discardWorktree>;
+  | MissionIpcFailure<typeof missionIpcChannels.discardWorktree>
+  | MissionIpcSuccess<typeof missionIpcChannels.followUp, MissionFollowUpResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.followUp>
+  | MissionIpcSuccess<typeof missionIpcChannels.complete, MissionCompleteResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.complete>;
 
 // ---------------------------------------------------------------------------
 // Preload-facing API surface (typed for renderer consumption)
@@ -327,5 +355,17 @@ export interface MissionPreloadApi {
   ): Promise<
     | MissionIpcSuccess<typeof missionIpcChannels.discardWorktree, MissionDiscardWorktreeResponsePayload>
     | MissionIpcFailure<typeof missionIpcChannels.discardWorktree>
+  >;
+  followUp(
+    payload: MissionFollowUpRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.followUp, MissionFollowUpResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.followUp>
+  >;
+  complete(
+    payload: MissionCompleteRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.complete, MissionCompleteResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.complete>
   >;
 }

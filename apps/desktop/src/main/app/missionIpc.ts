@@ -18,12 +18,17 @@ import type {
   Mission,
   MissionAuditEntry,
   MissionStatus,
+  WorkerRuntime,
   WorkerUnit
 } from "@andromeda/shared/domain/types";
 import {
   missionIpcChannels,
+  type MissionCompleteRequestPayload,
+  type MissionCompleteResponsePayload,
   type MissionCreateRequestPayload,
   type MissionCreateResponsePayload,
+  type MissionFollowUpRequestPayload,
+  type MissionFollowUpResponsePayload,
   type MissionInitializeGitRequestPayload,
   type MissionInitializeGitResponsePayload,
   type MissionIpcFailure,
@@ -47,6 +52,11 @@ import {
   type MissionTransitionRequestPayload,
   type MissionTransitionResponsePayload
 } from "@andromeda/shared/ipc/missionChannels";
+
+import {
+  ANDROMEDA_SESSION_CLOSED_MARKER,
+  ANDROMEDA_TURN_END_MARKER
+} from "@andromeda/runtime";
 
 export interface MissionIpcDependencies {
   readonly missionStore: MissionStore;
@@ -107,6 +117,13 @@ export interface MissionIpcDependencies {
  */
 export class MissionIpc {
   private readonly streamWatchers = new Map<string, Promise<void>>();
+  /**
+   * Reverse-lookup from missionId → live workerId. Populated by handleStart
+   * after a successful adapter.spawn; consumed by mission.followUp and
+   * mission.complete so the renderer doesn't have to track workerIds itself.
+   * Cleared on mission terminal transition.
+   */
+  private readonly workerIdsByMission = new Map<string, string>();
   private mainWindow: BrowserWindow | null;
 
   public constructor(private readonly deps: MissionIpcDependencies) {
@@ -169,6 +186,14 @@ export class MissionIpc {
       missionIpcChannels.discardWorktree,
       async (_e, payload: MissionDiscardWorktreeRequestPayload) =>
         this.handleDiscardWorktree(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.followUp,
+      async (_e, payload: MissionFollowUpRequestPayload) => this.handleFollowUp(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.complete,
+      async (_e, payload: MissionCompleteRequestPayload) => this.handleComplete(payload)
     );
     // TODO(phase 7): wire `runtimes` channel — capability detection (which CLI
     // adapters are available on this host). Channel constant not yet present
@@ -279,8 +304,14 @@ export class MissionIpc {
       });
 
       // 5. Wire the adapter's event stream into the audit log.
+      this.workerIdsByMission.set(runningMission.id, worker.id);
       const stream = adapter.streamEvents(worker.id);
-      const watcher = this.watchStream(runningMission.id, worker.id, stream).catch((error) => {
+      const watcher = this.watchStream(
+        runningMission.id,
+        worker.id,
+        runningMission.runtime,
+        stream
+      ).catch((error) => {
         console.error(
           `missionIpc: stream watcher for mission ${runningMission.id} crashed`,
           error
@@ -387,6 +418,146 @@ export class MissionIpc {
     } catch (error) {
       console.error("missionIpc: stop failed", error);
       return this.failure(missionIpcChannels.stop, error);
+    }
+  }
+
+  private async handleFollowUp(
+    payload: MissionFollowUpRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.followUp, MissionFollowUpResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.followUp>
+  > {
+    const auditEntries: MissionAuditEntry[] = [];
+    try {
+      const mission = await this.deps.missionStore.get(payload.missionId);
+      if (mission === null) {
+        throw new Error(`mission:followUp: mission "${payload.missionId}" not found`);
+      }
+
+      const trimmed = payload.prompt.trim();
+      if (trimmed.length === 0) {
+        throw new Error("mission:followUp: prompt cannot be empty");
+      }
+
+      const workerId = this.workerIdsByMission.get(mission.id);
+      if (workerId === undefined) {
+        throw new Error(
+          `mission:followUp: no live worker for mission "${mission.id}" — was the session closed already?`
+        );
+      }
+
+      const adapter = this.deps.runtimeRegistry.get(mission.runtime);
+
+      // Transition awaiting -> running before sending the prompt so the UI
+      // updates immediately. The adapter's stream pump will emit a
+      // turn-end marker when the new turn completes, transitioning back to
+      // awaiting via watchStream.
+      let updatedMission = mission;
+      if (mission.status === "awaiting") {
+        updatedMission = await this.deps.missionStore.transition(mission.id, "running");
+        await this.recordAudit(auditEntries, {
+          missionId: mission.id,
+          workerId,
+          actionKind: "mission.followUp.transition",
+          actor: { kind: "user", id: null },
+          kind: "telemetry",
+          payload: { from: "awaiting", to: "running" }
+        });
+      }
+
+      await adapter.sendPrompt(workerId, trimmed);
+      await this.recordAudit(auditEntries, {
+        missionId: mission.id,
+        workerId,
+        actionKind: "mission.followUp.sent",
+        actor: { kind: "user", id: null },
+        kind: "telemetry",
+        payload: { promptLength: trimmed.length }
+      });
+
+      await this.persistQuietly("followUp");
+
+      return {
+        ok: true,
+        channel: missionIpcChannels.followUp,
+        data: {
+          mission: updatedMission,
+          auditEntries: [...auditEntries]
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: followUp failed", error);
+      return this.failure(missionIpcChannels.followUp, error);
+    }
+  }
+
+  private async handleComplete(
+    payload: MissionCompleteRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.complete, MissionCompleteResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.complete>
+  > {
+    const auditEntries: MissionAuditEntry[] = [];
+    try {
+      const mission = await this.deps.missionStore.get(payload.missionId);
+      if (mission === null) {
+        throw new Error(`mission:complete: mission "${payload.missionId}" not found`);
+      }
+
+      const workerId = this.workerIdsByMission.get(mission.id);
+      if (workerId !== undefined) {
+        const adapter = this.deps.runtimeRegistry.get(mission.runtime);
+        try {
+          await adapter.stop(workerId);
+          await this.recordAudit(auditEntries, {
+            missionId: mission.id,
+            workerId,
+            actionKind: "worker.stopped",
+            actor: { kind: "user", id: null },
+            kind: "spawn",
+            payload: { reason: "user-complete" }
+          });
+        } catch (error) {
+          console.error("missionIpc: adapter.stop in complete failed", error);
+          await this.recordAudit(auditEntries, {
+            missionId: mission.id,
+            workerId,
+            actionKind: "worker.stop-failed",
+            actor: { kind: "system", id: null },
+            kind: "blocker",
+            payload: { error: error instanceof Error ? error.message : String(error) }
+          });
+        }
+        this.workerIdsByMission.delete(mission.id);
+      }
+
+      // Transition to complete from any non-terminal state. awaiting and
+      // running are the expected pre-states; reviewing is also legal.
+      let completed = mission;
+      if (mission.status !== "complete" && mission.status !== "cancelled") {
+        completed = await this.deps.missionStore.transition(mission.id, "complete");
+        await this.recordAudit(auditEntries, {
+          missionId: mission.id,
+          actionKind: "mission.complete",
+          actor: { kind: "user", id: null },
+          kind: "telemetry",
+          payload: { from: mission.status, to: "complete" }
+        });
+      }
+
+      await this.persistQuietly("complete");
+
+      return {
+        ok: true,
+        channel: missionIpcChannels.complete,
+        data: {
+          mission: completed,
+          auditEntries: [...auditEntries]
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: complete failed", error);
+      return this.failure(missionIpcChannels.complete, error);
     }
   }
 
@@ -821,8 +992,10 @@ export class MissionIpc {
   private async watchStream(
     missionId: string,
     workerId: string,
+    runtime: WorkerRuntime,
     stream: AsyncIterable<AndromedaEvent>
   ): Promise<void> {
+    const isAgentRuntime = runtime === "andromeda-agent";
     let sawBlocker = false;
     try {
       for await (const event of stream) {
@@ -834,17 +1007,42 @@ export class MissionIpc {
           kind: event.kind,
           payload: event.payload
         });
+
         if (event.kind === "blocker") {
           sawBlocker = true;
+        }
+
+        // Andromeda Agent SDK runtime emits per-turn markers in its event
+        // stream so the orchestrator can transition the mission state without
+        // tearing down the long-lived session. Other runtimes' streams end
+        // on subprocess exit and rely on the post-loop transition below.
+        if (isAgentRuntime && event.payload[ANDROMEDA_TURN_END_MARKER] === true) {
+          const fresh = await this.deps.missionStore.get(missionId);
+          if (fresh === null) continue;
+          if (event.kind === "blocker") {
+            if (fresh.status === "running" || fresh.status === "awaiting") {
+              await this.deps.missionStore.transition(missionId, "blocked");
+            }
+          } else if (fresh.status === "running") {
+            await this.deps.missionStore.transition(missionId, "awaiting");
+          }
+        }
+        // Session-closed marker is informational; the explicit
+        // mission.complete handler is responsible for the terminal
+        // transition. We don't act on it here.
+        if (isAgentRuntime && event.payload[ANDROMEDA_SESSION_CLOSED_MARKER] === true) {
+          // No-op: handleComplete already transitioned + cleared workerId.
         }
       }
       const fresh = await this.deps.missionStore.get(missionId);
       if (fresh === null) return;
       if (sawBlocker) {
-        if (fresh.status === "running" || fresh.status === "reviewing") {
+        if (fresh.status === "running" || fresh.status === "awaiting" || fresh.status === "reviewing") {
           await this.deps.missionStore.transition(missionId, "blocked");
         }
-      } else if (fresh.status === "running" || fresh.status === "reviewing") {
+      } else if (fresh.status === "running" || fresh.status === "awaiting" || fresh.status === "reviewing") {
+        // Stream ended without an explicit complete (e.g., adapter crashed
+        // for a non-blocker reason). Drop to `complete` so the UI clears.
         await this.deps.missionStore.transition(missionId, "complete");
       }
     } catch (error) {
@@ -854,7 +1052,12 @@ export class MissionIpc {
       );
       try {
         const fresh = await this.deps.missionStore.get(missionId);
-        if (fresh !== null && (fresh.status === "running" || fresh.status === "reviewing")) {
+        if (
+          fresh !== null &&
+          (fresh.status === "running" ||
+            fresh.status === "awaiting" ||
+            fresh.status === "reviewing")
+        ) {
           await this.deps.missionStore.transition(missionId, "blocked");
         }
       } catch (recoverError) {
@@ -865,6 +1068,7 @@ export class MissionIpc {
       }
     } finally {
       this.streamWatchers.delete(workerId);
+      this.workerIdsByMission.delete(missionId);
       await this.persistQuietly("stream-end");
     }
   }
