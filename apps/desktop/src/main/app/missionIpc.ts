@@ -818,7 +818,8 @@ export class MissionIpc {
           insertions: summary.insertions,
           deletions: summary.deletions,
           changedFiles: summary.changedFiles,
-          hasUncommittedChanges: summary.hasUncommittedChanges
+          projectHasUncommittedChanges: summary.projectHasUncommittedChanges,
+          worktreeHasUncommittedChanges: summary.worktreeHasUncommittedChanges
         }
       };
     } catch (error) {

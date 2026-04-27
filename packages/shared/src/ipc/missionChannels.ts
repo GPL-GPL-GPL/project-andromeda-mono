@@ -205,7 +205,18 @@ export interface MissionSummarizeWorktreeDiffResponsePayload {
   readonly insertions: number;
   readonly deletions: number;
   readonly changedFiles: readonly MissionDiffSummaryFile[];
-  readonly hasUncommittedChanges: boolean;
+  /**
+   * Project's main checkout has uncommitted edits. Merge would risk
+   * colliding with the user's in-flight work; the renderer disables the
+   * merge button when this is true.
+   */
+  readonly projectHasUncommittedChanges: boolean;
+  /**
+   * Agent's worktree has uncommitted edits the per-turn auto-commit
+   * didn't capture. The renderer surfaces this as a separate banner so
+   * the user knows what state they'd be merging.
+   */
+  readonly worktreeHasUncommittedChanges: boolean;
 }
 
 export interface MissionMergeWorktreeResponsePayload {

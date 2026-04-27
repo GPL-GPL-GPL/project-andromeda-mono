@@ -1179,9 +1179,16 @@ function MergeDiscardPanel(props: MergeDiscardPanelProps): ReactElement {
             <span style={{ color: readDesignTokenValue("appChrome.statusReadyText") }}>+{state.summary.insertions}</span>{" / "}
             <span style={{ color: readDesignTokenValue("safetyStates.denied") }}>-{state.summary.deletions}</span>
           </span>
-          {state.summary.hasUncommittedChanges ? (
+          {state.summary.projectHasUncommittedChanges ? (
             <div role="alert" style={buildErrorStyle()}>
               Project has uncommitted changes — commit or stash them before merging. Merge will refuse otherwise.
+            </div>
+          ) : null}
+          {state.summary.worktreeHasUncommittedChanges ? (
+            <div role="alert" style={buildErrorStyle()}>
+              Agent's worktree has uncommitted changes that the per-turn auto-commit didn't capture.
+              Merge will sweep them into a "(sweep)" commit on the mission branch first so they don't
+              get lost. Click <strong>Open</strong> to inspect what's pending if you want to review.
             </div>
           ) : null}
           {state.summary.changedFiles.length > 0 ? (
@@ -1245,8 +1252,10 @@ function MergeDiscardPanel(props: MergeDiscardPanelProps): ReactElement {
               type="button"
               data-action="merge-confirm"
               onClick={onConfirmMerge}
-              disabled={state.summary.hasUncommittedChanges}
-              style={buildRowButtonStyle(state.summary.hasUncommittedChanges ? "neutral" : "primary")}
+              disabled={state.summary.projectHasUncommittedChanges}
+              style={buildRowButtonStyle(
+                state.summary.projectHasUncommittedChanges ? "neutral" : "primary"
+              )}
             >
               Merge into {state.summary.projectBranch}
             </button>

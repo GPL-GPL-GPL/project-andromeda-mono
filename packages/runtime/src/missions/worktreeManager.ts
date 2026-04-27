@@ -140,7 +140,21 @@ export interface WorktreeDiffSummary {
   readonly insertions: number;
   readonly deletions: number;
   readonly changedFiles: readonly WorktreeDiffSummaryFile[];
-  readonly hasUncommittedChanges: boolean;
+  /**
+   * `git status --porcelain` is non-empty in the user's main project
+   * checkout. Merging would risk colliding with their in-flight work, so
+   * we block the Merge button when this is true.
+   */
+  readonly projectHasUncommittedChanges: boolean;
+  /**
+   * `git status --porcelain` is non-empty in the agent's worktree. After
+   * the per-turn auto-commit lands this should usually be false; if it's
+   * true the user has stray changes that the merge would either lose or
+   * need to sweep up. The renderer surfaces this distinctly from
+   * `projectHasUncommittedChanges` so the user knows which side of the
+   * merge has the dirt.
+   */
+  readonly worktreeHasUncommittedChanges: boolean;
 }
 
 export interface WorktreeMergeResult {
@@ -619,8 +633,15 @@ export class FilesystemWorktreeManager
     ]);
     const { insertions, deletions } = parseShortstat(shortstat.stdout);
 
-    const status = await this.runGitInProject(projectRepoPath, ["status", "--porcelain"]);
-    const hasUncommittedChanges = status.stdout.trim().length > 0;
+    const projectStatus = await this.runGitInProject(projectRepoPath, ["status", "--porcelain"]);
+    const projectHasUncommittedChanges = projectStatus.stdout.trim().length > 0;
+
+    // Agent's worktree status: distinct from the project's. After the
+    // per-turn auto-commit, this should be empty; surfacing it lets us
+    // catch (a) commit failures from hooks/perms, (b) files modified
+    // outside the agent's tool flow.
+    const worktreeStatus = await this.runGitInProject(record.worktreePath, ["status", "--porcelain"]);
+    const worktreeHasUncommittedChanges = worktreeStatus.stdout.trim().length > 0;
 
     return {
       missionId,
@@ -632,7 +653,8 @@ export class FilesystemWorktreeManager
       insertions,
       deletions,
       changedFiles,
-      hasUncommittedChanges
+      projectHasUncommittedChanges,
+      worktreeHasUncommittedChanges
     };
   }
 
@@ -649,9 +671,36 @@ export class FilesystemWorktreeManager
 
     const projectBranch = await this.readCurrentBranch(projectRepoPath);
 
-    // Refuse to merge into a dirty working tree — the user would be unable
-    // to tell their pre-existing edits from the agent's. Surface a clear
-    // remediation rather than letting `git merge` fail mid-flight.
+    // Sweep any uncommitted changes in the agent's worktree onto the
+    // mission branch before merging. The per-turn auto-commit in the
+    // SDK adapter usually handles this; the sweep is a fallback for
+    // crashed turns / hook failures / agents that wrote outside the
+    // tool flow. Without it, those uncommitted edits get silently
+    // discarded by `git worktree remove --force` after the merge.
+    const worktreeStatus = await this.runGitInProject(record.worktreePath, ["status", "--porcelain"]);
+    if (worktreeStatus.stdout.trim().length > 0) {
+      try {
+        await this.runGitInProject(record.worktreePath, ["add", "-A"]);
+        await this.runGitInProject(record.worktreePath, [
+          "commit",
+          "-m",
+          `mission turn (sweep) @ ${new Date().toISOString()}`,
+          "--no-verify",
+          "--no-gpg-sign"
+        ]);
+      } catch (error) {
+        throw new WorktreeMergeError(
+          "git-command-failed",
+          `Pre-merge sweep failed for worktree ${record.worktreePath}.`,
+          error
+        );
+      }
+    }
+
+    // Refuse to merge into a dirty MAIN-PROJECT working tree — the user
+    // would be unable to tell their pre-existing edits from the agent's.
+    // Surface a clear remediation rather than letting `git merge` fail
+    // mid-flight.
     const status = await this.runGitInProject(projectRepoPath, ["status", "--porcelain"]);
     if (status.stdout.trim().length > 0) {
       throw new WorktreeMergeError(
