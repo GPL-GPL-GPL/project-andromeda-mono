@@ -45,14 +45,15 @@ import {
   type MemoryDatabaseHandle
 } from "./db";
 import { LocalAppDataPathResolver } from "./platform/localAppDataPathResolver";
+import { MissionCrashRecoveryService } from "./recovery";
+import { RetentionSweeper } from "./retention";
 
 // WebGL2-only renderer per ADR 0002. The original WebGPU enablement switches
 // (`enable-unsafe-webgpu`, `enable-features=Vulkan,UseSkiaRenderer,WebGPU`,
 // `enable-webgpu-developer-features`, `ignore-gpu-blocklist`) are obsolete
 // in this build and are intentionally NOT applied here.
 
-// Reserved for Phase 7 retention sweeper interval.
-// const RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 class AndromedaElectronApplication {
   private mainWindow: BrowserWindow | null = null;
@@ -60,6 +61,7 @@ class AndromedaElectronApplication {
   private memoryDatabase: MemoryDatabaseHandle | null = null;
   private memoryGraph: SqlJsMemoryGraph | null = null;
   private memoryVectorStore: SqlJsVectorStore | null = null;
+  private retentionSweepTimer: ReturnType<typeof setInterval> | null = null;
   private shutdownHookRegistered = false;
   /**
    * MissionIpc is constructed during `bootstrapServices`, before the main
@@ -180,9 +182,40 @@ class AndromedaElectronApplication {
     missionIpc.register();
     this.missionIpc = missionIpc;
 
-    // TODO(phase 7): wire MissionCrashRecoveryService — detect missions left
-    // in `running`/`planned` from a previous app process and transition them
-    // to `blocked` with the crash reason. Phase 7 surface not yet ported.
+    // ---- Phase 7: crash recovery (sub-task 107) ----------------------------
+    // Detect missions left in `running`/`planned` from a previous app
+    // process. Default policy transitions them to `blocked` with the crash
+    // reason so the user can resume from the renderer.
+    const crashRecoveryService = new MissionCrashRecoveryService({
+      missionStore,
+      runtimeRegistry,
+      worktreeManager,
+      auditLog,
+      eventLedger
+    });
+    try {
+      const interrupted = await crashRecoveryService.detectCrashes();
+      for (const record of interrupted) {
+        const result = await crashRecoveryService.recover(record.defaultDecision);
+        console.log(
+          `andromedaMain: crash-recovery decision applied — mission=${result.missionId} action=${result.action} nextStatus=${result.nextStatus}`
+        );
+      }
+      const catalogEntries = await catalogRepository.list();
+      const cleanedOrphans = await crashRecoveryService.cleanupOrphanedWorktrees(
+        catalogEntries
+      );
+      if (cleanedOrphans.length > 0) {
+        console.log(
+          `andromedaMain: crash-recovery cleaned ${cleanedOrphans.length} orphaned worktree(s)`
+        );
+      }
+    } catch (error) {
+      console.error("andromedaMain: crash recovery failed (continuing boot)", error);
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+    }
 
     // ---- Usage (Phase 6) ---------------------------------------------------
     const usageStore = new SqliteUsageStore();
@@ -195,9 +228,39 @@ class AndromedaElectronApplication {
     });
     usageIpc.register();
 
-    // TODO(phase 7): wire RetentionSweeper — sweep across worktrees, audit
-    // log, and usage events. Run once at boot then every 24h. Phase 7 surface
-    // not yet ported.
+    // ---- Phase 7: artifact retention (sub-task 109) ------------------------
+    // Wire a sweeper across worktrees, audit log, and usage events. Run once
+    // at boot then every 24h. The interval handle is torn down on
+    // `before-quit` so a clean exit doesn't leave a dangling timer.
+    const retentionSweeper = new RetentionSweeper({
+      missionStore,
+      worktreeManager,
+      auditLog,
+      usageStore,
+      ledgerAuditLog: auditLog
+    });
+    try {
+      const initialResult = await retentionSweeper.sweep();
+      console.log(
+        `andromedaMain: retention sweep — worktrees=${initialResult.counts.worktreesRemoved} audit=${initialResult.counts.auditEntriesRemoved} usage=${initialResult.counts.usageEventsRemoved}`
+      );
+    } catch (error) {
+      console.error("andromedaMain: initial retention sweep failed", error);
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+    }
+    this.retentionSweepTimer = setInterval(() => {
+      retentionSweeper.sweep().catch((error) => {
+        console.error("andromedaMain: scheduled retention sweep failed", error);
+        if (error instanceof Error && error.stack !== undefined) {
+          console.error(error.stack);
+        }
+      });
+    }, RETENTION_SWEEP_INTERVAL_MS);
+    if (typeof this.retentionSweepTimer.unref === "function") {
+      this.retentionSweepTimer.unref();
+    }
 
     // ---- Memory (Phase 5) --------------------------------------------------
     // Open the sql.js Database for the memory realm at app-ready, apply the
@@ -225,6 +288,15 @@ class AndromedaElectronApplication {
   }
 
   private async shutdownServices(): Promise<void> {
+    if (this.retentionSweepTimer !== null) {
+      try {
+        clearInterval(this.retentionSweepTimer);
+      } catch (error) {
+        console.error("andromedaMain: failed to clear retention sweep timer", error);
+      }
+      this.retentionSweepTimer = null;
+    }
+
     if (this.catalogDatabase !== null) {
       try {
         await this.catalogDatabase.persist();
