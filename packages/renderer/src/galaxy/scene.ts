@@ -78,6 +78,13 @@ export interface GalaxyScene {
    * clear all overlays.
    */
   setActiveMissionStarIds(starIds: ReadonlySet<string>): void;
+  /**
+   * Smoothly orbit the camera to focus on a star. Distance from the target
+   * is computed so the apparent angular size of every star (radius / distance)
+   * is constant — small planets get pulled in close, large ones pushed out.
+   * No-op when the star id is unknown to the scene.
+   */
+  focusOnStar(starId: string): void;
   getState(): GalaxySceneState;
   sampleDiagnostics(): RendererDiagnostics;
 }
@@ -175,6 +182,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private pointerUpHandler: ((event: PointerEvent) => void) | null = null;
   private onStarClick: ((starId: string) => void) | null = null;
   private onStarLabelsUpdated: ((labels: readonly StarLabelPosition[]) => void) | null = null;
+  private focusAnimation: { targetEnd: Vector3; cameraEnd: Vector3 } | null = null;
 
   public constructor(
     instancedMaterialFactory: InstancedRecipeMaterialFactory = new DefaultInstancedRecipeMaterialFactory()
@@ -273,6 +281,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       renderer.setAnimationLoop(() => {
         this.advanceAgentHomePulse();
         this.advanceActiveMissionRings();
+        this.advanceFocusAnimation();
         if (this.controls !== null) {
           this.controls.update();
         }
@@ -445,6 +454,65 @@ export class DefaultGalaxyScene implements GalaxyScene {
         continue;
       }
       ring.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
+    }
+  }
+
+  /**
+   * Apparent angular size = radius / distance. Holding this ratio constant
+   * across stars makes every focused planet occupy the same fraction of
+   * viewport regardless of its world radius. 0.18 puts the planet at ~36%
+   * of viewport height with the current 55-deg FOV — prominent but with
+   * enough framing that surface detail and the active-mission ring fit.
+   */
+  private static readonly FOCUS_TARGET_RADIUS_RATIO = 0.18;
+  private static readonly FOCUS_LERP_ALPHA = 0.12;
+  private static readonly FOCUS_DONE_EPSILON = 0.5;
+
+  public focusOnStar(starId: string): void {
+    const camera = this.camera;
+    const controls = this.controls;
+    if (camera === null || controls === null) {
+      return;
+    }
+    const record = this.starRecords.get(starId);
+    if (record === undefined) {
+      return;
+    }
+    const star = record.star;
+    const radius = star.radius > 0 ? star.radius : 1;
+    const desired = radius / DefaultGalaxyScene.FOCUS_TARGET_RADIUS_RATIO;
+    const distance = Math.min(SCROLL_ZOOM_MAX_Z, Math.max(SCROLL_ZOOM_MIN_Z, desired));
+
+    const targetEnd = new Vector3(star.position.x, star.position.y, star.position.z);
+
+    // Preserve the user's current orbit angle: keep the camera on the same
+    // ray from the (current) target through the camera, just at the new
+    // distance from the new target.
+    const currentOffset = camera.position.clone().sub(controls.target);
+    if (currentOffset.lengthSq() < 1e-6) {
+      // Degenerate (camera coincident with target). Default to a +z offset.
+      currentOffset.set(0, 0, distance);
+    }
+    const cameraEnd = targetEnd.clone().add(currentOffset.normalize().multiplyScalar(distance));
+
+    this.focusAnimation = { targetEnd, cameraEnd };
+  }
+
+  private advanceFocusAnimation(): void {
+    const focus = this.focusAnimation;
+    const camera = this.camera;
+    const controls = this.controls;
+    if (focus === null || camera === null || controls === null) {
+      return;
+    }
+    controls.target.lerp(focus.targetEnd, DefaultGalaxyScene.FOCUS_LERP_ALPHA);
+    camera.position.lerp(focus.cameraEnd, DefaultGalaxyScene.FOCUS_LERP_ALPHA);
+    const targetDelta = controls.target.distanceTo(focus.targetEnd);
+    const cameraDelta = camera.position.distanceTo(focus.cameraEnd);
+    if (targetDelta < DefaultGalaxyScene.FOCUS_DONE_EPSILON && cameraDelta < DefaultGalaxyScene.FOCUS_DONE_EPSILON) {
+      controls.target.copy(focus.targetEnd);
+      camera.position.copy(focus.cameraEnd);
+      this.focusAnimation = null;
     }
   }
 
@@ -720,6 +788,9 @@ export class DefaultGalaxyScene implements GalaxyScene {
     // Reverse-lookup star id by instanceIndex.
     for (const [starId, record] of this.starRecords) {
       if (record.instanceIndex === hit.instanceId) {
+        // Auto-focus camera on the clicked star (smooth lerp). Distance
+        // normalized so apparent size is constant across radii.
+        this.focusOnStar(starId);
         onClick(starId);
         return;
       }
@@ -921,6 +992,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.pointerDownPosition = null;
     this.onStarClick = null;
     this.onStarLabelsUpdated = null;
+    this.focusAnimation = null;
 
     if (this.backgroundStars !== null) {
       this.backgroundStars.removeFromParent();
