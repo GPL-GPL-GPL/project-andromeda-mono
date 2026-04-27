@@ -238,7 +238,9 @@ export function Onboarding(props: OnboardingProps): ReactElement {
     entries: [],
     errorMessage: null
   });
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedProjectIds, setSelectedProjectIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>()
+  );
   const [completing, setCompleting] = useState<boolean>(false);
   const [completeError, setCompleteError] = useState<string | null>(null);
 
@@ -253,27 +255,45 @@ export function Onboarding(props: OnboardingProps): ReactElement {
     setStep("select");
   }, [catalogRefresh, catalogRoot]);
 
-  const handlePickProject = useCallback((projectId: string): void => {
-    setSelectedProjectId(projectId);
+  const handleToggleProject = useCallback((projectId: string): void => {
+    setSelectedProjectIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(projectId)) {
+        next.delete(projectId);
+      } else {
+        next.add(projectId);
+      }
+      return next;
+    });
   }, []);
 
   const handleConfirmSelection = useCallback(async (): Promise<void> => {
-    if (selectedProjectId === null) {
+    if (selectedProjectIds.size === 0) {
       return;
     }
     setCompleting(true);
     setCompleteError(null);
-    const response = await catalogPort.setLifecycle({
-      projectId: selectedProjectId,
-      lifecycle: "selected"
-    });
+    const ids = Array.from(selectedProjectIds);
+    const results = await Promise.allSettled(
+      ids.map((projectId) =>
+        catalogPort.setLifecycle({ projectId, lifecycle: "selected" })
+      )
+    );
     setCompleting(false);
-    if (!response.ok) {
-      setCompleteError(response.error);
+    const failures: string[] = [];
+    results.forEach((result, index) => {
+      if (result.status === "rejected") {
+        failures.push(`${ids[index] ?? "(unknown)"}: ${String(result.reason)}`);
+      } else if (!result.value.ok) {
+        failures.push(`${ids[index] ?? "(unknown)"}: ${result.value.error}`);
+      }
+    });
+    if (failures.length > 0) {
+      setCompleteError(failures.join("; "));
       return;
     }
     onComplete();
-  }, [catalogPort, onComplete, selectedProjectId]);
+  }, [catalogPort, onComplete, selectedProjectIds]);
 
   // Listen for Escape to invoke the skip path — keyboard accessibility.
   useEffect(() => {
@@ -392,20 +412,21 @@ export function Onboarding(props: OnboardingProps): ReactElement {
         {step === "select" ? (
           <section data-component="andromeda-onboarding-select" style={buildPanelStyle()}>
             <h2 id="andromeda-onboarding-title" style={buildTitleStyle()}>
-              Promote your first project
+              Promote your first stars
             </h2>
             <p style={buildSecondaryTextStyle()}>
-              Pick a project to promote to a featured star. You can change this later
-              from the catalog panel.
+              Pick the projects to materialize as featured stars. You can change
+              the selection later from the catalog panel.
             </p>
             <ul
               data-component="andromeda-onboarding-results"
               style={buildResultsListStyle()}
               role="listbox"
               aria-label="Detected projects"
+              aria-multiselectable="true"
             >
               {scan.entries.map((entry) => {
-                const isSelected = entry.id === selectedProjectId;
+                const isSelected = selectedProjectIds.has(entry.id);
                 return (
                   <li
                     key={entry.id}
@@ -416,17 +437,27 @@ export function Onboarding(props: OnboardingProps): ReactElement {
                     data-project-id={entry.id}
                     style={buildResultItemStyle(isSelected)}
                     onClick={() => {
-                      handlePickProject(entry.id);
+                      handleToggleProject(entry.id);
                     }}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
-                        handlePickProject(entry.id);
+                        handleToggleProject(entry.id);
                       }
                     }}
                   >
-                    <span style={{ fontWeight: 600 }}>{entry.name}</span>
-                    <span style={{ color: readDesignTokenValue("appChrome.textSecondary"), fontSize: "0.82rem" }}>
+                    <span style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        readOnly
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        style={{ pointerEvents: "none" }}
+                      />
+                      <span style={{ fontWeight: 600 }}>{entry.name}</span>
+                    </span>
+                    <span style={{ color: readDesignTokenValue("appChrome.textSecondary"), fontSize: "0.82rem", paddingLeft: "26px" }}>
                       {entry.absolutePath}
                     </span>
                   </li>
@@ -436,15 +467,21 @@ export function Onboarding(props: OnboardingProps): ReactElement {
             <button
               type="button"
               data-action="onboarding-confirm-selection"
-              aria-label="Confirm first star selection and complete onboarding"
+              aria-label="Confirm star selection and complete onboarding"
               tabIndex={0}
               style={buildPrimaryButtonStyle()}
-              disabled={selectedProjectId === null || completing}
+              disabled={selectedProjectIds.size === 0 || completing}
               onClick={() => {
                 void handleConfirmSelection();
               }}
             >
-              {completing ? "Promoting..." : "Promote to star"}
+              {completing
+                ? `Promoting ${selectedProjectIds.size}...`
+                : selectedProjectIds.size === 0
+                  ? "Pick at least one project"
+                  : selectedProjectIds.size === 1
+                    ? "Promote 1 project to star"
+                    : `Promote ${selectedProjectIds.size} projects to stars`}
             </button>
             {completeError !== null ? (
               <div
@@ -452,7 +489,7 @@ export function Onboarding(props: OnboardingProps): ReactElement {
                 style={buildErrorStyle()}
                 role="alert"
               >
-                Failed to promote project: {completeError}
+                Some projects failed to promote: {completeError}
               </div>
             ) : null}
           </section>
