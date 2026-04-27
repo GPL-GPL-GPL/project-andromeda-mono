@@ -104,6 +104,81 @@ export interface InitializeAsGitRepositoryResult {
 }
 
 /**
+ * Phase 7+ worktree -> project reconciliation.
+ *
+ * Closes the loop after a mission completes: the agent's commits live on
+ * the mission branch inside the worktree, but the user's actual project
+ * folder is unchanged. WorktreeMerger lets the renderer:
+ *   1. Summarize what changed (diff stat + file list).
+ *   2. Merge the mission branch into the project's current branch — or
+ *      surface a clean error if the working tree is dirty / there's a
+ *      conflict.
+ *   3. Discard the worktree + branch entirely without merging.
+ *
+ * Implementations that touch git (i.e. `FilesystemWorktreeManager`) opt-in
+ * by also implementing this contract — keeping it separate from the
+ * core `WorktreeManager` interface so test fakes don't have to grow methods.
+ */
+export interface WorktreeMerger {
+  summarizeDiff(missionId: string): Promise<WorktreeDiffSummary>;
+  mergeIntoProject(missionId: string): Promise<WorktreeMergeResult>;
+  discard(missionId: string): Promise<WorktreeDiscardResult>;
+}
+
+export interface WorktreeDiffSummaryFile {
+  readonly path: string;
+  readonly change: "added" | "modified" | "deleted" | "renamed";
+}
+
+export interface WorktreeDiffSummary {
+  readonly missionId: string;
+  readonly projectRepoPath: string;
+  readonly projectBranch: string;
+  readonly missionBranch: string;
+  readonly baseCommitSha: string;
+  readonly headCommitSha: string;
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly changedFiles: readonly WorktreeDiffSummaryFile[];
+  readonly hasUncommittedChanges: boolean;
+}
+
+export interface WorktreeMergeResult {
+  readonly missionId: string;
+  readonly projectRepoPath: string;
+  readonly projectBranch: string;
+  readonly missionBranch: string;
+  readonly mergedCommitSha: string;
+  readonly removedWorktree: boolean;
+}
+
+export interface WorktreeDiscardResult {
+  readonly missionId: string;
+  readonly projectRepoPath: string;
+  readonly missionBranch: string;
+  readonly removedWorktree: boolean;
+  readonly removedBranch: boolean;
+}
+
+export type WorktreeMergeErrorCode =
+  | "no-worktree"
+  | "uncommitted-changes"
+  | "detached-head"
+  | "merge-conflict"
+  | "git-command-failed";
+
+export class WorktreeMergeError extends Error {
+  public constructor(
+    public readonly code: WorktreeMergeErrorCode,
+    message: string,
+    cause?: unknown
+  ) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "WorktreeMergeError";
+  }
+}
+
+/**
  * Phase 7 sub-task 107: detect orphaned worktrees on disk. The orphan
  * surface is split from the core `WorktreeManager` interface so existing
  * test fakes (bridge orchestrators et al.) don't have to grow extra
@@ -158,7 +233,7 @@ const PREVIEW_DEFAULT_MAX_FILES = 200;
 const PREVIEW_IGNORE_DIRECTORIES = new Set([".git", "node_modules", ".venv", "venv", "target", ".next", "dist", "build", "out", "__pycache__"]);
 
 export class FilesystemWorktreeManager
-  implements WorktreeManager, OrphanedWorktreeDetector, GitInitializer {
+  implements WorktreeManager, OrphanedWorktreeDetector, GitInitializer, WorktreeMerger {
   private readonly manifest: WorktreeManifest;
 
   public constructor(
@@ -510,6 +585,249 @@ export class FilesystemWorktreeManager
 
     return { initialCommitSha };
   }
+
+  // ------------------------------------------------------------------
+  // WorktreeMerger surface
+  // ------------------------------------------------------------------
+
+  public async summarizeDiff(missionId: string): Promise<WorktreeDiffSummary> {
+    const record = await this.manifest.find(missionId);
+    if (record === null) {
+      throw new WorktreeMergeError(
+        "no-worktree",
+        `summarizeDiff: no worktree manifest record for mission "${missionId}".`
+      );
+    }
+    const projectRepoPath = record.projectRepoPath;
+    const missionBranch = record.branch;
+
+    const projectBranch = await this.readCurrentBranch(projectRepoPath);
+    const baseCommitSha = (await this.runGitInProject(projectRepoPath, ["rev-parse", "HEAD"])).stdout.trim();
+    const headCommitSha = (await this.runGitInProject(projectRepoPath, ["rev-parse", missionBranch])).stdout.trim();
+
+    const nameStatus = await this.runGitInProject(projectRepoPath, [
+      "diff",
+      "--name-status",
+      `${baseCommitSha}..${missionBranch}`
+    ]);
+    const changedFiles = parseNameStatus(nameStatus.stdout);
+
+    const shortstat = await this.runGitInProject(projectRepoPath, [
+      "diff",
+      "--shortstat",
+      `${baseCommitSha}..${missionBranch}`
+    ]);
+    const { insertions, deletions } = parseShortstat(shortstat.stdout);
+
+    const status = await this.runGitInProject(projectRepoPath, ["status", "--porcelain"]);
+    const hasUncommittedChanges = status.stdout.trim().length > 0;
+
+    return {
+      missionId,
+      projectRepoPath,
+      projectBranch,
+      missionBranch,
+      baseCommitSha,
+      headCommitSha,
+      insertions,
+      deletions,
+      changedFiles,
+      hasUncommittedChanges
+    };
+  }
+
+  public async mergeIntoProject(missionId: string): Promise<WorktreeMergeResult> {
+    const record = await this.manifest.find(missionId);
+    if (record === null) {
+      throw new WorktreeMergeError(
+        "no-worktree",
+        `mergeIntoProject: no worktree manifest record for mission "${missionId}".`
+      );
+    }
+    const projectRepoPath = record.projectRepoPath;
+    const missionBranch = record.branch;
+
+    const projectBranch = await this.readCurrentBranch(projectRepoPath);
+
+    // Refuse to merge into a dirty working tree — the user would be unable
+    // to tell their pre-existing edits from the agent's. Surface a clear
+    // remediation rather than letting `git merge` fail mid-flight.
+    const status = await this.runGitInProject(projectRepoPath, ["status", "--porcelain"]);
+    if (status.stdout.trim().length > 0) {
+      throw new WorktreeMergeError(
+        "uncommitted-changes",
+        `Project at ${projectRepoPath} has uncommitted changes. Commit or stash them before merging.`
+      );
+    }
+
+    // Try `--ff-only` first: if the project's current branch is an ancestor
+    // of the mission branch (typical when the user hasn't edited the project
+    // since spawn), no merge commit is needed. Otherwise fall back to a
+    // regular merge with a useful message.
+    let mergeCommandOk = false;
+    try {
+      await this.runGitInProject(projectRepoPath, [
+        "merge",
+        "--ff-only",
+        missionBranch
+      ]);
+      mergeCommandOk = true;
+    } catch {
+      // Fall through to regular merge.
+    }
+    if (!mergeCommandOk) {
+      try {
+        await this.runGitInProject(projectRepoPath, [
+          "merge",
+          "--no-edit",
+          "-m",
+          `Merge mission ${missionId} (${missionBranch})`,
+          missionBranch
+        ]);
+      } catch (error) {
+        // Most failures here are conflicts. Abort the in-progress merge so
+        // the project working tree returns to clean state.
+        try {
+          await this.runGitInProject(projectRepoPath, ["merge", "--abort"]);
+        } catch (abortError) {
+          console.error(
+            "worktreeManager.mergeIntoProject: 'git merge --abort' failed; project may be in a partial-merge state.",
+            abortError
+          );
+        }
+        throw new WorktreeMergeError(
+          "merge-conflict",
+          `Merge of ${missionBranch} into ${projectBranch} hit conflicts. The merge has been aborted; ` +
+            `the worktree is preserved so you can resolve manually.`,
+          error
+        );
+      }
+    }
+
+    const mergedCommitSha = (
+      await this.runGitInProject(projectRepoPath, ["rev-parse", "HEAD"])
+    ).stdout.trim();
+
+    // Merge succeeded — release the worktree to clean up the
+    // andromeda-worktrees/ directory and the manifest entry.
+    await this.release(missionId);
+
+    return {
+      missionId,
+      projectRepoPath,
+      projectBranch,
+      missionBranch,
+      mergedCommitSha,
+      removedWorktree: true
+    };
+  }
+
+  public async discard(missionId: string): Promise<WorktreeDiscardResult> {
+    const record = await this.manifest.find(missionId);
+    if (record === null) {
+      throw new WorktreeMergeError(
+        "no-worktree",
+        `discard: no worktree manifest record for mission "${missionId}".`
+      );
+    }
+    const projectRepoPath = record.projectRepoPath;
+    const missionBranch = record.branch;
+
+    await this.release(missionId);
+
+    let removedBranch = false;
+    try {
+      await this.runGitInProject(projectRepoPath, ["branch", "-D", missionBranch]);
+      removedBranch = true;
+    } catch (error) {
+      // The branch may already be gone (e.g. release cleaned it). Don't fail
+      // discard for this — the user just wants the mission state away.
+      console.warn(
+        `worktreeManager.discard: failed to delete branch ${missionBranch}; it may already be removed.`,
+        error
+      );
+    }
+
+    return {
+      missionId,
+      projectRepoPath,
+      missionBranch,
+      removedWorktree: true,
+      removedBranch
+    };
+  }
+
+  private async readCurrentBranch(projectRepoPath: string): Promise<string> {
+    try {
+      const result = await this.runGitInProject(projectRepoPath, [
+        "symbolic-ref",
+        "--short",
+        "HEAD"
+      ]);
+      return result.stdout.trim();
+    } catch (error) {
+      throw new WorktreeMergeError(
+        "detached-head",
+        `Project at ${projectRepoPath} is in a detached HEAD state — cannot determine the merge target branch.`,
+        error
+      );
+    }
+  }
+
+  private async runGitInProject(
+    projectRepoPath: string,
+    args: readonly string[]
+  ): Promise<{ stdout: string; stderr: string }> {
+    try {
+      const result = await execFileAsync("git", [...args], {
+        cwd: projectRepoPath,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024
+      });
+      return { stdout: String(result.stdout), stderr: String(result.stderr) };
+    } catch (error) {
+      throw new WorktreeMergeError(
+        "git-command-failed",
+        `git ${args.join(" ")} failed in ${projectRepoPath}`,
+        error
+      );
+    }
+  }
+}
+
+function parseNameStatus(stdout: string): readonly WorktreeDiffSummaryFile[] {
+  const files: WorktreeDiffSummaryFile[] = [];
+  const lines = stdout.split("\n");
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    // Each line is like "M\tpath/to/file" or "R75\told\tnew" for renames.
+    const parts = trimmed.split(/\t+/u);
+    const status = parts[0];
+    if (status === undefined) continue;
+    const code = status.charAt(0); // 'A' | 'M' | 'D' | 'R' | 'C' | 'T' | ...
+    const change: WorktreeDiffSummaryFile["change"] =
+      code === "A" ? "added" :
+      code === "D" ? "deleted" :
+      code === "R" ? "renamed" :
+      "modified";
+    const path = code === "R" || code === "C"
+      ? parts[parts.length - 1] ?? trimmed
+      : parts[1] ?? trimmed;
+    files.push({ path, change });
+  }
+  return files;
+}
+
+function parseShortstat(stdout: string): { insertions: number; deletions: number } {
+  // Example: " 3 files changed, 42 insertions(+), 1 deletion(-)"
+  const insertionsMatch = /(\d+)\s+insertion/u.exec(stdout);
+  const deletionsMatch = /(\d+)\s+deletion/u.exec(stdout);
+  return {
+    insertions: insertionsMatch !== null ? Number.parseInt(insertionsMatch[1] ?? "0", 10) : 0,
+    deletions: deletionsMatch !== null ? Number.parseInt(deletionsMatch[1] ?? "0", 10) : 0
+  };
 }
 
 function parseGitignorePatterns(content: string): readonly string[] {
