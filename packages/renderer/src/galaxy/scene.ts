@@ -1022,8 +1022,14 @@ export class DefaultGalaxyScene implements GalaxyScene {
       ship.trailGeometry.setDrawRange(0, ship.trailValidCount);
     } else {
       // Buffer full: oldest sample is at trailWriteHead. Roll the array
-      // so position[0] == oldest. Use a small temporary copy. 63 verts
-      // per ship; 30 ships = 1890 floats per frame. Trivial.
+      // so position[0] == oldest. After the rotation, the OLDEST sample
+      // sits at index 0; the next write should overwrite it. Reset
+      // trailWriteHead to 0 to keep the ring-buffer invariant aligned
+      // with the rotated layout — without this, subsequent writes
+      // overwrite the wrong slot, leaving stale samples (including the
+      // home->planet outbound trace) sandwiched into orbital samples.
+      // The polyline then visibly jumps back through home position
+      // every few ticks once an orbiting agent's buffer fills up.
       const ordered = new Float32Array(ship.trailCapacity * 3);
       for (let i = 0; i < ship.trailCapacity; i += 1) {
         const src = ((ship.trailWriteHead + i) % ship.trailCapacity) * 3;
@@ -1033,6 +1039,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
         ordered[dst + 2] = ship.trailPositions[src + 2] ?? 0;
       }
       ship.trailPositions.set(ordered);
+      ship.trailWriteHead = 0;
       ship.trailGeometry.setDrawRange(0, ship.trailCapacity);
     }
     const attr = ship.trailGeometry.getAttribute("position") as BufferAttribute;
