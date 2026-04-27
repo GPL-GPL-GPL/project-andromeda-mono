@@ -1,2 +1,12 @@
-// Phase 3+4 runtime package — populated during the runtime + bridge round.
-export {};
+// Phase 3 + Phase 4 runtime package barrel.
+//
+// Owns the runtime adapter contract and registry, the mission lifecycle
+// (store, audit log, sandbox, safety gate, worktree manager), the route
+// planner, and the bridge collaboration orchestrators (pair, adversarial,
+// relay, swarm) plus the collision detector and review bundle store.
+
+export * from "./runtime";
+export * from "./missions";
+export * from "./bridge";
+
+export type { LocalAppDataPathResolverShape } from "./types/pathResolver";
