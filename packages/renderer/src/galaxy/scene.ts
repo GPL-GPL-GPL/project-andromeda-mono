@@ -34,6 +34,8 @@ import {
   type InstancedRecipeMaterialFactory
 } from "../materials/instancedRecipeMaterial";
 
+import { DEFAULT_DECORATION_SETTINGS, type DecorationSettings } from "./decorationSettings";
+
 export type GalaxySceneStatus =
   | "uninitialized"
   | "mounting"
@@ -96,6 +98,14 @@ export interface GalaxyScene {
    * ring. Pass `null` to clear.
    */
   setSelectedStarId(starId: string | null): void;
+  /**
+   * Push fresh decoration multipliers (halo, ship, label, focus). Settings
+   * apply immediately: existing halos rebuild their ring geometry and re-
+   * scale their shell; existing ships re-scale on the next frame; the next
+   * focus call uses the new ratio. Newly-spawned halos/ships pick up the
+   * current settings.
+   */
+  setDecorationSettings(settings: DecorationSettings): void;
   /**
    * Smoothly orbit the camera to focus on a star. Distance from the target
    * is computed so the apparent angular size of every star (radius / distance)
@@ -287,11 +297,53 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private onStarClick: ((starId: string) => void) | null = null;
   private onStarLabelsUpdated: ((labels: readonly StarLabelPosition[]) => void) | null = null;
   private focusAnimation: { targetEnd: Vector3; cameraEnd: Vector3 } | null = null;
+  private decorationSettings: DecorationSettings = DEFAULT_DECORATION_SETTINGS;
 
   public constructor(
     instancedMaterialFactory: InstancedRecipeMaterialFactory = new DefaultInstancedRecipeMaterialFactory()
   ) {
     this.instancedMaterialFactory = instancedMaterialFactory;
+  }
+
+  public setDecorationSettings(settings: DecorationSettings): void {
+    this.decorationSettings = settings;
+    this.applyDecorationSettingsToExistingVisuals();
+  }
+
+  private applyDecorationSettingsToExistingVisuals(): void {
+    const settings = this.decorationSettings;
+
+    // Halo shell: re-scale the existing unit-geometry shell. Halo ring:
+    // dispose the old ring geometry and rebuild with new inner/outer radii
+    // (RingGeometry can't express independent inner+outer via uniform scale).
+    const halo = this.selectedStarHalo;
+    if (halo !== null) {
+      const record = this.starRecords.get(halo.starId);
+      if (record !== undefined) {
+        const baseRadius = record.star.radius > 0 ? record.star.radius : 1;
+        halo.shellMesh.scale.setScalar(baseRadius * settings.haloShellMultiplier);
+        disposeGeometry(halo.ringMesh.geometry);
+        halo.ringMesh.geometry = new RingGeometry(
+          baseRadius * settings.haloRingInnerMultiplier,
+          baseRadius * settings.haloRingOuterMultiplier,
+          64
+        );
+      }
+    }
+
+    // Ships: re-scale via mesh.scale (geometry is unit). Orbit radius and
+    // index step are read from settings inside advanceShipOrbit, so those
+    // pick up automatically next frame without touching anything here.
+    for (const ship of this.activeMissionShips.values()) {
+      const record = this.starRecords.get(ship.targetStarId);
+      const baseRadius =
+        record !== undefined && record.star.radius > 0 ? record.star.radius : 1;
+      const shipRadius = Math.max(
+        settings.shipSizeFloor,
+        baseRadius * settings.shipSizeMultiplier
+      );
+      ship.mesh.scale.setScalar(shipRadius);
+    }
   }
 
   public async mount(options: GalaxySceneMountOptions): Promise<void> {
@@ -502,6 +554,10 @@ export class DefaultGalaxyScene implements GalaxyScene {
     // updated positions. Cheap (touches only rings already in the map).
     this.repositionActiveMissionShips();
     this.repositionSelectionHalo();
+    // Layout adjuster may have rewritten star radii via toProjectStar; halo
+    // shell + ship meshes were built against the old radius, so resize them
+    // against current radius using the active decoration multipliers.
+    this.applyDecorationSettingsToExistingVisuals();
 
     // If a star was selected before it had been materialized (dormant ->
     // selected lifecycle change between renders), instate the halo now
@@ -597,16 +653,20 @@ export class DefaultGalaxyScene implements GalaxyScene {
     nowMs: number
   ): { record: MissionShipRecord } {
     const baseRadius = star.radius > 0 ? star.radius : 1;
-    const shipRadius = Math.max(0.6, baseRadius * 0.18);
+    const settings = this.decorationSettings;
+    const shipRadius = Math.max(settings.shipSizeFloor, baseRadius * settings.shipSizeMultiplier);
     const tokenColor = new Color(readDesignTokenValue(runtimeIdentityTokenPath(runtime)));
 
-    const geometry = new OctahedronGeometry(shipRadius, 0);
+    // Unit geometry + scale so the ship resizes via setDecorationSettings
+    // without rebuilding geometry / disposing mid-flight.
+    const geometry = new OctahedronGeometry(1, 0);
     const material = new MeshBasicMaterial({
       color: tokenColor.clone(),
       transparent: true,
       opacity: 0.92
     });
     const mesh = new Mesh(geometry, material);
+    mesh.scale.setScalar(shipRadius);
     mesh.position.set(HOME_ANCHOR_X, HOME_ANCHOR_Y, HOME_ANCHOR_Z);
 
     // Tether: home -> planet, dashed, low opacity.
@@ -708,11 +768,11 @@ export class DefaultGalaxyScene implements GalaxyScene {
   /**
    * Apparent angular size = radius / distance. Holding this ratio constant
    * across stars makes every focused planet occupy the same fraction of
-   * viewport regardless of its world radius. 0.18 puts the planet at ~36%
-   * of viewport height with the current 55-deg FOV — prominent but with
-   * enough framing that surface detail and the active-mission ring fit.
+   * viewport regardless of its world radius. The ratio is read from
+   * `decorationSettings.focusTargetRadiusRatio` so the layout adjuster can
+   * tune how prominent a focused planet appears (default 0.18 = ~36% of
+   * viewport height at the current 55-deg FOV).
    */
-  private static readonly FOCUS_TARGET_RADIUS_RATIO = 0.18;
   private static readonly FOCUS_LERP_ALPHA = 0.12;
   private static readonly FOCUS_DONE_EPSILON = 0.5;
 
@@ -728,7 +788,9 @@ export class DefaultGalaxyScene implements GalaxyScene {
     }
     const star = record.star;
     const radius = star.radius > 0 ? star.radius : 1;
-    const desired = radius / DefaultGalaxyScene.FOCUS_TARGET_RADIUS_RATIO;
+    const ratio = this.decorationSettings.focusTargetRadiusRatio;
+    const safeRatio = ratio > 0 ? ratio : 0.18;
+    const desired = radius / safeRatio;
     const distance = Math.min(SCROLL_ZOOM_MAX_Z, Math.max(SCROLL_ZOOM_MIN_Z, desired));
 
     const targetEnd = new Vector3(star.position.x, star.position.y, star.position.z);
@@ -779,10 +841,11 @@ export class DefaultGalaxyScene implements GalaxyScene {
     const height = canvas.clientHeight || canvas.height || 1;
     const projected = new Vector3();
     const labels: StarLabelPosition[] = [];
+    const labelOffsetMultiplier = this.decorationSettings.labelOffsetMultiplier;
     for (const [starId, record] of this.starRecords) {
       const { position, radius } = record.star;
       // Anchor the label slightly above the star (along +Y in world space).
-      const offset = (radius > 0 ? radius : 1) * 1.4;
+      const offset = (radius > 0 ? radius : 1) * labelOffsetMultiplier;
       projected.set(position.x, position.y + offset, position.z);
       projected.project(camera);
       const visible =
@@ -879,7 +942,10 @@ export class DefaultGalaxyScene implements GalaxyScene {
       return;
     }
     const baseRadius = record.star.radius > 0 ? record.star.radius : 1;
-    const orbitRadius = baseRadius * 2.2 + 0.4 * ship.phase.indexAtTarget;
+    const settings = this.decorationSettings;
+    const orbitRadius =
+      baseRadius * settings.shipOrbitBaseMultiplier +
+      settings.shipOrbitIndexStep * ship.phase.indexAtTarget;
     const angularSpeed = 0.7;
     const tilt = (10 * Math.PI) / 180;
     const theta = elapsedSeconds * angularSpeed + ship.phase.phaseOffset;
@@ -1040,10 +1106,11 @@ export class DefaultGalaxyScene implements GalaxyScene {
     ringMaterial: MeshBasicMaterial;
   } {
     const baseRadius = star.radius > 0 ? star.radius : 1;
+    const settings = this.decorationSettings;
 
-    // Layer 1: soft outer atmosphere shell. Subtle but present —
-    // signals "this planet is selected" with a low-frequency breath.
-    const shellGeometry = new IcosahedronGeometry(baseRadius * 1.55, 2);
+    // Layer 1: soft outer atmosphere shell. Unit geometry + scale so the
+    // adjuster can resize the shell live without rebuilding geometry.
+    const shellGeometry = new IcosahedronGeometry(1, 2);
     const shellMaterial = new MeshBasicMaterial({
       color: new Color(readDesignTokenValue("mechanicalWorlds.selectedProjectAtmosphere")),
       transparent: true,
@@ -1052,13 +1119,14 @@ export class DefaultGalaxyScene implements GalaxyScene {
       side: 1 // BackSide
     });
     const shellMesh = new Mesh(shellGeometry, shellMaterial);
+    shellMesh.scale.setScalar(baseRadius * settings.haloShellMultiplier);
     shellMesh.position.set(star.position.x, star.position.y, star.position.z);
 
-    // Layer 2: bold flat ring driven by missionRoutes.activePath. Same
-    // construction the active-mission ring used so the visual the user
-    // already liked maps onto selection.
-    const ringInner = baseRadius * 1.7;
-    const ringOuter = baseRadius * 2.05;
+    // Layer 2: bold flat ring driven by missionRoutes.activePath. RingGeometry
+    // bakes inner/outer radii into vertex data, so this rebuilds on settings
+    // change inside applyDecorationSettingsToExistingVisuals.
+    const ringInner = baseRadius * settings.haloRingInnerMultiplier;
+    const ringOuter = baseRadius * settings.haloRingOuterMultiplier;
     const ringGeometry = new RingGeometry(ringInner, ringOuter, 64);
     const ringMaterial = new MeshBasicMaterial({
       color: new Color(readDesignTokenValue("missionRoutes.activePath")),

@@ -1,10 +1,13 @@
 import type { ProjectCatalogEntry, ProjectStar } from "@andromeda/shared/domain/types";
 
+import {
+  applyRingCurve,
+  applySizeCurve,
+  DEFAULT_LAYOUT_SETTINGS,
+  type LayoutSettings
+} from "./layoutSettings";
+
 const ANGLE_HASH_MODULUS = 0xffffffff;
-const STAR_RADIUS_MIN = 2;
-const STAR_RADIUS_MAX = 8;
-const RING_RADIUS_MIN = 90;
-const RING_RADIUS_MAX = 280;
 
 /**
  * Stable 32-bit FNV-1a hash of the input string. The renderer runs with
@@ -24,30 +27,25 @@ function deterministicHash32(input: string): number {
   return hash >>> 0;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  if (value < min) {
-    return min;
-  }
-  if (value > max) {
-    return max;
-  }
-  return value;
-}
-
 /**
  * Deterministically map a `ProjectCatalogEntry` onto a wide ring in galaxy
- * space. Same id always yields the same angle on the ring. The star's sphere
- * radius scales with logged LOC (clamped 2-8 scene units so they read as
- * stars, not planets); the ring distance from the agent home also scales
- * with LOC (90-280) so larger projects orbit farther out.
+ * space. Same id always yields the same angle. Star size and ring distance
+ * both derive from LOC through a tunable curve (`settings.size`,
+ * `settings.ringDistance`); the layout adjuster panel rewrites these
+ * settings live so dev iteration of the visual hierarchy is cheap.
+ *
+ * `settings` defaults to `DEFAULT_LAYOUT_SETTINGS` so callers without a
+ * settings binding (tests, snapshots) keep observing legacy behavior.
  */
-export function toProjectStar(entry: ProjectCatalogEntry): ProjectStar {
+export function toProjectStar(
+  entry: ProjectCatalogEntry,
+  settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS
+): ProjectStar {
   const hash = deterministicHash32(entry.id);
   const angle = (hash % ANGLE_HASH_MODULUS) * ((Math.PI * 2) / ANGLE_HASH_MODULUS);
   const linesOfCode = entry.metrics.linesOfCode;
-  const logLoc = Math.log10(linesOfCode + 10);
-  const starRadius = clamp(logLoc * 1.6, STAR_RADIUS_MIN, STAR_RADIUS_MAX);
-  const ringDistance = clamp(80 + logLoc * 38, RING_RADIUS_MIN, RING_RADIUS_MAX);
+  const starRadius = applySizeCurve(linesOfCode, settings.size);
+  const ringDistance = applyRingCurve(linesOfCode, settings.ringDistance);
   // Slight vertical jitter so projects don't stack flat on the equator.
   const verticalJitter = ((hash >>> 12) & 0xff) / 255 - 0.5;
 

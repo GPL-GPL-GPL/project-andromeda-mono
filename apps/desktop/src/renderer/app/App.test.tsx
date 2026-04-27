@@ -22,6 +22,7 @@ function noopSceneFactory(): GalaxyScene {
     setStars: () => undefined,
     setActiveMissions: () => undefined,
     setSelectedStarId: () => undefined,
+    setDecorationSettings: () => undefined,
     focusOnStar: () => undefined,
     getState: (): GalaxySceneState => ({
       status: "uninitialized",

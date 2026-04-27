@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ProjectStar } from "@andromeda/shared/domain/types";
 
+import { DEFAULT_DECORATION_SETTINGS } from "./decorationSettings";
 import { DefaultGalaxyScene } from "./scene";
 
 function makeStar(id: string, x: number, z: number): ProjectStar {
@@ -46,6 +47,7 @@ interface ScenePeek {
   readonly starRecords: Map<string, { instanceIndex: number; star: ProjectStar }>;
   readonly retiredInstanceIndices: number[];
   starHighWaterMark: number;
+  decorationSettings: typeof DEFAULT_DECORATION_SETTINGS;
 }
 
 function peek(scene: DefaultGalaxyScene): ScenePeek {
@@ -103,5 +105,30 @@ describe("DefaultGalaxyScene.setStars diffing", () => {
     expect(internals.starRecords.get("alpha")?.instanceIndex).toBe(alphaIndex);
     expect(internals.starRecords.get("gamma")?.instanceIndex).toBe(gammaIndex);
     expect(internals.starRecords.get("delta")?.instanceIndex).toBe(removedIndex);
+  });
+});
+
+describe("DefaultGalaxyScene.setDecorationSettings", () => {
+  it("stores the provided decoration settings on the instance", () => {
+    const scene = new DefaultGalaxyScene();
+    const tweaked = {
+      ...DEFAULT_DECORATION_SETTINGS,
+      haloShellMultiplier: 3.0,
+      shipOrbitBaseMultiplier: 4.0,
+      focusTargetRadiusRatio: 0.30
+    };
+
+    scene.setDecorationSettings(tweaked);
+    const internals = peek(scene);
+
+    expect(internals.decorationSettings.haloShellMultiplier).toBe(3.0);
+    expect(internals.decorationSettings.shipOrbitBaseMultiplier).toBe(4.0);
+    expect(internals.decorationSettings.focusTargetRadiusRatio).toBe(0.30);
+  });
+
+  it("starts with the documented decoration defaults", () => {
+    const scene = new DefaultGalaxyScene();
+    const internals = peek(scene);
+    expect(internals.decorationSettings).toEqual(DEFAULT_DECORATION_SETTINGS);
   });
 });

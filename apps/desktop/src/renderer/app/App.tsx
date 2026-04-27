@@ -25,6 +25,12 @@ import {
   verifyAppChromeContrastAtBoot
 } from "./a11y";
 import { useFirstRunState, type FirstRunCatalogPort } from "./firstRunState";
+import { LayoutAdjusterPanel } from "./LayoutAdjusterPanel";
+import {
+  loadLayoutSettings,
+  saveLayoutSettings,
+  type LayoutSettings
+} from "./layoutSettings";
 import { MissionsTab } from "./MissionsTab";
 import { Onboarding, type OnboardingProps } from "./Onboarding";
 import { TermTooltip } from "./TermTooltip";
@@ -506,8 +512,11 @@ function MainShell(props: MainShellProps): ReactElement {
   const [activeTab, setActiveTab] = useState<SidebarTab>("catalog");
   const [composerStarId, setComposerStarId] = useState<string | null>(null);
   const [starLabels, setStarLabels] = useState<readonly StarLabelPosition[]>([]);
+  const [layoutSettings, setLayoutSettings] = useState<LayoutSettings>(() => loadLayoutSettings());
   const labelsRafRef = useRef<number | null>(null);
   const pendingLabelsRef = useRef<readonly StarLabelPosition[] | null>(null);
+  const layoutSettingsRef = useRef<LayoutSettings>(layoutSettings);
+  layoutSettingsRef.current = layoutSettings;
 
   // Mount the galaxy scene exactly once; clean up on unmount.
   useEffect(() => {
@@ -546,6 +555,14 @@ function MainShell(props: MainShellProps): ReactElement {
           });
         }
       })
+      .then(() => {
+        // Push the persisted decoration settings into the scene as soon as
+        // it's mounted so existing halos/ships/labels match the user's last
+        // adjuster state on reload.
+        if (isMountedRef.current) {
+          scene.setDecorationSettings(layoutSettingsRef.current.decorations);
+        }
+      })
       .catch((mountError: unknown) => {
         const message = mountError instanceof Error ? mountError.message : String(mountError);
         if (isMountedRef.current) {
@@ -566,6 +583,18 @@ function MainShell(props: MainShellProps): ReactElement {
     };
   }, [sceneFactory]);
 
+  // Layout settings change → persist + push decoration settings to scene +
+  // recompute every star's position/radius using the new size + ring-distance
+  // curves, so the slider feedback is live without waiting for the next
+  // catalog refresh.
+  useEffect(() => {
+    saveLayoutSettings(layoutSettings);
+    sceneRef.current?.setDecorationSettings(layoutSettings.decorations);
+    setStars((current) =>
+      current.map((star) => toProjectStar(star.catalogEntry, layoutSettings))
+    );
+  }, [layoutSettings]);
+
   // Initial catalog load on first mount.
   useEffect(() => {
     let active = true;
@@ -579,7 +608,7 @@ function MainShell(props: MainShellProps): ReactElement {
         return;
       }
       const entries: readonly ProjectCatalogEntry[] = response.data.entries;
-      setStars(entries.map(toProjectStar));
+      setStars(entries.map((entry) => toProjectStar(entry, layoutSettingsRef.current)));
     };
     void loadCatalog();
     return () => {
@@ -620,7 +649,7 @@ function MainShell(props: MainShellProps): ReactElement {
       const response = await window.andromeda.catalog.list();
       if (!active) return;
       if (!response.ok) return;
-      setStars(response.data.entries.map(toProjectStar));
+      setStars(response.data.entries.map((entry) => toProjectStar(entry, layoutSettingsRef.current)));
     };
     const handle = setInterval(() => {
       void refreshCatalog();
@@ -679,7 +708,7 @@ function MainShell(props: MainShellProps): ReactElement {
       setErrorMessage(`Catalog refresh failed: ${response.error}`);
       return;
     }
-    setStars(response.data.entries.map(toProjectStar));
+    setStars(response.data.entries.map((entry) => toProjectStar(entry, layoutSettingsRef.current)));
     setErrorMessage(null);
   }, [catalogRoot]);
 
@@ -751,6 +780,10 @@ function MainShell(props: MainShellProps): ReactElement {
       {banner}
       <div data-component="andromeda-main-grid" style={buildMainGridStyle()}>
         <div data-component="andromeda-galaxy-container" style={buildCanvasContainerStyle()}>
+          <LayoutAdjusterPanel
+            settings={layoutSettings}
+            onChange={setLayoutSettings}
+          />
           <canvas
             ref={canvasRef}
             id={GALAXY_CANVAS_ID}

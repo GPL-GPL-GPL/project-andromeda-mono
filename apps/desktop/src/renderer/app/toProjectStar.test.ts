@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import type { ProjectCatalogEntry } from "@andromeda/shared/domain/types";
 
+import {
+  DEFAULT_LAYOUT_SETTINGS,
+  DEFAULT_RING_DISTANCE_AXIS,
+  DEFAULT_SIZE_AXIS,
+  type LayoutSettings
+} from "./layoutSettings";
 import { toProjectStar } from "./toProjectStar";
 
 function makeEntry(overrides: Partial<ProjectCatalogEntry>): ProjectCatalogEntry {
@@ -32,6 +38,13 @@ function makeEntry(overrides: Partial<ProjectCatalogEntry>): ProjectCatalogEntry
     devActions: overrides.devActions ?? [],
     localUrls: overrides.localUrls ?? [],
     lifecycle: overrides.lifecycle ?? "selected"
+  };
+}
+
+function withSettings(overrides: Partial<LayoutSettings>): LayoutSettings {
+  return {
+    ...DEFAULT_LAYOUT_SETTINGS,
+    ...overrides
   };
 }
 
@@ -101,5 +114,116 @@ describe("toProjectStar", () => {
     expect(tinyDistance).toBeLessThanOrEqual(281);
     expect(hugeDistance).toBeGreaterThanOrEqual(89);
     expect(hugeDistance).toBeLessThanOrEqual(281);
+  });
+
+  it("applies a linear size curve when settings request it (small project shrinks, large project grows)", () => {
+    const linearSettings = withSettings({
+      size: { ...DEFAULT_SIZE_AXIS, mode: "linear", min: 1, max: 30, multiplier: 1 }
+    });
+    const small = toProjectStar(
+      makeEntry({
+        id: "small-linear",
+        metrics: {
+          linesOfCode: 1_000,
+          fileCount: 5,
+          lastScannedAt: "2026-01-01T00:00:00.000Z",
+          linesByLanguage: { ts: 1_000 }
+        }
+      }),
+      linearSettings
+    );
+    const large = toProjectStar(
+      makeEntry({
+        id: "large-linear",
+        metrics: {
+          linesOfCode: 50_000,
+          fileCount: 200,
+          lastScannedAt: "2026-01-01T00:00:00.000Z",
+          linesByLanguage: { ts: 50_000 }
+        }
+      }),
+      linearSettings
+    );
+    // Linear (loc * 0.003 * multiplier=1): 1k => 3, 50k => 150 (clamped to 30).
+    // The point: large should be visibly bigger than small in linear mode,
+    // not the ~1.7x ratio log10 produces at default settings.
+    expect(large.radius).toBeGreaterThan(small.radius * 3);
+  });
+
+  it("respects custom min/max overrides for the size axis", () => {
+    const tightSettings = withSettings({
+      size: { ...DEFAULT_SIZE_AXIS, min: 5, max: 6 }
+    });
+    const tiny = toProjectStar(
+      makeEntry({ id: "tiny-tight" }),
+      tightSettings
+    );
+    const huge = toProjectStar(
+      makeEntry({
+        id: "huge-tight",
+        metrics: {
+          linesOfCode: 1_000_000,
+          fileCount: 10_000,
+          lastScannedAt: "2026-01-01T00:00:00.000Z",
+          linesByLanguage: {}
+        }
+      }),
+      tightSettings
+    );
+    expect(tiny.radius).toBe(5);
+    expect(huge.radius).toBe(6);
+  });
+
+  it("widens the ring band when ring distance settings request it", () => {
+    const wideSettings = withSettings({
+      ringDistance: { ...DEFAULT_RING_DISTANCE_AXIS, mode: "sqrt", min: 60, max: 800, multiplier: 4, baseOffset: 60 }
+    });
+    const small = toProjectStar(
+      makeEntry({
+        id: "small-ring",
+        metrics: {
+          linesOfCode: 500,
+          fileCount: 5,
+          lastScannedAt: "2026-01-01T00:00:00.000Z",
+          linesByLanguage: {}
+        }
+      }),
+      wideSettings
+    );
+    const large = toProjectStar(
+      makeEntry({
+        id: "large-ring",
+        metrics: {
+          linesOfCode: 100_000,
+          fileCount: 1_000,
+          lastScannedAt: "2026-01-01T00:00:00.000Z",
+          linesByLanguage: {}
+        }
+      }),
+      wideSettings
+    );
+    const smallDistance = Math.hypot(small.position.x, small.position.z);
+    const largeDistance = Math.hypot(large.position.x, large.position.z);
+    expect(largeDistance).toBeGreaterThan(smallDistance + 100);
+  });
+
+  it("supports power-mode curves with the supplied exponent", () => {
+    const powerSettings = withSettings({
+      size: { mode: "power", powerExponent: 0.5, min: 1, max: 50, multiplier: 0.1 }
+    });
+    const project = toProjectStar(
+      makeEntry({
+        id: "power-project",
+        metrics: {
+          linesOfCode: 10_000,
+          fileCount: 50,
+          lastScannedAt: "2026-01-01T00:00:00.000Z",
+          linesByLanguage: {}
+        }
+      }),
+      powerSettings
+    );
+    // pow(10001, 0.5) ~= 100; * 0.1 = 10.0; clamped to [1, 50] -> 10.0.
+    expect(project.radius).toBeCloseTo(10.0, 1);
   });
 });
