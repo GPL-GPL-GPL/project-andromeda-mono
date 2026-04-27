@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+
+import type { ProjectStar } from "@andromeda/shared/domain/types";
+
+import { DefaultGalaxyScene } from "./scene";
+
+function makeStar(id: string, x: number, z: number): ProjectStar {
+  return {
+    catalogEntry: {
+      id,
+      name: id,
+      absolutePath: `/tmp/${id}`,
+      stack: { languages: [], frameworks: [], packageManagers: [], runtimes: [] },
+      gitState: {
+        branch: null,
+        remoteUrl: null,
+        hasUncommittedChanges: false,
+        aheadBy: 0,
+        behindBy: 0
+      },
+      metrics: {
+        linesOfCode: 0,
+        fileCount: 0,
+        lastScannedAt: "1970-01-01T00:00:00.000Z",
+        linesByLanguage: {}
+      },
+      readmeSummary: null,
+      devActions: [],
+      localUrls: [],
+      lifecycle: "selected"
+    },
+    position: { x, y: 0, z },
+    radius: 4,
+    surfaceDensity: 1,
+    lodState: "standard",
+    overlays: [],
+    activeMissionIds: [],
+    activeWorkerIds: [],
+    collisionZoneIds: [],
+    memoryNodeIds: [],
+    usageLedgerIds: []
+  };
+}
+
+interface ScenePeek {
+  readonly starRecords: Map<string, { instanceIndex: number; star: ProjectStar }>;
+  readonly retiredInstanceIndices: number[];
+  starHighWaterMark: number;
+}
+
+function peek(scene: DefaultGalaxyScene): ScenePeek {
+  return scene as unknown as ScenePeek;
+}
+
+describe("DefaultGalaxyScene.setStars diffing", () => {
+  it("assigns stable instance indices to stars across calls", () => {
+    const scene = new DefaultGalaxyScene();
+    const initial = [makeStar("alpha", 0, 0), makeStar("beta", 10, 0), makeStar("gamma", 20, 0)];
+
+    scene.setStars(initial);
+    const internals = peek(scene);
+
+    const alphaIndex = internals.starRecords.get("alpha")?.instanceIndex;
+    const betaIndex = internals.starRecords.get("beta")?.instanceIndex;
+    const gammaIndex = internals.starRecords.get("gamma")?.instanceIndex;
+
+    expect(alphaIndex).toBeDefined();
+    expect(betaIndex).toBeDefined();
+    expect(gammaIndex).toBeDefined();
+
+    // Reorder + add a new one. Existing indices must stay put.
+    scene.setStars([
+      makeStar("gamma", 20, 0),
+      makeStar("alpha", 0, 0),
+      makeStar("beta", 10, 0),
+      makeStar("delta", 30, 0)
+    ]);
+
+    expect(internals.starRecords.get("alpha")?.instanceIndex).toBe(alphaIndex);
+    expect(internals.starRecords.get("beta")?.instanceIndex).toBe(betaIndex);
+    expect(internals.starRecords.get("gamma")?.instanceIndex).toBe(gammaIndex);
+    expect(internals.starRecords.get("delta")?.instanceIndex).toBeDefined();
+    expect(internals.starRecords.size).toBe(4);
+  });
+
+  it("retires removed stars and reuses their slot for new arrivals without disturbing the rest", () => {
+    const scene = new DefaultGalaxyScene();
+    scene.setStars([makeStar("alpha", 0, 0), makeStar("beta", 10, 0), makeStar("gamma", 20, 0)]);
+    const internals = peek(scene);
+    const alphaIndex = internals.starRecords.get("alpha")?.instanceIndex;
+    const gammaIndex = internals.starRecords.get("gamma")?.instanceIndex;
+    const removedIndex = internals.starRecords.get("beta")?.instanceIndex;
+    expect(removedIndex).toBeDefined();
+
+    // Remove beta, add delta. delta should reuse beta's freed slot.
+    scene.setStars([
+      makeStar("alpha", 0, 0),
+      makeStar("gamma", 20, 0),
+      makeStar("delta", 30, 0)
+    ]);
+
+    expect(internals.starRecords.has("beta")).toBe(false);
+    expect(internals.starRecords.get("alpha")?.instanceIndex).toBe(alphaIndex);
+    expect(internals.starRecords.get("gamma")?.instanceIndex).toBe(gammaIndex);
+    expect(internals.starRecords.get("delta")?.instanceIndex).toBe(removedIndex);
+  });
+});
