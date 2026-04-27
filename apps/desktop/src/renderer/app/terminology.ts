@@ -52,25 +52,10 @@ export const ANDROMEDA_TERMS = {
   },
 
   // ---- Runtimes ------------------------------------------------------------
-  "runtime:codex-cli": {
+  "runtime:andromeda-agent": {
     category: "runtime",
-    title: "Codex CLI",
-    body: "OpenAI's local Codex CLI. Reads/writes to the worktree, streams tool calls. Requires the `codex` binary on PATH."
-  },
-  "runtime:claude-code-cli": {
-    category: "runtime",
-    title: "Claude Code CLI",
-    body: "Anthropic's Claude Code CLI invoked headlessly. Streams JSONL events. Requires the `claude` binary on PATH."
-  },
-  "runtime:openai-api": {
-    category: "runtime",
-    title: "OpenAI API",
-    body: "Direct OpenAI API call (no CLI subprocess). Faster for short prompts; no filesystem access. Requires OPENAI_API_KEY."
-  },
-  "runtime:anthropic-api": {
-    category: "runtime",
-    title: "Anthropic API",
-    body: "Direct Anthropic Messages API. Same trade-offs as the OpenAI API runtime. Requires ANTHROPIC_API_KEY."
+    title: "Andromeda Agent",
+    body: "In-process Claude Agent SDK harness. Andromeda owns the agent loop end-to-end: tool calls stream live to the activity feed, the session stays parked in `awaiting` between turns, follow-ups reuse the same session. Routes through your Claude Max subscription via `claude /login`."
   },
 
   // ---- Sandbox modes -------------------------------------------------------

@@ -14,7 +14,8 @@ import type {
   WorkerRole,
   WorkerRuntime
 } from "@andromeda/shared/domain/types";
-import { FOLLOW_UP_CAPABLE_RUNTIMES } from "@andromeda/shared/domain/types";
+
+const ANDROMEDA_AGENT_RUNTIME: WorkerRuntime = "andromeda-agent";
 import type {
   MissionPreviewGitInitResponsePayload,
   MissionSummarizeWorktreeDiffResponsePayload
@@ -37,17 +38,6 @@ const STALE_PRELOAD_MESSAGE =
   "preload bundle is likely stale. Stop the dev server (Ctrl+C in the npm run dev " +
   "terminal) and restart it to rebuild the preload from current source.";
 
-/**
- * Runtimes selectable in the composer dropdown. `claude-code-cli` and
- * `anthropic-api` are deprecated (Claude Agent SDK supersedes them) and no
- * longer offered for new missions, but their RUNTIME_LABELS entries below
- * stay so existing mission rows still render a friendly label.
- */
-const RUNTIMES: readonly WorkerRuntime[] = [
-  "andromeda-agent",
-  "codex-cli",
-  "openai-api"
-];
 
 const ROLES: readonly WorkerRole[] = [
   "architect",
@@ -63,11 +53,17 @@ const SANDBOX_MODES: readonly Mission["sandboxMode"][] = [
   "danger-full-access"
 ];
 
+/**
+ * Display labels for every WorkerRuntime value, including the deprecated
+ * ones. Mission rows for old missions in the audit log still render with a
+ * friendly name; the composer only offers `andromeda-agent` as a spawn
+ * target.
+ */
 const RUNTIME_LABELS: Readonly<Record<WorkerRuntime, string>> = {
   "andromeda-agent": "Andromeda Agent",
-  "codex-cli": "Codex CLI",
-  "openai-api": "OpenAI API",
+  "codex-cli": "Codex CLI (legacy)",
   "claude-code-cli": "Claude Code CLI (legacy)",
+  "openai-api": "OpenAI API (legacy)",
   "anthropic-api": "Anthropic API (legacy)"
 };
 
@@ -234,7 +230,7 @@ export interface MissionsTabProps {
 export function MissionsTab(props: MissionsTabProps): ReactElement {
   const { composerStarId, stars, onMissionsChanged } = props;
 
-  const [runtime, setRuntime] = useState<WorkerRuntime>("codex-cli");
+  const runtime: WorkerRuntime = ANDROMEDA_AGENT_RUNTIME;
   const [role, setRole] = useState<WorkerRole>("implementer");
   const [sandboxMode, setSandboxMode] = useState<Mission["sandboxMode"]>("read-only");
   const [prompt, setPrompt] = useState<string>("");
@@ -642,7 +638,7 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
         {targetStarName === null ? (
           <p style={buildEmptyHintStyle()} data-component="andromeda-mission-composer-hint">
             Click a project star in the galaxy (or a row in the catalog tab) to
-            choose a target. Then pick a runtime, role, sandbox, and prompt.
+            choose a target. Then pick a role, sandbox, and prompt.
           </p>
         ) : (
           <p style={buildEmptyHintStyle()}>
@@ -651,25 +647,6 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
         )}
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-          <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <span style={buildLabelStyle()}>Runtime</span>
-            <select
-              data-action="mission-runtime"
-              value={runtime}
-              onChange={(event) => {
-                setRuntime(event.target.value as WorkerRuntime);
-              }}
-              style={buildInputStyle()}
-            >
-              {RUNTIMES.map((value) => (
-                <option key={value} value={value}>
-                  {RUNTIME_LABELS[value]}
-                </option>
-              ))}
-            </select>
-            <SelectionDescriptionLine category="runtime" value={runtime} />
-          </label>
-
           <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             <span style={buildLabelStyle()}>Role</span>
             <select
@@ -937,8 +914,7 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                       }
                     />
                   ) : null}
-                  {(mission.status === "running" || mission.status === "awaiting") &&
-                  FOLLOW_UP_CAPABLE_RUNTIMES.includes(mission.runtime) ? (
+                  {mission.status === "running" || mission.status === "awaiting" ? (
                     <div
                       data-component="andromeda-followup-composer"
                       data-mission-id={mission.id}

@@ -88,39 +88,27 @@ export interface ProjectStar {
 }
 
 /**
- * Available worker runtimes. `andromeda-agent` is the in-process Claude Agent
- * SDK harness (recommended; supports follow-ups + persistent sessions).
+ * Available worker runtime identifiers.
  *
- * `claude-code-cli` and `anthropic-api` are deprecated legacy values retained
- * only for DB back-compat with older mission rows. New missions cannot select
- * them; the composer dropdown drops them. Spawn attempts surface a structured
- * error pointing at `andromeda-agent`.
+ * **Live runtime:** `andromeda-agent` — the only runtime with a registered
+ * adapter. New missions always spawn against this.
+ *
+ * **Deprecated identifiers:** the four legacy values below are retained as
+ * type-level strings so the historical-usage importers and the observatory
+ * tab can continue to attribute cost data tagged from old log files. There
+ * is no live adapter for any of them; their adapter code was deleted. The
+ * composer dropdown does not surface them.
  */
 export type WorkerRuntime =
-  | "codex-cli"
-  | "openai-api"
   | "andromeda-agent"
-  /** @deprecated replaced by `andromeda-agent` (Claude Agent SDK). DB read-only. */
+  /** @deprecated adapter deleted; kept for historical usage records only. */
+  | "codex-cli"
+  /** @deprecated adapter deleted; kept for historical usage records only. */
   | "claude-code-cli"
-  /** @deprecated replaced by `andromeda-agent` (Claude Agent SDK). DB read-only. */
+  /** @deprecated adapter deleted; kept for historical usage records only. */
+  | "openai-api"
+  /** @deprecated adapter deleted; kept for historical usage records only. */
   | "anthropic-api";
-
-/**
- * Runtime IDs that the composer can offer for new missions. Excludes the two
- * deprecated values above; legacy missions retain their original runtime in
- * the DB but cannot be re-spawned with it.
- */
-export const SELECTABLE_WORKER_RUNTIMES: readonly WorkerRuntime[] = [
-  "andromeda-agent",
-  "codex-cli",
-  "openai-api"
-];
-
-/**
- * Runtime IDs that support interactive follow-ups (sendPrompt). Other runtimes
- * stay one-shot — the renderer disables the follow-up composer for them.
- */
-export const FOLLOW_UP_CAPABLE_RUNTIMES: readonly WorkerRuntime[] = ["andromeda-agent"];
 export type WorkerProvider = "openai" | "anthropic" | "local";
 export type WorkerRole = "architect" | "implementer" | "reviewer" | "researcher" | "operator";
 export type WorkerStatus = "idle" | "planning" | "running" | "blocked" | "stopped" | "complete";

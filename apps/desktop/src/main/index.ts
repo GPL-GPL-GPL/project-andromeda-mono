@@ -11,13 +11,11 @@ import {
 import { SqlJsMemoryGraph, SqlJsVectorStore } from "@andromeda/memory";
 import {
   AndromedaAgentAdapter,
-  CodexCliAdapter,
   FilesystemWorktreeManager,
   InMemoryMissionStore,
   InMemoryRuntimeRegistry,
   LedgerMissionAuditLog,
-  MissionStoreProjectPathResolver,
-  OpenAiApiAdapter
+  MissionStoreProjectPathResolver
 } from "@andromeda/runtime";
 import {
   createActionRepository,
@@ -163,8 +161,6 @@ class AndromedaElectronApplication {
 
     const runtimeRegistry = new InMemoryRuntimeRegistry();
     runtimeRegistry.register(new AndromedaAgentAdapter());
-    runtimeRegistry.register(new CodexCliAdapter());
-    runtimeRegistry.register(new OpenAiApiAdapter());
 
     const missionIpc = new MissionIpc({
       missionStore,

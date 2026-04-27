@@ -28,9 +28,9 @@ const verticalPadding = 18;
  * intended visual mapping.
  */
 export const runtimeIdentityTokenPaths: Readonly<Record<WorkerRuntime, string>> = {
-  "codex-cli": "runtimeIdentity.codexWorker",
-  "claude-code-cli": "runtimeIdentity.claudeWorker",
   "andromeda-agent": "runtimeIdentity.claudeWorker",
+  "claude-code-cli": "runtimeIdentity.claudeWorker",
+  "codex-cli": "runtimeIdentity.codexWorker",
   "openai-api": "runtimeIdentity.apiWorker",
   "anthropic-api": "runtimeIdentity.apiWorker"
 };

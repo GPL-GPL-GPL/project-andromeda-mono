@@ -252,11 +252,11 @@ function easeInCubic(t: number): number {
 
 function runtimeIdentityTokenPath(runtime: WorkerRuntime): string {
   switch (runtime) {
+    case "andromeda-agent":
+    case "claude-code-cli":
+      return "runtimeIdentity.claudeWorker";
     case "codex-cli":
       return "runtimeIdentity.codexWorker";
-    case "claude-code-cli":
-    case "andromeda-agent":
-      return "runtimeIdentity.claudeWorker";
     case "openai-api":
     case "anthropic-api":
       return "runtimeIdentity.apiWorker";
