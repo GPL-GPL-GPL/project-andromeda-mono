@@ -10,8 +10,7 @@ import {
 } from "@andromeda/catalog";
 import { SqlJsMemoryGraph, SqlJsVectorStore } from "@andromeda/memory";
 import {
-  AnthropicApiAdapter,
-  ClaudeCodeCliAdapter,
+  AndromedaAgentAdapter,
   CodexCliAdapter,
   FilesystemWorktreeManager,
   InMemoryMissionStore,
@@ -163,10 +162,9 @@ class AndromedaElectronApplication {
     const auditLog = new LedgerMissionAuditLog(eventLedger, handle.db);
 
     const runtimeRegistry = new InMemoryRuntimeRegistry();
+    runtimeRegistry.register(new AndromedaAgentAdapter());
     runtimeRegistry.register(new CodexCliAdapter());
-    runtimeRegistry.register(new ClaudeCodeCliAdapter());
     runtimeRegistry.register(new OpenAiApiAdapter());
-    runtimeRegistry.register(new AnthropicApiAdapter());
 
     const missionIpc = new MissionIpc({
       missionStore,

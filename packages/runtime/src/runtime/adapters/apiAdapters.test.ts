@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AndromedaEvent, Mission } from "@andromeda/shared/domain/types";
 
-import { AnthropicApiAdapter } from "./anthropicApiAdapter";
 import { OpenAiApiAdapter } from "./openAiApiAdapter";
 
 const baseMission: Mission = {
@@ -100,40 +99,6 @@ describe("OpenAiApiAdapter.detect", () => {
   });
 });
 
-describe("AnthropicApiAdapter.detect", () => {
-  const original = process.env["ANTHROPIC_API_KEY"];
-
-  beforeEach(() => {
-    delete process.env["ANTHROPIC_API_KEY"];
-  });
-
-  afterEach(() => {
-    if (original === undefined) {
-      delete process.env["ANTHROPIC_API_KEY"];
-    } else {
-      process.env["ANTHROPIC_API_KEY"] = original;
-    }
-  });
-
-  it("returns null when ANTHROPIC_API_KEY is missing", async () => {
-    const adapter = new AnthropicApiAdapter();
-    expect(await adapter.detect()).toBeNull();
-  });
-
-  it("returns capabilities with supportsWorktrees=false when ANTHROPIC_API_KEY is set", async () => {
-    process.env["ANTHROPIC_API_KEY"] = "sk-ant-test";
-    const adapter = new AnthropicApiAdapter();
-    const caps = await adapter.detect();
-
-    expect(caps).toEqual({
-      supportsStreaming: true,
-      supportsWorktrees: false,
-      supportsArtifactCollection: true,
-      supportsCostEstimation: true
-    });
-  });
-});
-
 describe("OpenAiApiAdapter.spawn (mocked fetch)", () => {
   beforeEach(() => {
     process.env["OPENAI_API_KEY"] = "sk-test-spawn";
@@ -182,34 +147,6 @@ describe("OpenAiApiAdapter.spawn (mocked fetch)", () => {
 
     await expect(adapter.spawn(baseMission)).rejects.toThrow(/OPENAI_API_KEY/);
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-});
-
-describe("AnthropicApiAdapter.spawn (mocked fetch)", () => {
-  beforeEach(() => {
-    process.env["ANTHROPIC_API_KEY"] = "sk-ant-spawn";
-  });
-
-  afterEach(() => {
-    delete process.env["ANTHROPIC_API_KEY"];
-    vi.restoreAllMocks();
-  });
-
-  it("posts to messages endpoint with anthropic-version header and x-api-key", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(streamingResponse([]));
-    const adapter = new AnthropicApiAdapter(fetchMock as unknown as typeof fetch);
-
-    await adapter.spawn({ ...baseMission, runtime: "anthropic-api" });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("https://api.anthropic.com/v1/messages");
-    const headers = init.headers as Record<string, string>;
-    expect(headers["x-api-key"]).toBe("sk-ant-spawn");
-    expect(headers["anthropic-version"]).toBe("2023-06-01");
-    const body = JSON.parse(init.body as string) as Record<string, unknown>;
-    expect(body["stream"]).toBe(true);
-    expect(typeof body["max_tokens"]).toBe("number");
   });
 });
 
@@ -288,11 +225,9 @@ describe("OpenAiApiAdapter.streamEvents (SSE parser)", () => {
 describe("API adapter stop()", () => {
   beforeEach(() => {
     process.env["OPENAI_API_KEY"] = "sk-test-stop";
-    process.env["ANTHROPIC_API_KEY"] = "sk-ant-stop";
   });
   afterEach(() => {
     delete process.env["OPENAI_API_KEY"];
-    delete process.env["ANTHROPIC_API_KEY"];
     vi.restoreAllMocks();
   });
 
@@ -306,44 +241,22 @@ describe("API adapter stop()", () => {
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(init?.signal?.aborted).toBe(true);
   });
-
-  it("Anthropic stop() aborts the controller for the worker", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(streamingResponse([]));
-    const adapter = new AnthropicApiAdapter(fetchMock as unknown as typeof fetch);
-
-    const worker = await adapter.spawn({ ...baseMission, runtime: "anthropic-api" });
-    await adapter.stop(worker.id);
-
-    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
-    expect(init?.signal?.aborted).toBe(true);
-  });
 });
 
-describe("API adapter estimateCost / collectArtifacts / sendPrompt", () => {
-  it("OpenAI estimateCost returns a positive USD figure for non-empty prompts", async () => {
+describe("OpenAiApiAdapter estimateCost / collectArtifacts / sendPrompt", () => {
+  it("estimateCost returns a positive USD figure for non-empty prompts", async () => {
     const adapter = new OpenAiApiAdapter();
     const cost = await adapter.estimateCost({ ...baseMission, prompt: "x".repeat(400) });
     expect(cost).not.toBeNull();
     expect((cost ?? 0) > 0).toBe(true);
   });
 
-  it("Anthropic estimateCost returns a positive USD figure for non-empty prompts", async () => {
-    const adapter = new AnthropicApiAdapter();
-    const cost = await adapter.estimateCost({ ...baseMission, prompt: "x".repeat(400) });
-    expect(cost).not.toBeNull();
-    expect((cost ?? 0) > 0).toBe(true);
-  });
-
-  it("API adapters return [] from collectArtifacts (no local files)", async () => {
+  it("collectArtifacts returns [] (no local files)", async () => {
     expect(await new OpenAiApiAdapter().collectArtifacts("any")).toEqual([]);
-    expect(await new AnthropicApiAdapter().collectArtifacts("any")).toEqual([]);
   });
 
-  it("API adapters reject sendPrompt as unsupported (single-turn)", async () => {
+  it("sendPrompt rejects as unsupported (single-turn)", async () => {
     await expect(new OpenAiApiAdapter().sendPrompt("worker-x", "more")).rejects.toThrow(
-      /single-turn/
-    );
-    await expect(new AnthropicApiAdapter().sendPrompt("worker-x", "more")).rejects.toThrow(
       /single-turn/
     );
   });

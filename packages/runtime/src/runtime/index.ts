@@ -1,8 +1,7 @@
 export {
+  AndromedaAgentAdapter,
   CodexCliAdapter,
-  ClaudeCodeCliAdapter,
-  OpenAiApiAdapter,
-  AnthropicApiAdapter
+  OpenAiApiAdapter
 } from "./adapters";
 export {
   InMemoryRuntimeRegistry,

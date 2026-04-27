@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Mission } from "@andromeda/shared/domain/types";
 
-import { buildClaudeArgs, ClaudeCodeCliAdapter } from "./claudeCodeCliAdapter";
 import { buildCodexArgs, CodexCliAdapter } from "./codexCliAdapter";
 
 const cliCapabilities = {
@@ -76,26 +75,14 @@ describe("CLI adapter capabilities", () => {
     expect(new CodexCliAdapter().describeCapabilities()).toEqual(cliCapabilities);
   });
 
-  it("ClaudeCodeCliAdapter reports full CLI capabilities including worktree support", () => {
-    expect(new ClaudeCodeCliAdapter().describeCapabilities()).toEqual(cliCapabilities);
-  });
-
   it("CodexCliAdapter has the codex-cli runtime id", () => {
     expect(new CodexCliAdapter().id).toBe("codex-cli");
-  });
-
-  it("ClaudeCodeCliAdapter has the claude-code-cli runtime id", () => {
-    expect(new ClaudeCodeCliAdapter().id).toBe("claude-code-cli");
   });
 });
 
 describe("CLI adapter streaming flag args", () => {
   it("Codex spawn uses --json", () => {
     expect(buildCodexArgs()).toEqual(["--json"]);
-  });
-
-  it("Claude Code spawn uses --print --output-format=stream-json", () => {
-    expect(buildClaudeArgs()).toEqual(["--print", "--output-format=stream-json"]);
   });
 });
 
@@ -159,47 +146,9 @@ describe("CodexCliAdapter.spawn (mocked spawn + locateBinary)", () => {
   });
 });
 
-describe("ClaudeCodeCliAdapter.spawn (mocked spawn + locateBinary)", () => {
-  let consoleErrSpy: ReturnType<typeof vi.spyOn>;
-  let fakeChild: FakeChild;
-
-  beforeEach(() => {
-    consoleErrSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fakeChild = makeFakeChild();
-    hoisted.spawnMock.mockReset();
-    hoisted.spawnMock.mockReturnValue(fakeChild);
-    hoisted.locateBinaryMock.mockReset();
-    hoisted.locateBinaryMock.mockResolvedValue("/usr/local/bin/claude");
-  });
-
-  afterEach(() => {
-    consoleErrSpy.mockRestore();
-  });
-
-  it("invokes spawn with claude --print --output-format=stream-json", async () => {
-    const adapter = new ClaudeCodeCliAdapter();
-    await adapter.spawn({ ...baseMission, runtime: "claude-code-cli" });
-
-    expect(hoisted.spawnMock).toHaveBeenCalledTimes(1);
-    const call = hoisted.spawnMock.mock.calls[0] as [
-      string,
-      readonly string[],
-      Record<string, unknown>
-    ];
-    expect(call[0]).toBe("/usr/local/bin/claude");
-    expect(call[1]).toEqual(["--print", "--output-format=stream-json"]);
-    expect(call[2]["cwd"]).toBe("/tmp/mission-test-1");
-  });
-});
-
 describe("CLI adapter estimateCost", () => {
   it("Codex returns null (CLI cost is post-stream)", async () => {
     const result = await new CodexCliAdapter().estimateCost(baseMission);
-    expect(result).toBeNull();
-  });
-
-  it("Claude Code returns null (CLI cost is post-stream)", async () => {
-    const result = await new ClaudeCodeCliAdapter().estimateCost(baseMission);
     expect(result).toBeNull();
   });
 });

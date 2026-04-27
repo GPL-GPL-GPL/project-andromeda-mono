@@ -10,6 +10,7 @@
     "./*": "./src/*"
   },
   "dependencies": {
-    "@andromeda/shared": "*"
+    "@andromeda/shared": "*",
+    "@anthropic-ai/claude-agent-sdk": "^0.2.119"
   }
 }
