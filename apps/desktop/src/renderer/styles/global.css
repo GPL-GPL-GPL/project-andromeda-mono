@@ -1,0 +1,52 @@
+:root {
+  font-family: var(--andromeda-app-typography-body-family);
+  color: var(--andromeda-app-chrome-text-primary);
+  background: var(--andromeda-app-chrome-shell-surface);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: var(--andromeda-app-layout-page-margin);
+  min-width: var(--andromeda-app-layout-sidebar-width);
+  min-height: var(--andromeda-app-layout-shell-min-height);
+}
+
+button {
+  font: inherit;
+}
+
+/*
+ * Phase 7 sub-task 111 — global keyboard accessibility.
+ * Use focus-visible so mouse clicks do not draw rings, but keyboard tabbing
+ * always lights up the active control with the design-token focus signal.
+ */
+:focus-visible {
+  outline: 2px solid var(--andromeda-app-chrome-focus-ring);
+  outline-offset: 2px;
+  transition: outline-color 120ms ease-out;
+}
+
+button:focus-visible,
+[role="button"]:focus-visible,
+[role="option"]:focus-visible,
+[role="listbox"]:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--andromeda-app-chrome-focus-ring);
+  outline-offset: 2px;
+}
+
+button[disabled],
+[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.6;
+}

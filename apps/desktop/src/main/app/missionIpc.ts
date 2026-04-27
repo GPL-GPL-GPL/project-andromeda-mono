@@ -1,0 +1,630 @@
+import { randomUUID } from "node:crypto";
+
+import { ipcMain, type BrowserWindow } from "electron";
+
+import type {
+  MissionAuditLog,
+  MissionStore,
+  ProjectPathResolver,
+  RuntimeRegistry,
+  WorktreeManager
+} from "@andromeda/runtime";
+import type { CatalogRepository } from "@andromeda/shared/db";
+import type {
+  AndromedaEvent,
+  Mission,
+  MissionAuditEntry,
+  MissionStatus,
+  WorkerUnit
+} from "@andromeda/shared/domain/types";
+import {
+  missionIpcChannels,
+  type MissionCreateRequestPayload,
+  type MissionCreateResponsePayload,
+  type MissionIpcFailure,
+  type MissionIpcSuccess,
+  type MissionListRequestPayload,
+  type MissionListResponsePayload,
+  type MissionStartRequestPayload,
+  type MissionStartResponsePayload,
+  type MissionStopRequestPayload,
+  type MissionStopResponsePayload,
+  type MissionTransitionRequestPayload,
+  type MissionTransitionResponsePayload
+} from "@andromeda/shared/ipc/missionChannels";
+
+export interface MissionIpcDependencies {
+  readonly missionStore: MissionStore;
+  readonly runtimeRegistry: RuntimeRegistry;
+  readonly worktreeManager: WorktreeManager;
+  readonly projectPathResolver: ProjectPathResolver;
+  readonly auditLog: MissionAuditLog;
+  /**
+   * Catalog repository — used to auto-promote dormant projects to `selected`
+   * the first time the user spawns a mission against them. Optional so unit
+   * tests that don't exercise the auto-promotion path can omit it.
+   */
+  readonly catalogRepository?: CatalogRepository;
+  /**
+   * Optional persistence callback fired after each mutation so the renderer's
+   * next `list()` reads from a flushed sql.js snapshot.
+   */
+  readonly persistDatabase?: () => Promise<void>;
+  /**
+   * Optional ref to the active main window. When provided, every audit
+   * append (synchronous or streamed) is broadcast as a `mission:event` push
+   * so the renderer's mission drawer can update its skills strip live.
+   */
+  readonly mainWindow?: BrowserWindow | null;
+  /**
+   * Injectable clock for deterministic test fixtures.
+   */
+  readonly now?: () => string;
+  /**
+   * Injectable id factory for deterministic test fixtures.
+   */
+  readonly idFactory?: () => string;
+}
+
+/**
+ * IPC bridge for the Phase 3 mission surface: create / start / stop / list /
+ * transition. Each handler wraps the underlying service call in
+ * `{ ok, channel, data | error }` so the renderer never sees a thrown promise.
+ *
+ * `mission:start` is the most involved flow — it transitions the mission to
+ * `running`, allocates a worktree, spawns the runtime, then forwards every
+ * adapter event into the audit log on a background async loop. Audit entries
+ * recorded synchronously in the response cover the start sequence; subsequent
+ * adapter events stream in afterwards.
+ */
+export class MissionIpc {
+  private readonly streamWatchers = new Map<string, Promise<void>>();
+  private mainWindow: BrowserWindow | null;
+
+  public constructor(private readonly deps: MissionIpcDependencies) {
+    this.mainWindow = deps.mainWindow ?? null;
+  }
+
+  /**
+   * Replace the captured `BrowserWindow` ref. The main process bootstraps
+   * services before the window exists, then calls this setter once the
+   * window is ready so subsequent audit-log appends can fan out to the
+   * renderer's `mission:event` subscribers.
+   */
+  public setMainWindow(window: BrowserWindow | null): void {
+    this.mainWindow = window;
+  }
+
+  public register(): void {
+    ipcMain.handle(missionIpcChannels.create, async (_e, payload: MissionCreateRequestPayload) =>
+      this.handleCreate(payload)
+    );
+    ipcMain.handle(missionIpcChannels.start, async (_e, payload: MissionStartRequestPayload) =>
+      this.handleStart(payload)
+    );
+    ipcMain.handle(missionIpcChannels.stop, async (_e, payload: MissionStopRequestPayload) =>
+      this.handleStop(payload)
+    );
+    ipcMain.handle(missionIpcChannels.list, async (_e, payload?: MissionListRequestPayload) =>
+      this.handleList(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.transition,
+      async (_e, payload: MissionTransitionRequestPayload) => this.handleTransition(payload)
+    );
+    // TODO(phase 7): wire `runtimes` channel — capability detection (which CLI
+    // adapters are available on this host). Channel constant not yet present
+    // in @andromeda/shared/ipc/missionChannels.
+  }
+
+  // --- handlers -----------------------------------------------------------
+
+  private async handleCreate(
+    payload: MissionCreateRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.create, MissionCreateResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.create>
+  > {
+    try {
+      const createInput: Parameters<MissionStore["create"]>[0] = {
+        targetStarId: payload.targetStarId,
+        prompt: payload.prompt,
+        runtime: payload.runtime,
+        role: payload.role,
+        sandboxMode: payload.sandboxMode,
+        worktreePath: payload.worktreePath ?? null,
+        ...(payload.contextPolicyId !== undefined ? { contextPolicyId: payload.contextPolicyId } : {}),
+        ...(payload.memoryLinkIds !== undefined ? { memoryLinkIds: payload.memoryLinkIds } : {})
+      };
+      const mission = await this.deps.missionStore.create(createInput);
+      await this.audit({
+        missionId: mission.id,
+        actionKind: "mission.created",
+        actor: { kind: "user", id: null },
+        kind: "spawn",
+        payload: { targetStarId: mission.targetStarId, runtime: mission.runtime }
+      });
+      await this.persistQuietly("create");
+      return {
+        ok: true,
+        channel: missionIpcChannels.create,
+        data: { mission }
+      };
+    } catch (error) {
+      console.error("missionIpc: create failed", error);
+      return this.failure(missionIpcChannels.create, error);
+    }
+  }
+
+  private async handleStart(
+    payload: MissionStartRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.start, MissionStartResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.start>
+  > {
+    const auditEntries: MissionAuditEntry[] = [];
+    try {
+      const existing = await this.deps.missionStore.get(payload.missionId);
+      if (existing === null) {
+        throw new Error(`mission:start: mission "${payload.missionId}" not found`);
+      }
+
+      // 1. Transition planned -> running.
+      const runningMission = await this.transitionVia(existing, "running", auditEntries);
+
+      // 1a. Auto-promote a dormant project to "selected" on first spawn so the
+      // renderer's catalog poll picks it up and the planet materializes in the
+      // galaxy view. Best-effort: failure to promote should not block the
+      // mission start (the user can still see the mission progress, the planet
+      // simply won't render until the next refresh).
+      await this.maybePromoteDormantTarget(runningMission, auditEntries);
+
+      // 2. Resolve project path (sanity check + helpful error message).
+      const resolution = await this.deps.projectPathResolver.resolveProjectPath(
+        runningMission.id
+      );
+      if (resolution === null) {
+        throw new Error(
+          `mission:start: no project path resolved for mission "${runningMission.id}" (target="${runningMission.targetStarId}")`
+        );
+      }
+
+      // 3. Allocate worktree.
+      const allocation = await this.deps.worktreeManager.allocate(runningMission.id);
+      const recordedAlloc = await this.recordAudit(auditEntries, {
+        missionId: runningMission.id,
+        actionKind: "worktree.allocated",
+        actor: { kind: "system", id: null },
+        kind: "spawn",
+        payload: { worktreePath: allocation.path, branch: allocation.branch }
+      });
+      void recordedAlloc;
+
+      // 4. Spawn the runtime adapter.
+      const adapter = this.deps.runtimeRegistry.get(runningMission.runtime);
+      const missionWithWorktree: Mission = {
+        ...runningMission,
+        worktreePath: allocation.path
+      };
+      const worker = await adapter.spawn(missionWithWorktree);
+      await this.recordAudit(auditEntries, {
+        missionId: runningMission.id,
+        workerId: worker.id,
+        actionKind: "worker.spawned",
+        actor: { kind: "system", id: null },
+        kind: "spawn",
+        payload: {
+          runtime: worker.runtime,
+          provider: worker.provider,
+          role: worker.role
+        }
+      });
+
+      // 5. Wire the adapter's event stream into the audit log.
+      const stream = adapter.streamEvents(worker.id);
+      const watcher = this.watchStream(runningMission.id, worker.id, stream).catch((error) => {
+        console.error(
+          `missionIpc: stream watcher for mission ${runningMission.id} crashed`,
+          error
+        );
+      });
+      this.streamWatchers.set(worker.id, watcher);
+
+      await this.persistQuietly("start");
+
+      return {
+        ok: true,
+        channel: missionIpcChannels.start,
+        data: {
+          mission: missionWithWorktree,
+          worker,
+          worktreePath: allocation.path,
+          auditEntries: [...auditEntries]
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: start failed", error);
+      try {
+        const fresh = await this.deps.missionStore.get(payload.missionId);
+        if (fresh !== null && fresh.status === "running") {
+          await this.deps.missionStore.transition(payload.missionId, "blocked");
+        }
+      } catch (recoverError) {
+        console.error("missionIpc: blocked-transition recovery also failed", recoverError);
+      }
+      return this.failure(missionIpcChannels.start, error);
+    }
+  }
+
+  private async handleStop(
+    payload: MissionStopRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.stop, MissionStopResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.stop>
+  > {
+    const auditEntries: MissionAuditEntry[] = [];
+    try {
+      const mission = await this.deps.missionStore.get(payload.missionId);
+      if (mission === null) {
+        throw new Error(`mission:stop: mission "${payload.missionId}" not found`);
+      }
+
+      const adapter = this.deps.runtimeRegistry.get(mission.runtime);
+      try {
+        await adapter.stop(payload.workerId);
+        await this.recordAudit(auditEntries, {
+          missionId: mission.id,
+          workerId: payload.workerId,
+          actionKind: "worker.stopped",
+          actor: { kind: "user", id: null },
+          kind: "spawn",
+          payload: { reason: "user-stop" }
+        });
+      } catch (error) {
+        console.error("missionIpc: adapter.stop failed", error);
+        await this.recordAudit(auditEntries, {
+          missionId: mission.id,
+          workerId: payload.workerId,
+          actionKind: "worker.stop-failed",
+          actor: { kind: "system", id: null },
+          kind: "blocker",
+          payload: { error: error instanceof Error ? error.message : String(error) }
+        });
+      }
+
+      this.streamWatchers.delete(payload.workerId);
+
+      try {
+        await this.deps.worktreeManager.release(mission.id);
+        await this.recordAudit(auditEntries, {
+          missionId: mission.id,
+          actionKind: "worktree.released",
+          actor: { kind: "system", id: null },
+          kind: "spawn",
+          payload: {}
+        });
+      } catch (error) {
+        console.error("missionIpc: worktree release failed", error);
+        await this.recordAudit(auditEntries, {
+          missionId: mission.id,
+          actionKind: "worktree.release-failed",
+          actor: { kind: "system", id: null },
+          kind: "blocker",
+          payload: { error: error instanceof Error ? error.message : String(error) }
+        });
+      }
+
+      const stoppedMission = await this.transitionToTerminal(mission, "cancelled", auditEntries);
+
+      await this.persistQuietly("stop");
+
+      return {
+        ok: true,
+        channel: missionIpcChannels.stop,
+        data: {
+          mission: stoppedMission,
+          auditEntries: [...auditEntries]
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: stop failed", error);
+      return this.failure(missionIpcChannels.stop, error);
+    }
+  }
+
+  private async handleList(
+    payload: MissionListRequestPayload | undefined
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.list, MissionListResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.list>
+  > {
+    try {
+      const filter: Parameters<MissionStore["list"]>[0] = {
+        ...(payload?.status !== undefined ? { status: payload.status } : {}),
+        ...(payload?.runtime !== undefined ? { runtime: payload.runtime } : {}),
+        ...(payload?.targetStarId !== undefined ? { targetStarId: payload.targetStarId } : {})
+      };
+      const missions = await this.deps.missionStore.list(filter);
+      return {
+        ok: true,
+        channel: missionIpcChannels.list,
+        data: { missions: [...missions] }
+      };
+    } catch (error) {
+      console.error("missionIpc: list failed", error);
+      return this.failure(missionIpcChannels.list, error);
+    }
+  }
+
+  private async handleTransition(
+    payload: MissionTransitionRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.transition, MissionTransitionResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.transition>
+  > {
+    try {
+      const mission = await this.deps.missionStore.transition(
+        payload.missionId,
+        payload.nextStatus
+      );
+      await this.audit({
+        missionId: mission.id,
+        actionKind: "mission.transition",
+        actor: { kind: "user", id: null },
+        kind: "spawn",
+        payload: { to: payload.nextStatus }
+      });
+      await this.persistQuietly("transition");
+      return {
+        ok: true,
+        channel: missionIpcChannels.transition,
+        data: { mission }
+      };
+    } catch (error) {
+      console.error("missionIpc: transition failed", error);
+      return this.failure(missionIpcChannels.transition, error);
+    }
+  }
+
+  // --- helpers ------------------------------------------------------------
+
+  private async transitionVia(
+    mission: Mission,
+    target: MissionStatus,
+    log: MissionAuditEntry[]
+  ): Promise<Mission> {
+    if (mission.status === "draft") {
+      const planned = await this.deps.missionStore.transition(mission.id, "planned");
+      await this.recordAudit(log, {
+        missionId: planned.id,
+        actionKind: "mission.transition",
+        actor: { kind: "system", id: null },
+        kind: "spawn",
+        payload: { to: "planned" }
+      });
+      const next = await this.deps.missionStore.transition(planned.id, target);
+      await this.recordAudit(log, {
+        missionId: next.id,
+        actionKind: "mission.transition",
+        actor: { kind: "system", id: null },
+        kind: "spawn",
+        payload: { to: target }
+      });
+      return next;
+    }
+    const next = await this.deps.missionStore.transition(mission.id, target);
+    await this.recordAudit(log, {
+      missionId: next.id,
+      actionKind: "mission.transition",
+      actor: { kind: "system", id: null },
+      kind: "spawn",
+      payload: { to: target }
+    });
+    return next;
+  }
+
+  private async transitionToTerminal(
+    mission: Mission,
+    target: MissionStatus,
+    log: MissionAuditEntry[]
+  ): Promise<Mission> {
+    if (mission.status === target) return mission;
+    try {
+      const next = await this.deps.missionStore.transition(mission.id, target);
+      await this.recordAudit(log, {
+        missionId: next.id,
+        actionKind: "mission.transition",
+        actor: { kind: "user", id: null },
+        kind: "spawn",
+        payload: { to: target }
+      });
+      return next;
+    } catch (error) {
+      console.error(
+        `missionIpc: transition ${mission.status} -> ${target} failed for ${mission.id}`,
+        error
+      );
+      return mission;
+    }
+  }
+
+  private async watchStream(
+    missionId: string,
+    workerId: string,
+    stream: AsyncIterable<AndromedaEvent>
+  ): Promise<void> {
+    let sawBlocker = false;
+    try {
+      for await (const event of stream) {
+        await this.audit({
+          missionId,
+          workerId,
+          actionKind: `runtime.${event.kind}`,
+          actor: { kind: "worker", id: workerId },
+          kind: event.kind,
+          payload: event.payload
+        });
+        if (event.kind === "blocker") {
+          sawBlocker = true;
+        }
+      }
+      const fresh = await this.deps.missionStore.get(missionId);
+      if (fresh === null) return;
+      if (sawBlocker) {
+        if (fresh.status === "running" || fresh.status === "reviewing") {
+          await this.deps.missionStore.transition(missionId, "blocked");
+        }
+      } else if (fresh.status === "running" || fresh.status === "reviewing") {
+        await this.deps.missionStore.transition(missionId, "complete");
+      }
+    } catch (error) {
+      console.error(
+        `missionIpc: stream watcher for mission ${missionId} threw`,
+        error
+      );
+      try {
+        const fresh = await this.deps.missionStore.get(missionId);
+        if (fresh !== null && (fresh.status === "running" || fresh.status === "reviewing")) {
+          await this.deps.missionStore.transition(missionId, "blocked");
+        }
+      } catch (recoverError) {
+        console.error(
+          `missionIpc: stream-watcher recovery transition failed for ${missionId}`,
+          recoverError
+        );
+      }
+    } finally {
+      this.streamWatchers.delete(workerId);
+      await this.persistQuietly("stream-end");
+    }
+  }
+
+  private async recordAudit(
+    accumulator: MissionAuditEntry[],
+    fields: AuditAppendFields
+  ): Promise<MissionAuditEntry> {
+    const entry = this.buildAuditEntry(fields);
+    accumulator.push(entry);
+    try {
+      await this.deps.auditLog.append(entry);
+    } catch (error) {
+      console.error("missionIpc: audit append failed", error);
+    }
+    this.broadcastAuditEntry(entry);
+    return entry;
+  }
+
+  private async audit(fields: AuditAppendFields): Promise<void> {
+    const entry = this.buildAuditEntry(fields);
+    try {
+      await this.deps.auditLog.append(entry);
+    } catch (error) {
+      console.error("missionIpc: audit append failed (fire-and-forget)", error);
+    }
+    this.broadcastAuditEntry(entry);
+  }
+
+  private broadcastAuditEntry(entry: MissionAuditEntry): void {
+    // TODO(phase 7): emit `mission:event` push so the renderer's mission
+    // drawer can update its skills strip live. The `event` channel constant
+    // and `MissionEventBroadcastPayload` type are not yet exposed by
+    // @andromeda/shared/ipc/missionChannels — wiring deferred.
+    void entry;
+    void this.mainWindow;
+  }
+
+  private async maybePromoteDormantTarget(
+    mission: Mission,
+    log: MissionAuditEntry[]
+  ): Promise<void> {
+    const repo = this.deps.catalogRepository;
+    if (repo === undefined) {
+      return;
+    }
+    try {
+      const entry = await repo.getById(mission.targetStarId);
+      if (entry === null) {
+        return;
+      }
+      if (entry.lifecycle !== "dormant") {
+        return;
+      }
+      await repo.setLifecycle(entry.id, "selected");
+      await this.recordAudit(log, {
+        missionId: mission.id,
+        projectId: entry.id,
+        actionKind: "lifecycle.auto-promote-on-spawn",
+        actor: { kind: "system", id: null },
+        kind: "selection",
+        payload: {
+          projectId: entry.id,
+          previousLifecycle: "dormant",
+          nextLifecycle: "selected",
+          reason: "mission-spawned-on-dormant-target"
+        }
+      });
+      await this.persistQuietly("auto-promote");
+    } catch (error) {
+      console.error(
+        `missionIpc: auto-promote of project "${mission.targetStarId}" failed`,
+        error
+      );
+    }
+  }
+
+  private buildAuditEntry(fields: AuditAppendFields): MissionAuditEntry {
+    const idFactory = this.deps.idFactory ?? defaultIdFactory;
+    const now = this.deps.now ?? defaultNow;
+    return {
+      id: idFactory(),
+      kind: fields.kind,
+      occurredAt: now(),
+      projectId: fields.projectId ?? null,
+      missionId: fields.missionId ?? null,
+      workerId: fields.workerId ?? null,
+      payload: fields.payload,
+      actor: fields.actor,
+      actionKind: fields.actionKind
+    };
+  }
+
+  private async persistQuietly(label: string): Promise<void> {
+    if (this.deps.persistDatabase === undefined) return;
+    try {
+      await this.deps.persistDatabase();
+    } catch (error) {
+      console.error(`missionIpc: persist after ${label} failed`, error);
+    }
+  }
+
+  private failure<TChannel extends typeof missionIpcChannels[keyof typeof missionIpcChannels]>(
+    channel: TChannel,
+    error: unknown
+  ): MissionIpcFailure<TChannel> {
+    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof Error && error.stack !== undefined) {
+      console.error(error.stack);
+    }
+    return { ok: false, channel, error: message };
+  }
+}
+
+interface AuditAppendFields {
+  readonly missionId?: string;
+  readonly workerId?: string;
+  readonly projectId?: string;
+  readonly actionKind: string;
+  readonly actor: MissionAuditEntry["actor"];
+  readonly kind: MissionAuditEntry["kind"];
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+
+function defaultIdFactory(): string {
+  return randomUUID();
+}
+
+function defaultNow(): string {
+  return new Date().toISOString();
+}
+
+export type { WorkerUnit };

@@ -2,12 +2,72 @@ import path from "node:path";
 
 import { app, BrowserWindow } from "electron";
 
-import { LocalAppDataPathResolver } from "./platform/localAppDataPathResolver";
+import {
+  CatalogIpc,
+  createCatalogRefreshService,
+  createDefaultCatalogSafetyPolicy,
+  createProjectScanner
+} from "@andromeda/catalog";
+import { SqlJsMemoryGraph, SqlJsVectorStore } from "@andromeda/memory";
+import {
+  AnthropicApiAdapter,
+  ClaudeCodeCliAdapter,
+  CodexCliAdapter,
+  FilesystemWorktreeManager,
+  InMemoryMissionStore,
+  InMemoryRuntimeRegistry,
+  LedgerMissionAuditLog,
+  MissionStoreProjectPathResolver,
+  OpenAiApiAdapter
+} from "@andromeda/runtime";
+import {
+  createActionRepository,
+  createCatalogRepository,
+  createEventLedger,
+  createScanRepository,
+  createSelectedStarRepository
+} from "@andromeda/shared/db";
 import { andromedaAppDataPolicy } from "@andromeda/shared/platform/appDataPolicy";
-import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
+import {
+  DefaultCostBudgetService,
+  InMemoryUsageRollupService,
+  SqliteUsageStore
+} from "@andromeda/usage";
 
-class AndromedaDesktopApplication {
+import { AppEnvironmentIpc } from "./app/appEnvironmentIpc";
+import { MainWindowFactory } from "./app/createMainWindow";
+import { MissionIpc } from "./app/missionIpc";
+import { UsageIpc } from "./app/usageIpc";
+import {
+  bootstrapCatalogDatabase,
+  bootstrapMemoryDatabase,
+  type CatalogDatabaseHandle,
+  type MemoryDatabaseHandle
+} from "./db";
+import { LocalAppDataPathResolver } from "./platform/localAppDataPathResolver";
+
+// WebGL2-only renderer per ADR 0002. The original WebGPU enablement switches
+// (`enable-unsafe-webgpu`, `enable-features=Vulkan,UseSkiaRenderer,WebGPU`,
+// `enable-webgpu-developer-features`, `ignore-gpu-blocklist`) are obsolete
+// in this build and are intentionally NOT applied here.
+
+// Reserved for Phase 7 retention sweeper interval.
+// const RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+class AndromedaElectronApplication {
   private mainWindow: BrowserWindow | null = null;
+  private catalogDatabase: CatalogDatabaseHandle | null = null;
+  private memoryDatabase: MemoryDatabaseHandle | null = null;
+  private memoryGraph: SqlJsMemoryGraph | null = null;
+  private memoryVectorStore: SqlJsVectorStore | null = null;
+  private shutdownHookRegistered = false;
+  /**
+   * MissionIpc is constructed during `bootstrapServices`, before the main
+   * window exists. We capture the instance here so that once the window is
+   * created we can inject the BrowserWindow ref for `mission:event` push
+   * broadcasts (skills strip live updates).
+   */
+  private missionIpc: MissionIpc | null = null;
 
   public async start(): Promise<void> {
     app.setName(andromedaAppDataPolicy.rootDirectoryName);
@@ -16,47 +76,205 @@ class AndromedaDesktopApplication {
     const appDataPathResolver = LocalAppDataPathResolver.fromElectronApp(app);
     await appDataPathResolver.ensureRealms();
 
-    await this.createMainWindow();
+    new AppEnvironmentIpc(app, appDataPathResolver).register();
+
+    try {
+      await this.bootstrapServices(appDataPathResolver);
+    } catch (error) {
+      // Service wiring failure should not crash the app — the diagnostic
+      // screen still needs to render so the user can see what went wrong.
+      console.error("andromedaMain: service bootstrap failed", error);
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+    }
+
+    const mainWindowFactory = new MainWindowFactory();
+    await this.createMainWindow(mainWindowFactory);
 
     app.on("activate", async () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        await this.createMainWindow();
+        await this.createMainWindow(mainWindowFactory);
       }
     });
   }
 
-  private async createMainWindow(): Promise<void> {
-    const preloadPath = path.join(__dirname, "../preload/index.js");
-    const window = new BrowserWindow({
-      width: 1440,
-      height: 900,
-      title: "Andromeda",
-      backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
-      webPreferences: {
-        preload: preloadPath,
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false
-      }
-    });
-
-    if (process.env["ELECTRON_RENDERER_URL"] !== undefined) {
-      await window.loadURL(process.env["ELECTRON_RENDERER_URL"]);
-    } else {
-      const indexPath = path.join(__dirname, "../renderer/index.html");
-      await window.loadFile(indexPath);
+  private async createMainWindow(
+    mainWindowFactory: MainWindowFactory
+  ): Promise<void> {
+    const mainWindow = await mainWindowFactory.create();
+    this.mainWindow = mainWindow;
+    if (this.missionIpc !== null) {
+      this.missionIpc.setMainWindow(mainWindow);
     }
-
-    this.mainWindow = window;
-    window.on("closed", () => {
-      if (this.mainWindow === window) {
+    mainWindow.on("closed", () => {
+      if (this.mainWindow === mainWindow) {
         this.mainWindow = null;
       }
+      if (this.missionIpc !== null) {
+        this.missionIpc.setMainWindow(null);
+      }
     });
+  }
+
+  private async bootstrapServices(
+    appDataPathResolver: LocalAppDataPathResolver
+  ): Promise<void> {
+    const handle = await bootstrapCatalogDatabase({ appDataPathResolver });
+    this.catalogDatabase = handle;
+
+    const catalogRepository = createCatalogRepository(handle.db);
+    const scanRepository = createScanRepository(handle.db);
+    const actionRepository = createActionRepository(handle.db);
+    const selectedStarRepository = createSelectedStarRepository(handle.db);
+    const eventLedger = createEventLedger(handle.db);
+
+    // ---- Catalog (Phase 1) -------------------------------------------------
+    const refreshService = createCatalogRefreshService({
+      scanner: createProjectScanner(),
+      catalogRepository,
+      scanRepository
+    });
+
+    const allowedRoots = this.deriveDefaultAllowedRoots(appDataPathResolver);
+    const catalogIpc = new CatalogIpc({
+      catalogRepository,
+      actionRepository,
+      selectedStarRepository,
+      refreshService,
+      persistDatabase: () => handle.persist(),
+      resolveSafetyPolicy: () => createDefaultCatalogSafetyPolicy(allowedRoots)
+    });
+    catalogIpc.register();
+
+    // ---- Mission (Phase 3) -------------------------------------------------
+    const missionStore = new InMemoryMissionStore();
+    const projectPathResolver = new MissionStoreProjectPathResolver({
+      missionStore,
+      catalogRepository
+    });
+    const worktreeManager = new FilesystemWorktreeManager(
+      appDataPathResolver,
+      projectPathResolver
+    );
+    const auditLog = new LedgerMissionAuditLog(eventLedger, handle.db);
+
+    const runtimeRegistry = new InMemoryRuntimeRegistry();
+    runtimeRegistry.register(new CodexCliAdapter());
+    runtimeRegistry.register(new ClaudeCodeCliAdapter());
+    runtimeRegistry.register(new OpenAiApiAdapter());
+    runtimeRegistry.register(new AnthropicApiAdapter());
+
+    const missionIpc = new MissionIpc({
+      missionStore,
+      runtimeRegistry,
+      worktreeManager,
+      projectPathResolver,
+      auditLog,
+      catalogRepository,
+      persistDatabase: () => handle.persist(),
+      // mainWindow is wired in after `createMainWindow` returns. Until then
+      // broadcasts no-op (the renderer hasn't subscribed yet anyway).
+      mainWindow: null
+    });
+    missionIpc.register();
+    this.missionIpc = missionIpc;
+
+    // TODO(phase 7): wire MissionCrashRecoveryService — detect missions left
+    // in `running`/`planned` from a previous app process and transition them
+    // to `blocked` with the crash reason. Phase 7 surface not yet ported.
+
+    // ---- Usage (Phase 6) ---------------------------------------------------
+    const usageStore = new SqliteUsageStore();
+    const rollupService = new InMemoryUsageRollupService();
+    const costBudgetService = new DefaultCostBudgetService();
+    const usageIpc = new UsageIpc({
+      usageStore,
+      rollupService,
+      costBudgetService
+    });
+    usageIpc.register();
+
+    // TODO(phase 7): wire RetentionSweeper — sweep across worktrees, audit
+    // log, and usage events. Run once at boot then every 24h. Phase 7 surface
+    // not yet ported.
+
+    // ---- Memory (Phase 5) --------------------------------------------------
+    // Open the sql.js Database for the memory realm at app-ready, apply the
+    // schema migrations, and instantiate the graph + vector store. Failures
+    // here do not crash boot — the renderer will fall back to in-memory
+    // implementations until the next launch.
+    try {
+      const memoryHandle = await bootstrapMemoryDatabase({ appDataPathResolver });
+      this.memoryDatabase = memoryHandle;
+      this.memoryGraph = new SqlJsMemoryGraph(memoryHandle.db);
+      this.memoryVectorStore = new SqlJsVectorStore(memoryHandle.db);
+    } catch (error) {
+      console.error(
+        "andromedaMain: memory database bootstrap failed",
+        error instanceof Error ? error.stack ?? error.message : error
+      );
+    }
+
+    if (!this.shutdownHookRegistered) {
+      app.on("before-quit", () => {
+        void this.shutdownServices();
+      });
+      this.shutdownHookRegistered = true;
+    }
+  }
+
+  private async shutdownServices(): Promise<void> {
+    if (this.catalogDatabase !== null) {
+      try {
+        await this.catalogDatabase.persist();
+      } catch (error) {
+        console.error("andromedaMain: catalog persist on shutdown failed", error);
+      } finally {
+        try {
+          this.catalogDatabase.close();
+        } catch (error) {
+          console.error("andromedaMain: catalog close on shutdown failed", error);
+        }
+        this.catalogDatabase = null;
+      }
+    }
+
+    if (this.memoryDatabase !== null) {
+      try {
+        await this.memoryDatabase.persist();
+      } catch (error) {
+        console.error("andromedaMain: memory persist on shutdown failed", error);
+      } finally {
+        try {
+          this.memoryDatabase.close();
+        } catch (error) {
+          console.error("andromedaMain: memory close on shutdown failed", error);
+        }
+        this.memoryDatabase = null;
+        this.memoryGraph = null;
+        this.memoryVectorStore = null;
+      }
+    }
+  }
+
+  private deriveDefaultAllowedRoots(
+    appDataPathResolver: LocalAppDataPathResolver
+  ): readonly string[] {
+    // Phase 1 default: allow folders under the user's home directory plus the
+    // Andromeda app-data root (so worktree manifests and history files remain
+    // operable). Round 4+ will replace this with a settings-driven list.
+    const home = app.getPath("home");
+    return [
+      home,
+      path.join(home, "projects"),
+      path.join(home, "Documents"),
+      appDataPathResolver.rootPath
+    ];
   }
 }
 
-void new AndromedaDesktopApplication().start();
+void new AndromedaElectronApplication().start();
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {

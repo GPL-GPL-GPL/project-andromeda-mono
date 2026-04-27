@@ -1,12 +1,135 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+import {
+  catalogIpcChannels,
+  type CatalogActionRequestPayload,
+  type CatalogIpcFailure,
+  type CatalogIpcSuccess,
+  type CatalogActionResponsePayload,
+  type CatalogListRequestPayload,
+  type CatalogListResponsePayload,
+  type CatalogPreloadApi,
+  type CatalogRefreshRequestPayload,
+  type CatalogRefreshResponsePayload,
+  type CatalogSetLifecycleRequestPayload,
+  type CatalogSetLifecycleResponsePayload
+} from "@andromeda/shared/ipc/catalogChannels";
 import { andromedaIpcChannels } from "@andromeda/shared/ipc/channels";
+import {
+  missionIpcChannels,
+  type MissionCreateRequestPayload,
+  type MissionCreateResponsePayload,
+  type MissionIpcFailure,
+  type MissionIpcSuccess,
+  type MissionListRequestPayload,
+  type MissionListResponsePayload,
+  type MissionPreloadApi,
+  type MissionStartRequestPayload,
+  type MissionStartResponsePayload,
+  type MissionStopRequestPayload,
+  type MissionStopResponsePayload,
+  type MissionTransitionRequestPayload,
+  type MissionTransitionResponsePayload
+} from "@andromeda/shared/ipc/missionChannels";
 import type { AndromedaPreloadApi } from "@andromeda/shared/ipc/preloadApi";
+import {
+  usageIpcChannels,
+  type UsageBudgetsRequestPayload,
+  type UsageBudgetsResponsePayload,
+  type UsageIpcFailure,
+  type UsageIpcSuccess,
+  type UsagePreloadApi,
+  type UsageQueryRequestPayload,
+  type UsageQueryResponsePayload,
+  type UsageRollupRequestPayload,
+  type UsageRollupResponsePayload
+} from "@andromeda/shared/ipc/usageChannels";
 import type { AppEnvironment } from "@andromeda/shared/platform/appEnvironment";
 
-const andromedaApi: AndromedaPreloadApi = {
+const catalogApi: CatalogPreloadApi = {
+  refresh: (payload: CatalogRefreshRequestPayload) =>
+    ipcRenderer.invoke(catalogIpcChannels.refresh, payload) as Promise<
+      | CatalogIpcSuccess<typeof catalogIpcChannels.refresh, CatalogRefreshResponsePayload>
+      | CatalogIpcFailure<typeof catalogIpcChannels.refresh>
+    >,
+  list: (payload?: CatalogListRequestPayload) =>
+    ipcRenderer.invoke(catalogIpcChannels.list, payload) as Promise<
+      | CatalogIpcSuccess<typeof catalogIpcChannels.list, CatalogListResponsePayload>
+      | CatalogIpcFailure<typeof catalogIpcChannels.list>
+    >,
+  action: (payload: CatalogActionRequestPayload) =>
+    ipcRenderer.invoke(catalogIpcChannels.action, payload) as Promise<
+      | CatalogIpcSuccess<typeof catalogIpcChannels.action, CatalogActionResponsePayload>
+      | CatalogIpcFailure<typeof catalogIpcChannels.action>
+    >,
+  setLifecycle: (payload: CatalogSetLifecycleRequestPayload) =>
+    ipcRenderer.invoke(catalogIpcChannels.setLifecycle, payload) as Promise<
+      | CatalogIpcSuccess<typeof catalogIpcChannels.setLifecycle, CatalogSetLifecycleResponsePayload>
+      | CatalogIpcFailure<typeof catalogIpcChannels.setLifecycle>
+    >
+};
+
+const missionApi: MissionPreloadApi = {
+  create: (payload: MissionCreateRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.create, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.create, MissionCreateResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.create>
+    >,
+  start: (payload: MissionStartRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.start, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.start, MissionStartResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.start>
+    >,
+  stop: (payload: MissionStopRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.stop, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.stop, MissionStopResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.stop>
+    >,
+  list: (payload?: MissionListRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.list, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.list, MissionListResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.list>
+    >,
+  transition: (payload: MissionTransitionRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.transition, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.transition, MissionTransitionResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.transition>
+    >
+  // TODO(phase 7): wire `runtimes` query + `onEvent` push subscription once
+  // those channel constants and payload types are added to
+  // @andromeda/shared/ipc/missionChannels.
+};
+
+const usageApi: UsagePreloadApi = {
+  query: (payload: UsageQueryRequestPayload) =>
+    ipcRenderer.invoke(usageIpcChannels.query, payload) as Promise<
+      | UsageIpcSuccess<typeof usageIpcChannels.query, UsageQueryResponsePayload>
+      | UsageIpcFailure<typeof usageIpcChannels.query>
+    >,
+  rollup: (payload: UsageRollupRequestPayload) =>
+    ipcRenderer.invoke(usageIpcChannels.rollup, payload) as Promise<
+      | UsageIpcSuccess<typeof usageIpcChannels.rollup, UsageRollupResponsePayload>
+      | UsageIpcFailure<typeof usageIpcChannels.rollup>
+    >,
+  budgets: (payload: UsageBudgetsRequestPayload) =>
+    ipcRenderer.invoke(usageIpcChannels.budgets, payload) as Promise<
+      | UsageIpcSuccess<typeof usageIpcChannels.budgets, UsageBudgetsResponsePayload>
+      | UsageIpcFailure<typeof usageIpcChannels.budgets>
+    >
+};
+
+export interface AndromedaWindowApi extends AndromedaPreloadApi {
+  readonly catalog: CatalogPreloadApi;
+  readonly mission: MissionPreloadApi;
+  readonly usage: UsagePreloadApi;
+}
+
+const andromedaApi: AndromedaWindowApi = {
   getEnvironment: () =>
-    ipcRenderer.invoke(andromedaIpcChannels.getAppEnvironment) as Promise<AppEnvironment>
+    ipcRenderer.invoke(andromedaIpcChannels.getAppEnvironment) as Promise<AppEnvironment>,
+  catalog: catalogApi,
+  mission: missionApi,
+  usage: usageApi
 };
 
 contextBridge.exposeInMainWorld("andromeda", andromedaApi);

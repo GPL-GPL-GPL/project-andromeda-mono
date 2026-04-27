@@ -1,0 +1,921 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactElement
+} from "react";
+
+import { DefaultGalaxyScene, type GalaxyScene } from "@andromeda/renderer";
+import {
+  DefaultWebgl2SupportProbe,
+  Webgl2DiagnosticScreen,
+  type Webgl2SupportProbe,
+  type Webgl2SupportReport
+} from "@andromeda/renderer";
+import { ObservatoryShell, type ObservatoryDataset } from "@andromeda/usage";
+import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
+import type { ProjectCatalogEntry, ProjectStar } from "@andromeda/shared/domain/types";
+
+import {
+  ERROR_BANNER_ARIA_LIVE,
+  GALAXY_CANVAS_ARIA_ROLE_DESCRIPTION,
+  verifyAppChromeContrastAtBoot
+} from "./a11y";
+import { useFirstRunState, type FirstRunCatalogPort } from "./firstRunState";
+import { Onboarding, type OnboardingProps } from "./Onboarding";
+import { toProjectStar } from "./toProjectStar";
+import "./App.css";
+
+const PROBE_PHASE_LOADING = "loading" as const;
+const PROBE_PHASE_FAILURE = "failure" as const;
+const PROBE_PHASE_SUCCESS = "success" as const;
+
+type ProbePhase =
+  | typeof PROBE_PHASE_LOADING
+  | typeof PROBE_PHASE_FAILURE
+  | typeof PROBE_PHASE_SUCCESS;
+
+export interface ProbeState {
+  readonly phase: ProbePhase;
+  readonly report: Webgl2SupportReport | null;
+}
+
+const USAGE_REFRESH_INTERVAL_MS = 30_000;
+const DEFAULT_CATALOG_ROOT = "c:/Users/gabeb/projects";
+const GALAXY_CANVAS_ID = "andromeda-galaxy-canvas";
+
+const initialDataset: ObservatoryDataset = {
+  costTracePoints: [],
+  runtimeSlices: [],
+  modelSlices: [],
+  aggregateCostUsd: 0,
+  lastUpdatedAt: new Date(0).toISOString()
+};
+
+export interface AppProps {
+  readonly probe?: Webgl2SupportProbe;
+  readonly sceneFactory?: () => GalaxyScene;
+  readonly catalogRoot?: string;
+  readonly usageIntervalMs?: number;
+}
+
+const APP_FONT_STACK = '"Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, sans-serif';
+const MONO_FONT_STACK = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+
+function buildLoadingStyle(): CSSProperties {
+  return {
+    backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    minHeight: "100vh",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    fontFamily: APP_FONT_STACK,
+    fontSize: "0.95rem",
+    letterSpacing: "0.04em",
+    padding: "24px"
+  };
+}
+
+function buildShellStyle(): CSSProperties {
+  return {
+    backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    minHeight: "100vh",
+    display: "flex",
+    flexDirection: "column",
+    fontFamily: APP_FONT_STACK
+  };
+}
+
+function buildTopBarStyle(): CSSProperties {
+  return {
+    height: "56px",
+    minHeight: "56px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingLeft: "20px",
+    paddingRight: "20px",
+    borderBottomColor: readDesignTokenValue("appChrome.panelBorder"),
+    borderBottomStyle: "solid",
+    borderBottomWidth: "1px",
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    background: `linear-gradient(180deg, ${readDesignTokenValue("appChrome.panelSurface")} 0%, ${readDesignTokenValue("appChrome.shellSurface")} 100%)`,
+    fontFamily: APP_FONT_STACK
+  };
+}
+
+function buildBrandStyle(): CSSProperties {
+  return {
+    display: "flex",
+    flexDirection: "column",
+    gap: "2px",
+    minWidth: 0
+  };
+}
+
+function buildBrandTitleStyle(): CSSProperties {
+  return {
+    margin: 0,
+    fontSize: "0.95rem",
+    fontWeight: 600,
+    letterSpacing: "0.18em",
+    textTransform: "uppercase",
+    color: readDesignTokenValue("appChrome.textPrimary")
+  };
+}
+
+function buildBrandSubtitleStyle(): CSSProperties {
+  return {
+    margin: 0,
+    fontSize: "0.7rem",
+    fontWeight: 400,
+    letterSpacing: "0.1em",
+    color: readDesignTokenValue("appChrome.textSecondary"),
+    fontFamily: MONO_FONT_STACK
+  };
+}
+
+function buildBadgeRowStyle(): CSSProperties {
+  return {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px"
+  };
+}
+
+function buildBadgeStyle(intent: "neutral" | "ready" | "warning"): CSSProperties {
+  const surface = intent === "ready"
+    ? readDesignTokenValue("appChrome.statusReadySurface")
+    : intent === "warning"
+      ? readDesignTokenValue("appChrome.panelSurface")
+      : readDesignTokenValue("appChrome.controlSurface");
+  const color = intent === "ready"
+    ? readDesignTokenValue("appChrome.statusReadyText")
+    : intent === "warning"
+      ? readDesignTokenValue("safetyStates.approvalRequired")
+      : readDesignTokenValue("appChrome.textSecondary");
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    paddingLeft: "10px",
+    paddingRight: "10px",
+    height: "26px",
+    borderRadius: "13px",
+    backgroundColor: surface,
+    color,
+    fontSize: "0.7rem",
+    fontFamily: MONO_FONT_STACK,
+    letterSpacing: "0.08em",
+    textTransform: "uppercase",
+    border: `1px solid ${readDesignTokenValue("appChrome.panelBorder")}`
+  };
+}
+
+function buildBadgeDotStyle(color: string): CSSProperties {
+  return {
+    width: "6px",
+    height: "6px",
+    borderRadius: "50%",
+    backgroundColor: color,
+    boxShadow: `0 0 6px ${color}`
+  };
+}
+
+function buildMainGridStyle(): CSSProperties {
+  return {
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 7fr) minmax(0, 3fr)",
+    flexGrow: 1,
+    minHeight: 0,
+    minWidth: 0
+  };
+}
+
+function buildCanvasContainerStyle(): CSSProperties {
+  return {
+    position: "relative",
+    width: "100%",
+    height: "100%",
+    minWidth: 0,
+    overflow: "hidden",
+    backgroundColor: readDesignTokenValue("appChrome.shellSurface")
+  };
+}
+
+function buildSidePanelStyle(): CSSProperties {
+  return {
+    minWidth: 0,
+    overflow: "auto",
+    borderLeftColor: readDesignTokenValue("appChrome.panelBorder"),
+    borderLeftStyle: "solid",
+    borderLeftWidth: "1px",
+    backgroundColor: readDesignTokenValue("appChrome.panelSurface"),
+    display: "flex",
+    flexDirection: "column"
+  };
+}
+
+function buildTabRowStyle(): CSSProperties {
+  return {
+    display: "flex",
+    gap: "4px",
+    paddingLeft: "12px",
+    paddingRight: "12px",
+    paddingTop: "12px",
+    paddingBottom: "8px",
+    borderBottomColor: readDesignTokenValue("appChrome.hairline"),
+    borderBottomStyle: "solid",
+    borderBottomWidth: "1px"
+  };
+}
+
+function buildTabButtonStyle(active: boolean): CSSProperties {
+  return {
+    flexGrow: 1,
+    height: "30px",
+    paddingLeft: "10px",
+    paddingRight: "10px",
+    backgroundColor: active
+      ? readDesignTokenValue("appChrome.statusReadySurface")
+      : readDesignTokenValue("appChrome.controlSurface"),
+    color: active
+      ? readDesignTokenValue("appChrome.statusReadyText")
+      : readDesignTokenValue("appChrome.textSecondary"),
+    borderColor: active
+      ? readDesignTokenValue("appChrome.focusRing")
+      : readDesignTokenValue("appChrome.panelBorder"),
+    borderStyle: "solid",
+    borderWidth: "1px",
+    borderRadius: "4px",
+    fontFamily: '"Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, sans-serif',
+    fontSize: "0.7rem",
+    letterSpacing: "0.12em",
+    textTransform: "uppercase",
+    cursor: "pointer"
+  };
+}
+
+function buildSectionBodyStyle(): CSSProperties {
+  return {
+    paddingLeft: "12px",
+    paddingRight: "12px",
+    paddingBottom: "12px"
+  };
+}
+
+function buildButtonStyle(): CSSProperties {
+  return {
+    height: "32px",
+    paddingLeft: "14px",
+    paddingRight: "14px",
+    backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    borderColor: readDesignTokenValue("appChrome.panelBorder"),
+    borderStyle: "solid",
+    borderWidth: "1px",
+    borderRadius: "6px",
+    fontFamily: APP_FONT_STACK,
+    fontSize: "0.78rem",
+    fontWeight: 500,
+    letterSpacing: "0.04em",
+    cursor: "pointer"
+  };
+}
+
+function buildPrimaryButtonStyle(): CSSProperties {
+  return {
+    ...buildButtonStyle(),
+    backgroundColor: readDesignTokenValue("appChrome.statusReadySurface"),
+    color: readDesignTokenValue("appChrome.statusReadyText"),
+    borderColor: readDesignTokenValue("appChrome.focusRing")
+  };
+}
+
+function buildProjectListStyle(): CSSProperties {
+  return {
+    display: "flex",
+    flexDirection: "column",
+    gap: "4px"
+  };
+}
+
+function buildProjectItemStyle(selected: boolean): CSSProperties {
+  return {
+    display: "flex",
+    flexDirection: "column",
+    gap: "2px",
+    padding: "8px 10px",
+    borderRadius: "4px",
+    backgroundColor: selected
+      ? readDesignTokenValue("appChrome.statusReadySurface")
+      : readDesignTokenValue("appChrome.controlSurface"),
+    border: `1px solid ${selected
+      ? readDesignTokenValue("appChrome.focusRing")
+      : readDesignTokenValue("appChrome.panelBorder")}`,
+    cursor: "pointer"
+  };
+}
+
+function buildProjectNameStyle(): CSSProperties {
+  return {
+    fontSize: "0.82rem",
+    fontWeight: 500,
+    color: readDesignTokenValue("appChrome.textPrimary")
+  };
+}
+
+function buildProjectMetaStyle(): CSSProperties {
+  return {
+    fontSize: "0.68rem",
+    fontFamily: MONO_FONT_STACK,
+    color: readDesignTokenValue("appChrome.textSecondary"),
+    letterSpacing: "0.04em"
+  };
+}
+
+function buildFooterStyle(): CSSProperties {
+  return {
+    height: "26px",
+    minHeight: "26px",
+    paddingLeft: "16px",
+    paddingRight: "16px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderTopColor: readDesignTokenValue("appChrome.panelBorder"),
+    borderTopStyle: "solid",
+    borderTopWidth: "1px",
+    backgroundColor: readDesignTokenValue("appChrome.panelSurface"),
+    color: readDesignTokenValue("appChrome.textSecondary"),
+    fontSize: "0.65rem",
+    fontFamily: MONO_FONT_STACK,
+    letterSpacing: "0.08em"
+  };
+}
+
+function buildBannerStyle(): CSSProperties {
+  return {
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    backgroundColor: readDesignTokenValue("appChrome.panelSurface"),
+    borderBottomColor: readDesignTokenValue("safetyStates.approvalRequired"),
+    borderBottomStyle: "solid",
+    borderBottomWidth: "2px",
+    padding: "8px 16px",
+    fontSize: "0.85rem",
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+  };
+}
+
+function buildCanvasElementStyle(): CSSProperties {
+  return {
+    width: "100%",
+    height: "100%",
+    display: "block"
+  };
+}
+
+function buildPlaceholderStyle(): CSSProperties {
+  return {
+    color: readDesignTokenValue("appChrome.textSecondary"),
+    fontSize: "0.78rem",
+    padding: "12px 4px",
+    fontFamily: MONO_FONT_STACK,
+    letterSpacing: "0.04em"
+  };
+}
+
+interface MainShellProps {
+  readonly catalogRoot: string;
+  readonly usageIntervalMs: number;
+  readonly sceneFactory: () => GalaxyScene;
+}
+
+/**
+ * Phase 7 sub-task 110: gates the main shell behind first-run onboarding.
+ * On first run, mounts the `<Onboarding>` overlay; once complete or skipped,
+ * mounts the main shell. The catalog port (used for both first-run detection
+ * and onboarding completion) is sourced from `window.andromeda.catalog`.
+ */
+function MainShellWithOnboarding(props: MainShellProps): ReactElement {
+  const { catalogRoot, usageIntervalMs, sceneFactory } = props;
+  const catalogPort = useMemo<FirstRunCatalogPort>(
+    () => ({
+      list: () => window.andromeda.catalog.list(),
+      setLifecycle: (payload) => window.andromeda.catalog.setLifecycle(payload)
+    }),
+    []
+  );
+  const firstRun = useFirstRunState(catalogPort);
+
+  return renderFirstRunPhase({
+    phase: firstRun.phase,
+    catalogRoot,
+    usageIntervalMs,
+    sceneFactory,
+    catalogPort,
+    catalogRefresh: (payload) => window.andromeda.catalog.refresh(payload),
+    onComplete: firstRun.acknowledgeComplete,
+    onSkip: firstRun.skip
+  });
+}
+
+/**
+ * Pure router from first-run phase to a renderable element. Mirrors the
+ * shape of `renderProbePhase` so unit tests can inspect each branch (loading
+ * / onboarding / main shell) without invoking hooks.
+ */
+export interface FirstRunPhaseInput {
+  readonly phase: "loading" | "incomplete" | "complete";
+  readonly catalogRoot: string;
+  readonly usageIntervalMs: number;
+  readonly sceneFactory: () => GalaxyScene;
+  readonly catalogPort: FirstRunCatalogPort;
+  readonly catalogRefresh: OnboardingProps["catalogRefresh"];
+  readonly onComplete: () => void;
+  readonly onSkip: () => void;
+}
+
+export function renderFirstRunPhase(input: FirstRunPhaseInput): ReactElement {
+  const {
+    phase,
+    catalogRoot,
+    usageIntervalMs,
+    sceneFactory,
+    catalogPort,
+    catalogRefresh,
+    onComplete,
+    onSkip
+  } = input;
+
+  if (phase === "loading") {
+    return (
+      <div
+        data-component="andromeda-first-run-loading"
+        role="status"
+        style={buildLoadingStyle()}
+      >
+        Preparing Project Andromeda...
+      </div>
+    );
+  }
+
+  if (phase === "incomplete") {
+    return (
+      <Onboarding
+        catalogRoot={catalogRoot}
+        catalogRefresh={catalogRefresh}
+        catalogPort={catalogPort}
+        onComplete={onComplete}
+        onSkip={onSkip}
+      />
+    );
+  }
+
+  // catalogPort is held by the parent; not consumed by MainShell directly.
+  void catalogPort;
+
+  return (
+    <MainShell
+      catalogRoot={catalogRoot}
+      usageIntervalMs={usageIntervalMs}
+      sceneFactory={sceneFactory}
+    />
+  );
+}
+
+type SidebarTab = "catalog" | "missions" | "observatory";
+
+function MainShell(props: MainShellProps): ReactElement {
+  const { catalogRoot, usageIntervalMs, sceneFactory } = props;
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sceneRef = useRef<GalaxyScene | null>(null);
+  const isMountedRef = useRef<boolean>(false);
+
+  const [stars, setStars] = useState<readonly ProjectStar[]>([]);
+  const [dataset, setDataset] = useState<ObservatoryDataset>(initialDataset);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<SidebarTab>("catalog");
+  const [composerStarId, setComposerStarId] = useState<string | null>(null);
+
+  // Mount the galaxy scene exactly once; clean up on unmount.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (canvas === null) {
+      return;
+    }
+    const scene = sceneFactory();
+    sceneRef.current = scene;
+    isMountedRef.current = true;
+
+    void scene
+      .mount({ canvas, canvasId: GALAXY_CANVAS_ID })
+      .catch((mountError: unknown) => {
+        const message = mountError instanceof Error ? mountError.message : String(mountError);
+        if (isMountedRef.current) {
+          setErrorMessage(`Galaxy scene failed to mount: ${message}`);
+        }
+      });
+
+    return () => {
+      isMountedRef.current = false;
+      void scene.unmount().catch(() => {
+        // Teardown error is non-fatal; surfaced via state.lastError on the scene.
+      });
+      sceneRef.current = null;
+    };
+  }, [sceneFactory]);
+
+  // Initial catalog load on first mount.
+  useEffect(() => {
+    let active = true;
+    const loadCatalog = async (): Promise<void> => {
+      const response = await window.andromeda.catalog.list();
+      if (!active) {
+        return;
+      }
+      if (!response.ok) {
+        setErrorMessage(`Catalog list failed: ${response.error}`);
+        return;
+      }
+      const entries: readonly ProjectCatalogEntry[] = response.data.entries;
+      setStars(entries.map(toProjectStar));
+    };
+    void loadCatalog();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Push stars into the scene whenever they change. Selected/pinned promote
+  // to full mechanical worlds via the project star realm; dormant projects
+  // render as faint markers via a future `setCatalogEntries` hook (TODO).
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (scene === null) {
+      return;
+    }
+    const galaxyStars = stars.filter(
+      (star) => star.catalogEntry.lifecycle === "selected" || star.catalogEntry.lifecycle === "pinned"
+    );
+    scene.setStars(galaxyStars);
+    // TODO(phase 7): scene.setCatalogEntries(...) for dormant outer-ring
+    // markers once the GalaxyScene contract exposes that hook.
+  }, [stars]);
+
+  // Periodically refresh the catalog so dormant -> selected lifecycle changes
+  // (e.g. mission auto-promotion) flow back into the galaxy view without a
+  // manual refresh click. 5s is a compromise between freshness and IPC cost.
+  useEffect(() => {
+    let active = true;
+    const refreshCatalog = async (): Promise<void> => {
+      const response = await window.andromeda.catalog.list();
+      if (!active) return;
+      if (!response.ok) return;
+      setStars(response.data.entries.map(toProjectStar));
+    };
+    const handle = setInterval(() => {
+      void refreshCatalog();
+    }, 5000);
+    return () => {
+      active = false;
+      clearInterval(handle);
+    };
+  }, []);
+
+  // Periodically refresh observatory rollups.
+  useEffect(() => {
+    let active = true;
+    const refreshUsage = async (): Promise<void> => {
+      const response = await window.andromeda.usage.rollup({ groupBy: "model" });
+      if (!active) {
+        return;
+      }
+      if (!response.ok) {
+        setErrorMessage(`Usage rollup failed: ${response.error}`);
+        return;
+      }
+      const rollups = response.data.rollups;
+      const aggregateCostUsd = rollups.reduce((acc, row) => acc + row.costUsd, 0);
+      setDataset({
+        costTracePoints: [],
+        runtimeSlices: [],
+        modelSlices: rollups.map((row) => ({
+          model: row.dimension,
+          // The rollup payload buckets by `model` but does not echo the
+          // owning provider. Default to "local"; downstream views read
+          // model name and cost first, provider second.
+          provider: "local",
+          costUsd: row.costUsd,
+          tokens: row.inputTokens + row.outputTokens
+        })),
+        aggregateCostUsd,
+        lastUpdatedAt: new Date().toISOString()
+      });
+    };
+
+    void refreshUsage();
+    const handle = setInterval(() => {
+      void refreshUsage();
+    }, usageIntervalMs);
+
+    return () => {
+      active = false;
+      clearInterval(handle);
+    };
+  }, [usageIntervalMs]);
+
+  const handleRefresh = useCallback(async (): Promise<void> => {
+    const response = await window.andromeda.catalog.refresh({ root: catalogRoot });
+    if (!response.ok) {
+      setErrorMessage(`Catalog refresh failed: ${response.error}`);
+      return;
+    }
+    setStars(response.data.entries.map(toProjectStar));
+    setErrorMessage(null);
+  }, [catalogRoot]);
+
+  const banner = errorMessage !== null
+    ? (
+      <div
+        role="alert"
+        aria-live={ERROR_BANNER_ARIA_LIVE}
+        data-component="andromeda-error-banner"
+        style={buildBannerStyle()}
+      >
+        {errorMessage}
+      </div>
+    )
+    : null;
+
+  const selectedCount = stars.filter((star) =>
+    star.catalogEntry.lifecycle === "selected" || star.catalogEntry.lifecycle === "pinned"
+  ).length;
+  const projectCount = stars.length;
+  const aggregateCostFormatted = dataset.aggregateCostUsd > 0
+    ? `$${dataset.aggregateCostUsd.toFixed(2)}`
+    : "$0.00";
+
+  return (
+    <div data-component="andromeda-main-shell" style={buildShellStyle()}>
+      <header data-component="andromeda-top-bar" style={buildTopBarStyle()}>
+        <div style={buildBrandStyle()}>
+          <h1 style={buildBrandTitleStyle()}>Project Andromeda</h1>
+          <span style={buildBrandSubtitleStyle()}>local-first agent observatory</span>
+        </div>
+        <div style={buildBadgeRowStyle()}>
+          <span style={buildBadgeStyle("neutral")} data-component="andromeda-badge-projects">
+            <span style={buildBadgeDotStyle(readDesignTokenValue("appChrome.textSecondary"))} />
+            {projectCount} project{projectCount === 1 ? "" : "s"}
+          </span>
+          <span style={buildBadgeStyle("ready")} data-component="andromeda-badge-selected">
+            <span style={buildBadgeDotStyle(readDesignTokenValue("appChrome.statusReadyText"))} />
+            {selectedCount} active
+          </span>
+          <span style={buildBadgeStyle("neutral")} data-component="andromeda-badge-cost">
+            <span style={buildBadgeDotStyle(readDesignTokenValue("usageHeat.warmTrace"))} />
+            {aggregateCostFormatted} 30d
+          </span>
+          <button
+            type="button"
+            data-action="refresh-catalog"
+            aria-label="Refresh project catalog"
+            tabIndex={0}
+            style={buildPrimaryButtonStyle()}
+            onClick={() => {
+              void handleRefresh();
+            }}
+          >
+            Refresh catalog
+          </button>
+        </div>
+      </header>
+      {banner}
+      <div data-component="andromeda-main-grid" style={buildMainGridStyle()}>
+        <div data-component="andromeda-galaxy-container" style={buildCanvasContainerStyle()}>
+          <canvas
+            ref={canvasRef}
+            id={GALAXY_CANVAS_ID}
+            data-component="andromeda-galaxy-canvas"
+            role="img"
+            aria-roledescription={GALAXY_CANVAS_ARIA_ROLE_DESCRIPTION}
+            aria-label="Project galaxy"
+            style={buildCanvasElementStyle()}
+          />
+        </div>
+        <aside
+          data-component="andromeda-side-panel"
+          aria-label="Catalog and observatory side panel"
+          tabIndex={0}
+          style={buildSidePanelStyle()}
+        >
+          <div data-component="andromeda-tab-row" style={buildTabRowStyle()}>
+            {(["catalog", "missions", "observatory"] as const).map((tab) => {
+              const isActive = tab === activeTab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  data-tab={tab}
+                  data-active={isActive}
+                  onClick={() => {
+                    setActiveTab(tab);
+                  }}
+                  style={buildTabButtonStyle(isActive)}
+                >
+                  {tab}
+                </button>
+              );
+            })}
+          </div>
+          {activeTab === "catalog" ? (
+            <div style={buildSectionBodyStyle()}>
+              {stars.length === 0
+                ? (
+                  <p style={{ ...buildProjectMetaStyle(), padding: "8px 4px" }}>
+                    No projects scanned yet. Click &quot;Refresh catalog&quot; to populate.
+                  </p>
+                )
+                : (
+                  <ul
+                    data-component="andromeda-project-list"
+                    style={{ ...buildProjectListStyle(), listStyle: "none", margin: 0, padding: 0 }}
+                  >
+                    {stars.slice(0, 16).map((star) => {
+                      const entry = star.catalogEntry;
+                      const isActive = entry.lifecycle === "selected" || entry.lifecycle === "pinned";
+                      const stackTokens = entry.stack.languages.slice(0, 3).join(" / ");
+                      const locFormatted = entry.metrics.linesOfCode.toLocaleString();
+                      return (
+                        <li
+                          key={entry.id}
+                          style={buildProjectItemStyle(isActive)}
+                          data-project-id={entry.id}
+                          tabIndex={0}
+                          role="button"
+                          onClick={() => {
+                            setComposerStarId(entry.id);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              setComposerStarId(entry.id);
+                            }
+                          }}
+                        >
+                          <span style={buildProjectNameStyle()}>{entry.name}</span>
+                          <span style={buildProjectMetaStyle()}>
+                            {stackTokens || "unknown stack"} · {locFormatted} LOC · {entry.lifecycle}
+                          </span>
+                        </li>
+                      );
+                    })}
+                    {stars.length > 16
+                      ? (
+                        <li style={{ ...buildProjectMetaStyle(), padding: "6px 10px" }}>
+                          + {stars.length - 16} more
+                        </li>
+                      )
+                      : null}
+                  </ul>
+                )}
+            </div>
+          ) : null}
+          {activeTab === "missions" ? (
+            <div style={buildSectionBodyStyle()}>
+              <p
+                data-component="andromeda-mission-placeholder"
+                style={buildPlaceholderStyle()}
+              >
+                Mission UI mounts in a follow-up round.
+                {composerStarId !== null
+                  ? ` Selected target: ${composerStarId}.`
+                  : null}
+              </p>
+            </div>
+          ) : null}
+          {activeTab === "observatory" ? (
+            <div style={buildSectionBodyStyle()}>
+              <ObservatoryShell view="model-mix" filter={{}} dataset={dataset} />
+            </div>
+          ) : null}
+        </aside>
+      </div>
+      <footer data-component="andromeda-footer" style={buildFooterStyle()}>
+        <span data-component="andromeda-footer-status">
+          {projectCount > 0 ? "scene · live" : "scene · idle"}
+        </span>
+        <span data-component="andromeda-footer-clock">
+          {new Date(dataset.lastUpdatedAt).getTime() === 0
+            ? "observatory · awaiting first sample"
+            : `observatory · refreshed ${new Date(dataset.lastUpdatedAt).toLocaleTimeString()}`}
+        </span>
+      </footer>
+    </div>
+  );
+}
+
+export function App(props: AppProps = {}): ReactElement {
+  const probe = useMemo<Webgl2SupportProbe>(
+    () => props.probe ?? new DefaultWebgl2SupportProbe(),
+    [props.probe]
+  );
+  const sceneFactory = useMemo<() => GalaxyScene>(
+    () => props.sceneFactory ?? (() => new DefaultGalaxyScene()),
+    [props.sceneFactory]
+  );
+  const catalogRoot = props.catalogRoot ?? DEFAULT_CATALOG_ROOT;
+  const usageIntervalMs = props.usageIntervalMs ?? USAGE_REFRESH_INTERVAL_MS;
+
+  const [probeState, setProbeState] = useState<ProbeState>({
+    phase: PROBE_PHASE_LOADING,
+    report: null
+  });
+
+  // Boot-time accessibility self-check: warn (don't fail) if the primary
+  // text/surface contrast pair drops below WCAG AA. Tokens stay frozen.
+  useEffect(() => {
+    verifyAppChromeContrastAtBoot();
+  }, []);
+
+  // WebGL2 probe is synchronous (returns a Webgl2SupportReport directly).
+  // No async/await needed — read the report once on mount and route.
+  useEffect(() => {
+    try {
+      const report = probe.probe();
+      if (report.status === "supported") {
+        setProbeState({ phase: PROBE_PHASE_SUCCESS, report });
+      } else {
+        setProbeState({ phase: PROBE_PHASE_FAILURE, report });
+      }
+    } catch (probeError: unknown) {
+      const message = probeError instanceof Error ? probeError.message : String(probeError);
+      setProbeState({
+        phase: PROBE_PHASE_FAILURE,
+        report: {
+          status: "init-failure",
+          reason: `Probe threw before completing: ${message}`,
+          extensions: [],
+          maxTextureSize: 0,
+          maxRenderbufferSize: 0,
+          probedAt: new Date().toISOString()
+        }
+      });
+    }
+  }, [probe]);
+
+  return renderProbePhase({
+    probeState,
+    catalogRoot,
+    usageIntervalMs,
+    sceneFactory
+  });
+}
+
+/**
+ * Pure router from a `ProbeState` to the top-level renderable element. Split
+ * out of `App` so unit tests can invoke each branch directly without driving
+ * the asynchronous probe pipeline through hooks.
+ */
+export function renderProbePhase(input: {
+  readonly probeState: ProbeState;
+  readonly catalogRoot: string;
+  readonly usageIntervalMs: number;
+  readonly sceneFactory: () => GalaxyScene;
+}): ReactElement {
+  const { probeState, catalogRoot, usageIntervalMs, sceneFactory } = input;
+
+  if (probeState.phase === PROBE_PHASE_LOADING) {
+    return (
+      <div data-component="andromeda-probe-loading" role="status" style={buildLoadingStyle()}>
+        Probing WebGL2 support...
+      </div>
+    );
+  }
+
+  if (probeState.phase === PROBE_PHASE_FAILURE) {
+    if (probeState.report === null) {
+      // Defensive — phase=failure must always carry a report.
+      return (
+        <div data-component="andromeda-probe-loading" role="status" style={buildLoadingStyle()}>
+          WebGL2 probe failed without a report.
+        </div>
+      );
+    }
+    return <Webgl2DiagnosticScreen report={probeState.report} />;
+  }
+
+  return (
+    <MainShellWithOnboarding
+      catalogRoot={catalogRoot}
+      usageIntervalMs={usageIntervalMs}
+      sceneFactory={sceneFactory}
+    />
+  );
+}

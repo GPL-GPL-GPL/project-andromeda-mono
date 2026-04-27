@@ -1,16 +1,21 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
+import React from "react";
+import ReactDOM from "react-dom/client";
 
-import { App } from "./App";
+import { App } from "./app/App";
+import { installDesignTokenVariables } from "./styles/design-token-variables";
+
+import "./styles/global.css";
+
+installDesignTokenVariables();
 
 const rootElement = document.getElementById("root");
 
 if (rootElement === null) {
-  throw new Error("Andromeda renderer: #root element missing from index.html");
+  throw new Error("Renderer root element was not found.");
 }
 
-createRoot(rootElement).render(
-  <StrictMode>
+ReactDOM.createRoot(rootElement).render(
+  <React.StrictMode>
     <App />
-  </StrictMode>
+  </React.StrictMode>
 );
