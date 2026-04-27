@@ -19,11 +19,15 @@ import {
   missionIpcChannels,
   type MissionCreateRequestPayload,
   type MissionCreateResponsePayload,
+  type MissionInitializeGitRequestPayload,
+  type MissionInitializeGitResponsePayload,
   type MissionIpcFailure,
   type MissionIpcSuccess,
   type MissionListRequestPayload,
   type MissionListResponsePayload,
   type MissionPreloadApi,
+  type MissionPreviewGitInitRequestPayload,
+  type MissionPreviewGitInitResponsePayload,
   type MissionStartRequestPayload,
   type MissionStartResponsePayload,
   type MissionStopRequestPayload,
@@ -94,6 +98,16 @@ const missionApi: MissionPreloadApi = {
     ipcRenderer.invoke(missionIpcChannels.transition, payload) as Promise<
       | MissionIpcSuccess<typeof missionIpcChannels.transition, MissionTransitionResponsePayload>
       | MissionIpcFailure<typeof missionIpcChannels.transition>
+    >,
+  previewGitInit: (payload: MissionPreviewGitInitRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.previewGitInit, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.previewGitInit, MissionPreviewGitInitResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.previewGitInit>
+    >,
+  initializeGit: (payload: MissionInitializeGitRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.initializeGit, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.initializeGit>
     >
   // TODO(phase 7): wire `runtimes` query + `onEvent` push subscription once
   // those channel constants and payload types are added to

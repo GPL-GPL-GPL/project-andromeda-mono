@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
 import type { FilesystemRealm, ProjectCatalogEntry } from "@andromeda/shared/domain/types";
 
+import { isPathIgnoredByPatterns } from "./gitignoreSuggestion";
 import { WorktreeManifest } from "./worktreeManifest";
 
 const execFileAsync = promisify(execFile);
@@ -50,6 +51,59 @@ export interface WorktreeManager {
 }
 
 /**
+ * Phase 7+ guided git-init affordance for non-git projects.
+ *
+ * Surface split out from `WorktreeManager` so existing test fakes (bridge
+ * orchestrators et al.) don't have to grow extra methods. Implementations
+ * that touch the filesystem (i.e. `FilesystemWorktreeManager`) opt-in by
+ * also implementing this contract.
+ */
+export interface GitInitializer {
+  /**
+   * Walk `projectPath`, returning every relative path that would be
+   * captured by `git add -A` after writing `gitignoreContent` as the
+   * project's `.gitignore`. Used by the preview affordance so the user
+   * can spot a stray `.env` before committing it.
+   */
+  previewGitInit(input: PreviewGitInitInput): Promise<PreviewGitInitResult>;
+
+  /**
+   * Run the four-step init sequence:
+   *   1. `git init` at projectPath
+   *   2. write `.gitignore` (overwriting any pre-existing one)
+   *   3. `git add -A`
+   *   4. `git commit -m commitMessage`
+   * Returns the SHA of the initial commit so the renderer can show "you
+   * can undo with `git reset` against this SHA" in the success toast.
+   */
+  initializeAsGitRepository(input: InitializeAsGitRepositoryInput): Promise<InitializeAsGitRepositoryResult>;
+}
+
+export interface PreviewGitInitInput {
+  readonly projectPath: string;
+  readonly gitignoreContent: string;
+  readonly maxFiles?: number;
+}
+
+export interface PreviewGitInitResult {
+  readonly filesToCommit: readonly string[];
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+}
+
+export interface InitializeAsGitRepositoryInput {
+  readonly projectPath: string;
+  readonly gitignoreContent: string;
+  readonly commitMessage: string;
+  readonly authorName?: string;
+  readonly authorEmail?: string;
+}
+
+export interface InitializeAsGitRepositoryResult {
+  readonly initialCommitSha: string;
+}
+
+/**
  * Phase 7 sub-task 107: detect orphaned worktrees on disk. The orphan
  * surface is split from the core `WorktreeManager` interface so existing
  * test fakes (bridge orchestrators et al.) don't have to grow extra
@@ -84,8 +138,27 @@ export class WorktreeAllocationError extends Error {
   }
 }
 
+export type GitInitializationErrorCode =
+  | "project-already-git"
+  | "git-command-failed"
+  | "filesystem-error";
+
+export class GitInitializationError extends Error {
+  public constructor(
+    public readonly code: GitInitializationErrorCode,
+    message: string,
+    cause?: unknown
+  ) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "GitInitializationError";
+  }
+}
+
+const PREVIEW_DEFAULT_MAX_FILES = 200;
+const PREVIEW_IGNORE_DIRECTORIES = new Set([".git", "node_modules", ".venv", "venv", "target", ".next", "dist", "build", "out", "__pycache__"]);
+
 export class FilesystemWorktreeManager
-  implements WorktreeManager, OrphanedWorktreeDetector {
+  implements WorktreeManager, OrphanedWorktreeDetector, GitInitializer {
   private readonly manifest: WorktreeManifest;
 
   public constructor(
@@ -277,7 +350,176 @@ export class FilesystemWorktreeManager
       return false;
     }
   }
+
+  // ------------------------------------------------------------------
+  // GitInitializer surface
+  // ------------------------------------------------------------------
+
+  public async previewGitInit(input: PreviewGitInitInput): Promise<PreviewGitInitResult> {
+    const maxFiles = input.maxFiles ?? PREVIEW_DEFAULT_MAX_FILES;
+    const ignorePatterns = parseGitignorePatterns(input.gitignoreContent);
+
+    const files: string[] = [];
+    let totalBytes = 0;
+    let truncated = false;
+
+    const walk = async (currentDir: string): Promise<void> => {
+      if (truncated) return;
+      let entries: readonly { name: string; isDirectory: () => boolean; isFile: () => boolean }[];
+      try {
+        entries = await readdir(currentDir, { withFileTypes: true });
+      } catch (error) {
+        if (isNodeFsErrorWithCode(error) && error.code === "ENOENT") {
+          return;
+        }
+        throw error;
+      }
+      for (const entry of entries) {
+        if (truncated) return;
+        const absolute = path.join(currentDir, entry.name);
+        const relative = path.relative(input.projectPath, absolute);
+        if (entry.isDirectory()) {
+          if (PREVIEW_IGNORE_DIRECTORIES.has(entry.name)) {
+            continue;
+          }
+          if (isPathIgnoredByPatterns(relative, ignorePatterns)) {
+            continue;
+          }
+          await walk(absolute);
+          continue;
+        }
+        if (!entry.isFile()) {
+          continue;
+        }
+        if (isPathIgnoredByPatterns(relative, ignorePatterns)) {
+          continue;
+        }
+        try {
+          const stats = await stat(absolute);
+          totalBytes += stats.size;
+        } catch (error) {
+          // File may have been removed mid-walk. Skip silently — the
+          // preview is best-effort, not a transactional snapshot.
+          console.error("worktreeManager.previewGitInit: stat failed", absolute, error);
+          continue;
+        }
+        if (files.length >= maxFiles) {
+          truncated = true;
+          return;
+        }
+        files.push(relative.replace(/\\/gu, "/"));
+      }
+    };
+
+    try {
+      await walk(input.projectPath);
+    } catch (error) {
+      throw new GitInitializationError(
+        "filesystem-error",
+        `previewGitInit: walk failed for ${input.projectPath}`,
+        error
+      );
+    }
+
+    files.sort();
+    return { filesToCommit: files, totalBytes, truncated };
+  }
+
+  public async initializeAsGitRepository(
+    input: InitializeAsGitRepositoryInput
+  ): Promise<InitializeAsGitRepositoryResult> {
+    const alreadyGit = await this.isGitRepository(input.projectPath);
+    if (alreadyGit) {
+      throw new GitInitializationError(
+        "project-already-git",
+        `initializeAsGitRepository: ${input.projectPath} is already a git repository.`
+      );
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...(input.authorName !== undefined ? { GIT_AUTHOR_NAME: input.authorName, GIT_COMMITTER_NAME: input.authorName } : {}),
+      ...(input.authorEmail !== undefined ? { GIT_AUTHOR_EMAIL: input.authorEmail, GIT_COMMITTER_EMAIL: input.authorEmail } : {})
+    };
+
+    const runGit = async (args: readonly string[]): Promise<{ stdout: string; stderr: string }> => {
+      try {
+        const result = await execFileAsync("git", [...args], {
+          cwd: input.projectPath,
+          timeout: GIT_COMMAND_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: 16 * 1024 * 1024,
+          env
+        });
+        return { stdout: String(result.stdout), stderr: String(result.stderr) };
+      } catch (error) {
+        throw new GitInitializationError(
+          "git-command-failed",
+          `git ${args.join(" ")} failed in ${input.projectPath}`,
+          error
+        );
+      }
+    };
+
+    // Step 1: git init.
+    await runGit(["init"]);
+
+    // Step 2: write .gitignore (overwrite any pre-existing one — the user
+    // confirmed the suggested content via the preview affordance).
+    const gitignorePath = path.join(input.projectPath, ".gitignore");
+    try {
+      await writeFile(gitignorePath, input.gitignoreContent, "utf8");
+    } catch (error) {
+      throw new GitInitializationError(
+        "filesystem-error",
+        `failed to write .gitignore at ${gitignorePath}`,
+        error
+      );
+    }
+
+    // Step 3: git add -A. The .gitignore we just wrote is honored by git.
+    await runGit(["add", "-A"]);
+
+    // Step 4: commit. Use --allow-empty so a project with literally no
+    // committable content (everything ignored) still produces a HEAD that
+    // worktree allocation can branch from. If the user's project is fully
+    // ignored, that probably means our suggested .gitignore was wrong, but
+    // we'd rather have a working repo than a half-init failure.
+    await runGit(["commit", "--allow-empty", "-m", input.commitMessage]);
+
+    // Step 5: read back HEAD sha for the response payload.
+    const sha = await runGit(["rev-parse", "HEAD"]);
+    const initialCommitSha = sha.stdout.trim();
+
+    // Best-effort sanity check: ignored files should not be in the index.
+    // We don't fail on this, but we log so the caller can surface a follow-up
+    // if a critical pattern slipped through.
+    try {
+      const tracked = await runGit(["ls-files"]);
+      const trackedFiles = tracked.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+      const ignorePatterns = parseGitignorePatterns(input.gitignoreContent);
+      const leaks = trackedFiles.filter((file) => isPathIgnoredByPatterns(file, ignorePatterns));
+      if (leaks.length > 0) {
+        console.warn(
+          `worktreeManager.initializeAsGitRepository: ${leaks.length} tracked file(s) match gitignore patterns; first 5: ${leaks.slice(0, 5).join(", ")}`
+        );
+      }
+    } catch (error) {
+      console.error("worktreeManager.initializeAsGitRepository: ls-files audit failed", error);
+    }
+
+    return { initialCommitSha };
+  }
 }
+
+function parseGitignorePatterns(content: string): readonly string[] {
+  return content
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
+}
+
+void readFile; // imported for the future "preserve existing .gitignore" flow.
 
 interface NodeFsError extends Error {
   readonly code: string;

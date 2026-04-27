@@ -14,6 +14,7 @@ import type {
   WorkerRole,
   WorkerRuntime
 } from "@andromeda/shared/domain/types";
+import type { MissionPreviewGitInitResponsePayload } from "@andromeda/shared/ipc/missionChannels";
 
 const MISSION_REFRESH_INTERVAL_MS = 2000;
 
@@ -216,6 +217,23 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
   const [spawnError, setSpawnError] = useState<string | null>(null);
   const [missions, setMissions] = useState<readonly Mission[]>([]);
 
+  // Guided git-init affordance state. When a spawn fails because the
+  // target project isn't a git repo, we surface an inline init panel
+  // instead of just an error banner.
+  type GitInitPhase =
+    | { kind: "idle" }
+    | { kind: "needsInit"; projectId: string; rawError: string }
+    | {
+        kind: "previewLoaded";
+        projectId: string;
+        preview: MissionPreviewGitInitResponsePayload;
+      }
+    | { kind: "previewing"; projectId: string }
+    | { kind: "initializing"; projectId: string }
+    | { kind: "retrying"; projectId: string; commitSha: string };
+  const [gitInit, setGitInit] = useState<GitInitPhase>({ kind: "idle" });
+  const [gitInitError, setGitInitError] = useState<string | null>(null);
+
   const targetStar = useMemo(() => {
     if (composerStarId === null) {
       return null;
@@ -251,6 +269,30 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     };
   }, [onMissionsChanged]);
 
+  const runSpawn = useCallback(
+    async (targetStarId: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const createResponse = await window.andromeda.mission.create({
+        targetStarId,
+        prompt: prompt.trim(),
+        runtime,
+        role,
+        sandboxMode
+      });
+      if (!createResponse.ok) {
+        return { ok: false, error: `Create failed: ${createResponse.error}` };
+      }
+      const missionId = createResponse.data.mission.id;
+      const startResponse = await window.andromeda.mission.start({ missionId });
+      if (!startResponse.ok) {
+        return { ok: false, error: `Start failed: ${startResponse.error}` };
+      }
+      setMissions((prev) => [startResponse.data.mission, ...prev]);
+      onMissionsChanged?.([startResponse.data.mission, ...missions]);
+      return { ok: true };
+    },
+    [missions, onMissionsChanged, prompt, role, runtime, sandboxMode]
+  );
+
   const handleSpawn = useCallback(async (): Promise<void> => {
     if (composerStarId === null) {
       setSpawnError("Click a star in the galaxy or pick one from the catalog first.");
@@ -262,36 +304,114 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     }
     setSpawning(true);
     setSpawnError(null);
+    setGitInit({ kind: "idle" });
+    setGitInitError(null);
     try {
-      const createResponse = await window.andromeda.mission.create({
-        targetStarId: composerStarId,
-        prompt: prompt.trim(),
-        runtime,
-        role,
-        sandboxMode
-      });
-      if (!createResponse.ok) {
-        setSpawnError(`Create failed: ${createResponse.error}`);
+      const result = await runSpawn(composerStarId);
+      if (result.ok) {
+        setPrompt("");
         return;
       }
-      const missionId = createResponse.data.mission.id;
-      const startResponse = await window.andromeda.mission.start({ missionId });
-      if (!startResponse.ok) {
-        setSpawnError(`Start failed: ${startResponse.error}`);
+      // Detect "not a git repository" → surface guided init affordance
+      // instead of a dead-end error banner.
+      if (isNotGitRepoError(result.error)) {
+        setGitInit({ kind: "needsInit", projectId: composerStarId, rawError: result.error });
         return;
       }
-      setPrompt("");
-      // Optimistically push the started mission into the visible list; the
-      // 2s poll will reconcile shortly after.
-      setMissions((prev) => [startResponse.data.mission, ...prev]);
-      onMissionsChanged?.([startResponse.data.mission, ...missions]);
+      setSpawnError(result.error);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setSpawnError(`Unexpected error: ${message}`);
     } finally {
       setSpawning(false);
     }
-  }, [composerStarId, missions, onMissionsChanged, prompt, role, runtime, sandboxMode]);
+  }, [composerStarId, prompt, runSpawn]);
+
+  const handleLoadPreview = useCallback(async (): Promise<void> => {
+    if (gitInit.kind !== "needsInit") {
+      return;
+    }
+    const projectId = gitInit.projectId;
+    setGitInitError(null);
+    setGitInit({ kind: "previewing", projectId });
+    try {
+      const response = await window.andromeda.mission.previewGitInit({
+        projectId,
+        gitignoreContent: ""
+      });
+      if (!response.ok) {
+        setGitInitError(`Preview failed: ${response.error}`);
+        setGitInit({
+          kind: "needsInit",
+          projectId,
+          rawError: gitInit.kind === "needsInit" ? gitInit.rawError : ""
+        });
+        return;
+      }
+      setGitInit({ kind: "previewLoaded", projectId, preview: response.data });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setGitInitError(`Unexpected preview error: ${message}`);
+    }
+  }, [gitInit]);
+
+  const handleConfirmInit = useCallback(async (): Promise<void> => {
+    if (gitInit.kind !== "needsInit" && gitInit.kind !== "previewLoaded") {
+      return;
+    }
+    const projectId = gitInit.projectId;
+    setGitInitError(null);
+    setGitInit({ kind: "initializing", projectId });
+
+    try {
+      // If the user confirmed without previewing, fetch the suggested
+      // gitignore from the preview endpoint first (cheap; main process
+      // already produces it from the catalog stack).
+      let suggestedGitignore =
+        gitInit.kind === "previewLoaded" ? gitInit.preview.suggestedGitignore : "";
+      if (suggestedGitignore.length === 0) {
+        const previewResponse = await window.andromeda.mission.previewGitInit({
+          projectId,
+          gitignoreContent: ""
+        });
+        if (!previewResponse.ok) {
+          setGitInitError(`Could not load .gitignore suggestion: ${previewResponse.error}`);
+          setGitInit({ kind: "needsInit", projectId, rawError: "" });
+          return;
+        }
+        suggestedGitignore = previewResponse.data.suggestedGitignore;
+      }
+
+      const initResponse = await window.andromeda.mission.initializeGit({
+        projectId,
+        gitignoreContent: suggestedGitignore
+      });
+      if (!initResponse.ok) {
+        setGitInitError(`git init failed: ${initResponse.error}`);
+        setGitInit({ kind: "needsInit", projectId, rawError: "" });
+        return;
+      }
+
+      // Init succeeded — auto-retry the original spawn.
+      setGitInit({ kind: "retrying", projectId, commitSha: initResponse.data.initialCommitSha });
+      const retryResult = await runSpawn(projectId);
+      if (retryResult.ok) {
+        setPrompt("");
+        setGitInit({ kind: "idle" });
+        return;
+      }
+      setGitInitError(`git init succeeded but mission start still failed: ${retryResult.error}`);
+      setGitInit({ kind: "idle" });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setGitInitError(`Unexpected init error: ${message}`);
+    }
+  }, [gitInit, runSpawn]);
+
+  const handleCancelInit = useCallback((): void => {
+    setGitInit({ kind: "idle" });
+    setGitInitError(null);
+  }, []);
 
   return (
     <div style={buildPanelStyle()} data-component="andromeda-missions-tab">
@@ -396,6 +516,20 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
             {spawnError}
           </div>
         ) : null}
+
+        {gitInit.kind !== "idle" ? (
+          <GitInitAffordance
+            phase={gitInit}
+            error={gitInitError}
+            onLoadPreview={() => {
+              void handleLoadPreview();
+            }}
+            onConfirm={() => {
+              void handleConfirmInit();
+            }}
+            onCancel={handleCancelInit}
+          />
+        ) : null}
       </section>
 
       <section data-component="andromeda-mission-list" style={buildPanelStyle()}>
@@ -428,6 +562,222 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
           </ul>
         )}
       </section>
+    </div>
+  );
+}
+
+/**
+ * Detects the worktreeManager's "is not a git repository" failure so the
+ * renderer can route to the guided-init affordance instead of a dead-end
+ * banner. We match on substring rather than parsing the structured error
+ * code because the IPC layer flattens errors to strings.
+ */
+function isNotGitRepoError(rawError: string): boolean {
+  return /is not a git repository/iu.test(rawError);
+}
+
+interface GitInitAffordanceProps {
+  readonly phase: GitInitAffordancePhase;
+  readonly error: string | null;
+  readonly onLoadPreview: () => void;
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+}
+
+type GitInitAffordancePhase =
+  | { kind: "needsInit"; projectId: string; rawError: string }
+  | { kind: "previewing"; projectId: string }
+  | {
+      kind: "previewLoaded";
+      projectId: string;
+      preview: MissionPreviewGitInitResponsePayload;
+    }
+  | { kind: "initializing"; projectId: string }
+  | { kind: "retrying"; projectId: string; commitSha: string };
+
+function buildAffordancePanelStyle(): CSSProperties {
+  return {
+    display: "flex",
+    flexDirection: "column",
+    gap: "10px",
+    padding: "12px",
+    backgroundColor: readDesignTokenValue("appChrome.panelSurface"),
+    borderColor: readDesignTokenValue("safetyStates.approvalRequired"),
+    borderStyle: "solid",
+    borderWidth: "1px",
+    borderLeftWidth: "3px",
+    borderRadius: "4px"
+  };
+}
+
+function buildAffordanceFileListStyle(): CSSProperties {
+  return {
+    listStyle: "none",
+    margin: 0,
+    maxHeight: "180px",
+    overflow: "auto",
+    backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+    borderColor: readDesignTokenValue("appChrome.panelBorder"),
+    borderStyle: "solid",
+    borderWidth: "1px",
+    borderRadius: "4px",
+    padding: "6px 8px"
+  };
+}
+
+function buildSecondaryButtonStyle(disabled: boolean): CSSProperties {
+  return {
+    height: "32px",
+    paddingLeft: "12px",
+    paddingRight: "12px",
+    backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+    color: disabled
+      ? readDesignTokenValue("appChrome.textSecondary")
+      : readDesignTokenValue("appChrome.textPrimary"),
+    borderColor: readDesignTokenValue("appChrome.panelBorder"),
+    borderStyle: "solid",
+    borderWidth: "1px",
+    borderRadius: "4px",
+    fontSize: "0.82rem",
+    cursor: disabled ? "not-allowed" : "pointer"
+  };
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function GitInitAffordance(props: GitInitAffordanceProps): ReactElement {
+  const { phase, error, onLoadPreview, onConfirm, onCancel } = props;
+  const busy = phase.kind === "previewing" || phase.kind === "initializing" || phase.kind === "retrying";
+
+  const headline = (() => {
+    switch (phase.kind) {
+      case "previewing":
+        return "Loading file preview...";
+      case "previewLoaded":
+        return "Review what would be committed";
+      case "initializing":
+        return "Initializing git...";
+      case "retrying":
+        return "git init succeeded — retrying spawn...";
+      default:
+        return "This project isn't a git repository";
+    }
+  })();
+
+  const description = (() => {
+    switch (phase.kind) {
+      case "needsInit":
+        return "Andromeda needs git so the agent can run in an isolated worktree. We can initialize git here with a stack-aware .gitignore and a baseline commit. Nothing in your working tree changes.";
+      case "previewing":
+        return "Walking the project filesystem under the suggested .gitignore...";
+      case "previewLoaded":
+        return `${phase.preview.filesToCommit.length} file(s), ${formatBytes(phase.preview.totalBytes)} would be committed.${phase.preview.truncated ? " (List truncated to first 200; total is larger.)" : ""}`;
+      case "initializing":
+        return "Running git init, writing .gitignore, git add -A, and the baseline commit.";
+      case "retrying":
+        return `Initial commit ${phase.commitSha.slice(0, 7)}. Re-running mission spawn now.`;
+    }
+  })();
+
+  return (
+    <div
+      data-component="andromeda-git-init-affordance"
+      data-phase={phase.kind}
+      style={buildAffordancePanelStyle()}
+    >
+      <span style={{ fontSize: "0.92rem", fontWeight: 600 }}>{headline}</span>
+      <span style={{ fontSize: "0.84rem", color: readDesignTokenValue("appChrome.textSecondary"), lineHeight: 1.45 }}>
+        {description}
+      </span>
+
+      {phase.kind === "previewLoaded" && phase.preview.filesToCommit.length > 0 ? (
+        <ul style={buildAffordanceFileListStyle()} data-component="andromeda-git-init-file-list">
+          {phase.preview.filesToCommit.map((file) => (
+            <li
+              key={file}
+              style={{
+                fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+                fontSize: "0.78rem",
+                color: readDesignTokenValue("appChrome.textPrimary"),
+                paddingTop: "1px",
+                paddingBottom: "1px"
+              }}
+            >
+              {file}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {phase.kind === "previewLoaded" ? (
+        <details style={{ fontSize: "0.78rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
+          <summary style={{ cursor: "pointer" }}>Suggested .gitignore</summary>
+          <pre
+            style={{
+              marginTop: "6px",
+              backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+              borderColor: readDesignTokenValue("appChrome.panelBorder"),
+              borderStyle: "solid",
+              borderWidth: "1px",
+              borderRadius: "4px",
+              padding: "8px",
+              fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+              fontSize: "0.74rem",
+              maxHeight: "160px",
+              overflow: "auto",
+              whiteSpace: "pre"
+            }}
+          >
+            {phase.preview.suggestedGitignore}
+          </pre>
+        </details>
+      ) : null}
+
+      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+        {phase.kind === "needsInit" || phase.kind === "previewLoaded" ? (
+          <>
+            <button
+              type="button"
+              data-action="git-init-confirm"
+              onClick={onConfirm}
+              disabled={busy}
+              style={buildPrimaryButtonStyle(busy)}
+            >
+              Initialize git and retry spawn
+            </button>
+            {phase.kind === "needsInit" ? (
+              <button
+                type="button"
+                data-action="git-init-preview"
+                onClick={onLoadPreview}
+                disabled={busy}
+                style={buildSecondaryButtonStyle(busy)}
+              >
+                Show me what would be committed
+              </button>
+            ) : null}
+            <button
+              type="button"
+              data-action="git-init-cancel"
+              onClick={onCancel}
+              disabled={busy}
+              style={buildSecondaryButtonStyle(busy)}
+            >
+              Cancel
+            </button>
+          </>
+        ) : null}
+      </div>
+
+      {error !== null ? (
+        <div role="alert" style={buildErrorStyle()} data-component="andromeda-git-init-error">
+          {error}
+        </div>
+      ) : null}
     </div>
   );
 }

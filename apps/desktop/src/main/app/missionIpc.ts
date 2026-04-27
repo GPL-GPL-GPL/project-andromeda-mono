@@ -3,12 +3,14 @@ import { randomUUID } from "node:crypto";
 import { ipcMain, type BrowserWindow } from "electron";
 
 import type {
+  GitInitializer,
   MissionAuditLog,
   MissionStore,
   ProjectPathResolver,
   RuntimeRegistry,
   WorktreeManager
 } from "@andromeda/runtime";
+import { suggestGitignore } from "@andromeda/runtime";
 import type { CatalogRepository } from "@andromeda/shared/db";
 import type {
   AndromedaEvent,
@@ -21,10 +23,14 @@ import {
   missionIpcChannels,
   type MissionCreateRequestPayload,
   type MissionCreateResponsePayload,
+  type MissionInitializeGitRequestPayload,
+  type MissionInitializeGitResponsePayload,
   type MissionIpcFailure,
   type MissionIpcSuccess,
   type MissionListRequestPayload,
   type MissionListResponsePayload,
+  type MissionPreviewGitInitRequestPayload,
+  type MissionPreviewGitInitResponsePayload,
   type MissionStartRequestPayload,
   type MissionStartResponsePayload,
   type MissionStopRequestPayload,
@@ -37,6 +43,13 @@ export interface MissionIpcDependencies {
   readonly missionStore: MissionStore;
   readonly runtimeRegistry: RuntimeRegistry;
   readonly worktreeManager: WorktreeManager;
+  /**
+   * Optional git initializer for the guided "init this project as git" affordance.
+   * Defaults to the same instance as `worktreeManager` when it implements both
+   * contracts (FilesystemWorktreeManager does), but unit tests can inject a
+   * narrower fake.
+   */
+  readonly gitInitializer?: GitInitializer;
   readonly projectPathResolver: ProjectPathResolver;
   readonly auditLog: MissionAuditLog;
   /**
@@ -111,6 +124,16 @@ export class MissionIpc {
     ipcMain.handle(
       missionIpcChannels.transition,
       async (_e, payload: MissionTransitionRequestPayload) => this.handleTransition(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.previewGitInit,
+      async (_e, payload: MissionPreviewGitInitRequestPayload) =>
+        this.handlePreviewGitInit(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.initializeGit,
+      async (_e, payload: MissionInitializeGitRequestPayload) =>
+        this.handleInitializeGit(payload)
     );
     // TODO(phase 7): wire `runtimes` channel — capability detection (which CLI
     // adapters are available on this host). Channel constant not yet present
@@ -384,6 +407,130 @@ export class MissionIpc {
       console.error("missionIpc: transition failed", error);
       return this.failure(missionIpcChannels.transition, error);
     }
+  }
+
+  /**
+   * Render-side affordance: show the user the file list that `git add -A`
+   * would capture under the suggested `.gitignore`. Cheap dry run — no
+   * filesystem mutations.
+   */
+  private async handlePreviewGitInit(
+    payload: MissionPreviewGitInitRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.previewGitInit, MissionPreviewGitInitResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.previewGitInit>
+  > {
+    try {
+      const initializer = this.resolveGitInitializer();
+      if (initializer === null) {
+        throw new Error(
+          "missionIpc.previewGitInit: no GitInitializer available — wire FilesystemWorktreeManager (or pass a fake)."
+        );
+      }
+      const project = await this.resolveProjectById(payload.projectId);
+      const suggestedGitignore =
+        payload.gitignoreContent.length > 0
+          ? payload.gitignoreContent
+          : suggestGitignore({ stack: project.stack });
+      const preview = await initializer.previewGitInit({
+        projectPath: project.absolutePath,
+        gitignoreContent: suggestedGitignore,
+        ...(payload.maxFiles !== undefined ? { maxFiles: payload.maxFiles } : {})
+      });
+      return {
+        ok: true,
+        channel: missionIpcChannels.previewGitInit,
+        data: {
+          projectId: project.id,
+          absolutePath: project.absolutePath,
+          suggestedGitignore,
+          filesToCommit: preview.filesToCommit,
+          totalBytes: preview.totalBytes,
+          truncated: preview.truncated
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: previewGitInit failed", error);
+      return this.failure(missionIpcChannels.previewGitInit, error);
+    }
+  }
+
+  /**
+   * Render-side affordance: actually run `git init && add && commit` on the
+   * project after the user has reviewed the preview. Idempotent against
+   * already-git projects — returns a clear `project-already-git` error.
+   */
+  private async handleInitializeGit(
+    payload: MissionInitializeGitRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.initializeGit>
+  > {
+    try {
+      const initializer = this.resolveGitInitializer();
+      if (initializer === null) {
+        throw new Error(
+          "missionIpc.initializeGit: no GitInitializer available — wire FilesystemWorktreeManager (or pass a fake)."
+        );
+      }
+      const project = await this.resolveProjectById(payload.projectId);
+      const commitMessage =
+        payload.commitMessage !== undefined && payload.commitMessage.length > 0
+          ? payload.commitMessage
+          : "Andromeda baseline (auto-init)";
+      const result = await initializer.initializeAsGitRepository({
+        projectPath: project.absolutePath,
+        gitignoreContent: payload.gitignoreContent,
+        commitMessage,
+        authorName: "Andromeda",
+        authorEmail: "andromeda@local"
+      });
+      return {
+        ok: true,
+        channel: missionIpcChannels.initializeGit,
+        data: {
+          projectId: project.id,
+          absolutePath: project.absolutePath,
+          initialCommitSha: result.initialCommitSha
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: initializeGit failed", error);
+      return this.failure(missionIpcChannels.initializeGit, error);
+    }
+  }
+
+  private resolveGitInitializer(): GitInitializer | null {
+    if (this.deps.gitInitializer !== undefined) {
+      return this.deps.gitInitializer;
+    }
+    const wm = this.deps.worktreeManager as unknown as Partial<GitInitializer>;
+    if (typeof wm.previewGitInit === "function" && typeof wm.initializeAsGitRepository === "function") {
+      return wm as GitInitializer;
+    }
+    return null;
+  }
+
+  private async resolveProjectById(projectId: string): Promise<{
+    readonly id: string;
+    readonly absolutePath: string;
+    readonly stack: { readonly languages: readonly string[]; readonly frameworks: readonly string[]; readonly packageManagers: readonly string[]; readonly runtimes: readonly string[] };
+  }> {
+    const repo = this.deps.catalogRepository;
+    if (repo === undefined) {
+      throw new Error(
+        "missionIpc: catalogRepository is required to resolve project paths for git init."
+      );
+    }
+    const entry = await repo.getById(projectId);
+    if (entry === null) {
+      throw new Error(`missionIpc: catalog entry "${projectId}" not found.`);
+    }
+    return {
+      id: entry.id,
+      absolutePath: entry.absolutePath,
+      stack: entry.stack
+    };
   }
 
   // --- helpers ------------------------------------------------------------

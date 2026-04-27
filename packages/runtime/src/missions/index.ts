@@ -8,7 +8,14 @@ export {
 } from "./missionStore";
 export {
   FilesystemWorktreeManager,
+  GitInitializationError,
   WorktreeAllocationError,
+  type GitInitializationErrorCode,
+  type GitInitializer,
+  type InitializeAsGitRepositoryInput,
+  type InitializeAsGitRepositoryResult,
+  type PreviewGitInitInput,
+  type PreviewGitInitResult,
   type WorktreeManager,
   type WorktreeRootResolver,
   type WorktreeAllocation,
@@ -17,6 +24,11 @@ export {
   type ProjectPathResolution,
   type WorktreeAllocationErrorCode
 } from "./worktreeManager";
+export {
+  isPathIgnoredByPatterns,
+  suggestGitignore,
+  type GitignoreSuggestionInput
+} from "./gitignoreSuggestion";
 export {
   WorktreeManifest,
   type WorktreeManifestRecord,

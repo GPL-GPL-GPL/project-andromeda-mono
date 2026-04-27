@@ -17,7 +17,12 @@ export const missionIpcChannels = {
   start: "andromeda:mission:start",
   stop: "andromeda:mission:stop",
   list: "andromeda:mission:list",
-  transition: "andromeda:mission:transition"
+  transition: "andromeda:mission:transition",
+  // Guided git-init affordance: when a project is not yet a git repo, the
+  // renderer first calls previewGitInit to show the user what would be
+  // committed, then initializeGit once the user confirms.
+  previewGitInit: "andromeda:mission:previewGitInit",
+  initializeGit: "andromeda:mission:initializeGit"
 } as const;
 
 export type MissionIpcChannel = (typeof missionIpcChannels)[keyof typeof missionIpcChannels];
@@ -57,6 +62,24 @@ export interface MissionTransitionRequestPayload {
   readonly nextStatus: MissionStatus;
 }
 
+export interface MissionPreviewGitInitRequestPayload {
+  readonly projectId: string;
+  /**
+   * Caller-supplied gitignore content to evaluate. Set this so the preview
+   * accurately reflects the file list under the patterns the user will
+   * actually commit. The renderer typically derives this from
+   * `suggestGitignore` keyed on the project's detected stack.
+   */
+  readonly gitignoreContent: string;
+  readonly maxFiles?: number;
+}
+
+export interface MissionInitializeGitRequestPayload {
+  readonly projectId: string;
+  readonly gitignoreContent: string;
+  readonly commitMessage?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Response payloads
 // ---------------------------------------------------------------------------
@@ -85,6 +108,21 @@ export interface MissionTransitionResponsePayload {
   readonly mission: Mission;
 }
 
+export interface MissionPreviewGitInitResponsePayload {
+  readonly projectId: string;
+  readonly absolutePath: string;
+  readonly suggestedGitignore: string;
+  readonly filesToCommit: readonly string[];
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+}
+
+export interface MissionInitializeGitResponsePayload {
+  readonly projectId: string;
+  readonly absolutePath: string;
+  readonly initialCommitSha: string;
+}
+
 // ---------------------------------------------------------------------------
 // Discriminated request/response unions keyed on `channel`
 // ---------------------------------------------------------------------------
@@ -97,6 +135,14 @@ export type MissionIpcRequest =
   | {
       readonly channel: typeof missionIpcChannels.transition;
       readonly payload: MissionTransitionRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.previewGitInit;
+      readonly payload: MissionPreviewGitInitRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.initializeGit;
+      readonly payload: MissionInitializeGitRequestPayload;
     };
 
 export type MissionIpcSuccess<TChannel extends MissionIpcChannel, TData> = {
@@ -121,7 +167,11 @@ export type MissionIpcResponse =
   | MissionIpcSuccess<typeof missionIpcChannels.list, MissionListResponsePayload>
   | MissionIpcFailure<typeof missionIpcChannels.list>
   | MissionIpcSuccess<typeof missionIpcChannels.transition, MissionTransitionResponsePayload>
-  | MissionIpcFailure<typeof missionIpcChannels.transition>;
+  | MissionIpcFailure<typeof missionIpcChannels.transition>
+  | MissionIpcSuccess<typeof missionIpcChannels.previewGitInit, MissionPreviewGitInitResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.previewGitInit>
+  | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.initializeGit>;
 
 // ---------------------------------------------------------------------------
 // Preload-facing API surface (typed for renderer consumption)
@@ -157,5 +207,17 @@ export interface MissionPreloadApi {
   ): Promise<
     | MissionIpcSuccess<typeof missionIpcChannels.transition, MissionTransitionResponsePayload>
     | MissionIpcFailure<typeof missionIpcChannels.transition>
+  >;
+  previewGitInit(
+    payload: MissionPreviewGitInitRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.previewGitInit, MissionPreviewGitInitResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.previewGitInit>
+  >;
+  initializeGit(
+    payload: MissionInitializeGitRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.initializeGit>
   >;
 }
