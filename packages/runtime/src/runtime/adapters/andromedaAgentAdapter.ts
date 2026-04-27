@@ -15,6 +15,7 @@ import type {
   WorkerUnit
 } from "@andromeda/shared/domain/types";
 
+import { commitTurn, type CommitTurnResult } from "./commitTurn";
 import { isBashCommandReadOnly, policyForMission } from "./sandboxToolPermissions";
 
 const LOG_SCOPE = "andromeda-agent";
@@ -62,6 +63,12 @@ interface AgentSessionHandle {
    * The pump checks this before parking and skips the await if true.
    */
   pendingWakeUp: boolean;
+  /**
+   * Last assistant-text fragment seen in the current turn. Captured so the
+   * per-turn auto-commit's body can include the agent's own narration of
+   * what it did. Cleared when the turn ends and the commit fires.
+   */
+  lastAssistantText: string | null;
 }
 
 /**
@@ -165,7 +172,8 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
       closed: false,
       pumpDone: false,
       pumpAwakener: null,
-      pendingWakeUp: false
+      pendingWakeUp: false,
+      lastAssistantText: null
     };
     this.handles.set(worker.id, handle);
 
@@ -277,9 +285,23 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
             if (handle.closed) {
               break;
             }
+            // Snapshot last assistant text so the per-turn auto-commit
+            // can use it as the commit body.
+            captureAssistantText(handle, message);
+
             const event = sdkMessageToEvent(handle, message);
             if (event !== null) {
               enqueue(handle, event);
+            }
+
+            // On a successful turn-end, sweep any uncommitted writes the
+            // agent made during this turn into a single commit on the
+            // mission branch. Without this, `summarizeDiff` shows the
+            // mission branch == project HEAD and the merge dialog
+            // misleadingly reports "0 files changed" while the agent's
+            // edits sit unstaged in the worktree.
+            if (isTurnEndSuccess(message)) {
+              await this.commitTurnAndAudit(handle);
             }
           }
         } catch (error) {
@@ -329,11 +351,86 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
       // complete.
     }
   }
+
+  /**
+   * Run `commitTurn` against the mission's worktree at turn-end. Audits
+   * a `worktree.committed` event with the new sha + file list on success,
+   * a `blocker` with the error message on failure. Never propagates the
+   * error — a failed commit shouldn't crash the session; the user can
+   * inspect via Open and recover manually if needed.
+   */
+  private async commitTurnAndAudit(handle: AgentSessionHandle): Promise<void> {
+    const worktreePath = handle.mission.worktreePath;
+    if (worktreePath === null) {
+      // No worktree was allocated for this mission (shouldn't happen for
+      // andromeda-agent runtime, but defensive). Skip silently.
+      handle.lastAssistantText = null;
+      return;
+    }
+    const assistantText = handle.lastAssistantText;
+    handle.lastAssistantText = null;
+
+    let result: CommitTurnResult;
+    try {
+      result = await commitTurn({
+        worktreePath,
+        assistantText,
+        timestamp: new Date().toISOString()
+      });
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      enqueue(handle, blockerEvent(handle, "worktree-commit-failed", {
+        message: err.message
+      }));
+      return;
+    }
+
+    if (!result.committed) {
+      // No file changes this turn (read-only). Nothing to audit.
+      return;
+    }
+
+    enqueue(handle, baseEvent(handle, "spawn", {
+      subkind: "worktree-committed",
+      sha: result.sha,
+      shortSha: result.sha.slice(0, 7),
+      fileCount: result.fileCount,
+      filePaths: result.filePaths
+    }));
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * Snapshot the latest assistant-text fragment onto the handle so the
+ * per-turn commit body can include the agent's narration. Skips messages
+ * that aren't assistant turns or that have no text blocks.
+ */
+function captureAssistantText(handle: AgentSessionHandle, message: SDKMessage): void {
+  if (message.type !== "assistant") return;
+  const blocks = message.message.content;
+  const textChunks: string[] = [];
+  for (const block of blocks) {
+    if (block.type === "text") {
+      textChunks.push(block.text);
+    }
+  }
+  const text = textChunks.join("\n").trim();
+  if (text.length > 0) {
+    handle.lastAssistantText = text;
+  }
+}
+
+/**
+ * Recognize the SDK's "natural end of turn" signal — a result message with
+ * `subtype: "success"`. Triggers the per-turn auto-commit.
+ */
+function isTurnEndSuccess(message: SDKMessage): boolean {
+  return message.type === "result" && message.subtype === "success";
+}
 
 /**
  * `canUseTool` callback used in read-only sandbox mode. Allows non-Bash tools

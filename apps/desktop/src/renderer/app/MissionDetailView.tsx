@@ -277,6 +277,11 @@ function oneLinerFor(entry: MissionAuditEntry): string {
     }
     return "(empty assistant turn)";
   }
+  if (payload["subkind"] === "worktree-committed") {
+    const fileCount = typeof payload["fileCount"] === "number" ? payload["fileCount"] : 0;
+    const shortSha = typeof payload["shortSha"] === "string" ? payload["shortSha"] : "";
+    return `committed ${fileCount} file${fileCount === 1 ? "" : "s"} — ${shortSha}`;
+  }
   if (payload["subkind"] === "turn-end") {
     const stop = typeof payload["stopReason"] === "string" ? payload["stopReason"] : "?";
     return `turn end (${stop})`;
