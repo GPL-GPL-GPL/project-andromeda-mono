@@ -602,6 +602,14 @@ function MainShell(props: MainShellProps): ReactElement {
     // markers once the GalaxyScene contract exposes that hook.
   }, [stars]);
 
+  // Selection halo follows composerStarId — the same source-of-truth the
+  // mission composer uses. Click a star or pick a catalog row, the halo
+  // shifts. The scene needs the star to be materialized first, so this
+  // effect re-runs when stars change to handle dormant->selected promotions.
+  useEffect(() => {
+    sceneRef.current?.setSelectedStarId(composerStarId);
+  }, [composerStarId, stars]);
+
   // Periodically refresh the catalog so dormant -> selected lifecycle changes
   // (e.g. mission auto-promotion) flow back into the galaxy view without a
   // manual refresh click. 5s is a compromise between freshness and IPC cost.

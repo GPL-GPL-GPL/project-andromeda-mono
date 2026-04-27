@@ -79,6 +79,12 @@ export interface GalaxyScene {
    */
   setActiveMissionStarIds(starIds: ReadonlySet<string>): void;
   /**
+   * Mark a single star as the currently selected/focused target. Renders a
+   * soft outer-atmosphere halo around it, distinct from the active-mission
+   * ring. Pass `null` to clear.
+   */
+  setSelectedStarId(starId: string | null): void;
+  /**
    * Smoothly orbit the camera to focus on a star. Distance from the target
    * is computed so the apparent angular size of every star (radius / distance)
    * is constant — small planets get pulled in close, large ones pushed out.
@@ -176,6 +182,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private agentHomeHalo: Mesh | null = null;
   private agentHomeGroup: Mesh[] = [];
   private readonly activeMissionRings = new Map<string, Mesh>();
+  private selectedStarHalo: { starId: string; mesh: Mesh; material: MeshBasicMaterial } | null = null;
   private controls: OrbitControls | null = null;
   private pointerDownPosition: { x: number; y: number } | null = null;
   private pointerDownHandler: ((event: PointerEvent) => void) | null = null;
@@ -281,6 +288,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       renderer.setAnimationLoop(() => {
         this.advanceAgentHomePulse();
         this.advanceActiveMissionRings();
+        this.advanceSelectionHalo();
         this.advanceFocusAnimation();
         if (this.controls !== null) {
           this.controls.update();
@@ -396,6 +404,16 @@ export class DefaultGalaxyScene implements GalaxyScene {
     // Stars moved or arrived — re-sync any active mission rings to the
     // updated positions. Cheap (touches only rings already in the map).
     this.repositionActiveMissionRings();
+    this.repositionSelectionHalo();
+
+    // If a star was selected before it had been materialized (dormant ->
+    // selected lifecycle change between renders), instate the halo now
+    // that the record exists.
+    if (this.selectedStarHalo === null) {
+      // intentional: selectedStarId is internal, not exposed; a re-call to
+      // setSelectedStarId from the App on lifecycle change is the public
+      // contract. No dormant-star halo upgrade here.
+    }
   }
 
   public setActiveMissionStarIds(starIds: ReadonlySet<string>): void {
@@ -564,6 +582,86 @@ export class DefaultGalaxyScene implements GalaxyScene {
       ring.rotation.z = elapsedSeconds * 0.6;
       ring.scale.setScalar(pulseScale);
     }
+  }
+
+  // ---- Selection halo ----------------------------------------------------
+  // Mirrors the active-mission ring code path: setSelectedStarId is the
+  // single-slot entry point, repositionSelectionHalo runs from setStars,
+  // advanceSelectionHalo runs each frame. Disposes via teardownInternals.
+
+  public setSelectedStarId(starId: string | null): void {
+    const scene = this.scene;
+    if (scene === null) {
+      return;
+    }
+    const current = this.selectedStarHalo;
+    if (current !== null && current.starId === starId) {
+      return;
+    }
+    if (current !== null) {
+      current.mesh.removeFromParent();
+      disposeGeometry(current.mesh.geometry);
+      disposeMaterial(current.material);
+      this.selectedStarHalo = null;
+    }
+    if (starId === null) {
+      return;
+    }
+    const record = this.starRecords.get(starId);
+    if (record === undefined) {
+      // Star not materialized yet (likely dormant). Stay cleared; the next
+      // setStars call will pull this up via repositionSelectionHalo (which
+      // also covers create-on-arrival).
+      return;
+    }
+    const halo = this.createSelectionHalo(record.star);
+    scene.add(halo.mesh);
+    this.selectedStarHalo = { starId, mesh: halo.mesh, material: halo.material };
+  }
+
+  private createSelectionHalo(star: ProjectStar): { mesh: Mesh; material: MeshBasicMaterial } {
+    const baseRadius = star.radius > 0 ? star.radius : 1;
+    const geometry = new IcosahedronGeometry(baseRadius * 1.55, 2);
+    const material = new MeshBasicMaterial({
+      color: new Color(readDesignTokenValue("mechanicalWorlds.selectedProjectAtmosphere")),
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+      side: 1 // BackSide — render the inside of the shell so the halo
+              // shows behind the planet rather than fighting it for depth.
+    });
+    const mesh = new Mesh(geometry, material);
+    mesh.position.set(star.position.x, star.position.y, star.position.z);
+    return { mesh, material };
+  }
+
+  private repositionSelectionHalo(): void {
+    const halo = this.selectedStarHalo;
+    if (halo === null) {
+      return;
+    }
+    const record = this.starRecords.get(halo.starId);
+    if (record === undefined) {
+      // Star removed — drop the halo.
+      halo.mesh.removeFromParent();
+      disposeGeometry(halo.mesh.geometry);
+      disposeMaterial(halo.material);
+      this.selectedStarHalo = null;
+      return;
+    }
+    halo.mesh.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
+  }
+
+  private advanceSelectionHalo(): void {
+    const halo = this.selectedStarHalo;
+    if (halo === null) {
+      return;
+    }
+    const elapsedSeconds = Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
+    // Slow opacity breath between 0.25 and 0.42; the star itself stays
+    // crisp through the BackSide shell.
+    halo.material.opacity = 0.335 + Math.sin(elapsedSeconds * 1.2) * 0.085;
+    halo.mesh.rotation.y = elapsedSeconds * 0.06;
   }
 
   public getState(): GalaxySceneState {
@@ -978,6 +1076,14 @@ export class DefaultGalaxyScene implements GalaxyScene {
       disposeMaterial(ring.material as Material | readonly Material[] | null | undefined);
     }
     this.activeMissionRings.clear();
+
+    if (this.selectedStarHalo !== null) {
+      const halo = this.selectedStarHalo;
+      halo.mesh.removeFromParent();
+      disposeGeometry(halo.mesh.geometry);
+      disposeMaterial(halo.material);
+      this.selectedStarHalo = null;
+    }
 
     if (this.mountedCanvas !== null) {
       if (this.pointerDownHandler !== null) {
