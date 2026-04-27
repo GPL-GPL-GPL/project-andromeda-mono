@@ -11,12 +11,15 @@ export class MainWindowFactory {
       minWidth: 960,
       minHeight: 640,
       backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
-      title: "Project Andromeda",
+      title: "Andromeda Mono",
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: false,
-        preload: path.join(__dirname, "../preload/index.js")
+        // electron-vite emits the preload as ESM .mjs (configured in
+        // electron.vite.config.ts). The previous `index.js` path silently
+        // failed to load and left window.andromeda undefined.
+        preload: path.join(__dirname, "../preload/index.mjs")
       }
     });
 
