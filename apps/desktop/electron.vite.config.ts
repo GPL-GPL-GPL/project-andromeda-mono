@@ -35,16 +35,23 @@ const desktopAlias = {
 
 const alias = [...subpathAliases, ...barrelAliases, desktopAlias];
 
+// Workspace packages must be bundled into the main + preload outputs rather than
+// externalized. They ship as TypeScript sources (no built dist), and Node's ESM
+// loader at Electron runtime cannot resolve a `@andromeda/shared/db` directory
+// import — it requires either a transpiled .js with explicit subpath, or for
+// vite to bundle the source. Bundling is simpler.
+const workspacePackageNames = packageNames.map((name) => `@andromeda/${name}`);
+
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin({ exclude: workspacePackageNames })],
     resolve: { alias },
     build: {
       outDir: resolve(__dirname, "out/main")
     }
   },
   preload: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin({ exclude: workspacePackageNames })],
     resolve: { alias },
     build: {
       outDir: resolve(__dirname, "out/preload")
