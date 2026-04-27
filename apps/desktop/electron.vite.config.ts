@@ -65,9 +65,7 @@ export default defineConfig({
       outDir: resolve(__dirname, "out/renderer")
     },
     server: {
-      // Distinct from the original `project andromeda` repo (port 9123) so both
-      // dev servers can run side-by-side without `strictPort` conflicts.
-      port: 9133,
+      port: 9123,
       strictPort: true
     }
   }
