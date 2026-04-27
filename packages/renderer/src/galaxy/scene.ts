@@ -47,10 +47,25 @@ export interface GalaxySceneState {
   readonly lastError: string | null;
 }
 
+export interface StarLabelPosition {
+  readonly starId: string;
+  readonly name: string;
+  readonly screenX: number;
+  readonly screenY: number;
+  readonly visible: boolean;
+}
+
 export interface GalaxySceneMountOptions {
   readonly canvas: HTMLCanvasElement;
   readonly canvasId: string;
   readonly onStarClick?: (starId: string) => void;
+  /**
+   * Fires each animation frame with the projected screen positions of every
+   * materialized star so the renderer can overlay HTML labels above them.
+   * `visible` is false when the star is behind the camera or outside NDC
+   * bounds; consumers should hide the corresponding label.
+   */
+  readonly onStarLabelsUpdated?: (labels: readonly StarLabelPosition[]) => void;
 }
 
 export interface GalaxyScene {
@@ -159,6 +174,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private pointerDownHandler: ((event: PointerEvent) => void) | null = null;
   private pointerUpHandler: ((event: PointerEvent) => void) | null = null;
   private onStarClick: ((starId: string) => void) | null = null;
+  private onStarLabelsUpdated: ((labels: readonly StarLabelPosition[]) => void) | null = null;
 
   public constructor(
     instancedMaterialFactory: InstancedRecipeMaterialFactory = new DefaultInstancedRecipeMaterialFactory()
@@ -184,6 +200,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
 
     const { canvas, canvasId } = options;
     this.onStarClick = options.onStarClick ?? null;
+    this.onStarLabelsUpdated = options.onStarLabelsUpdated ?? null;
 
     try {
       // ADR 0002 mandates WebGL2. Probe the canvas before constructing
@@ -260,6 +277,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
           this.controls.update();
         }
         this.renderFrame();
+        this.publishStarLabels();
       });
       this.renderLoopStarted = true;
       if (!this.renderFrame()) {
@@ -428,6 +446,44 @@ export class DefaultGalaxyScene implements GalaxyScene {
       }
       ring.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
     }
+  }
+
+  private publishStarLabels(): void {
+    const callback = this.onStarLabelsUpdated;
+    const camera = this.camera;
+    const canvas = this.mountedCanvas;
+    if (callback === null || camera === null || canvas === null) {
+      return;
+    }
+    if (this.starRecords.size === 0) {
+      callback([]);
+      return;
+    }
+    const width = canvas.clientWidth || canvas.width || 1;
+    const height = canvas.clientHeight || canvas.height || 1;
+    const projected = new Vector3();
+    const labels: StarLabelPosition[] = [];
+    for (const [starId, record] of this.starRecords) {
+      const { position, radius } = record.star;
+      // Anchor the label slightly above the star (along +Y in world space).
+      const offset = (radius > 0 ? radius : 1) * 1.4;
+      projected.set(position.x, position.y + offset, position.z);
+      projected.project(camera);
+      const visible =
+        projected.z > -1 && projected.z < 1 &&
+        projected.x >= -1.05 && projected.x <= 1.05 &&
+        projected.y >= -1.05 && projected.y <= 1.05;
+      const screenX = ((projected.x + 1) * width) / 2;
+      const screenY = ((1 - projected.y) * height) / 2;
+      labels.push({
+        starId,
+        name: record.star.catalogEntry.name,
+        screenX,
+        screenY,
+        visible
+      });
+    }
+    callback(labels);
   }
 
   private advanceActiveMissionRings(): void {
@@ -864,6 +920,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.pointerUpHandler = null;
     this.pointerDownPosition = null;
     this.onStarClick = null;
+    this.onStarLabelsUpdated = null;
 
     if (this.backgroundStars !== null) {
       this.backgroundStars.removeFromParent();

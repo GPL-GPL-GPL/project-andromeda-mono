@@ -3,7 +3,8 @@ export {
   type GalaxyScene,
   type GalaxySceneMountOptions,
   type GalaxySceneState,
-  type GalaxySceneStatus
+  type GalaxySceneStatus,
+  type StarLabelPosition
 } from "./scene";
 
 export {

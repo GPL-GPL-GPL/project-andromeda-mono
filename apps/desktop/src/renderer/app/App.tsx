@@ -8,7 +8,7 @@ import {
   type ReactElement
 } from "react";
 
-import { DefaultGalaxyScene, type GalaxyScene } from "@andromeda/renderer";
+import { DefaultGalaxyScene, type GalaxyScene, type StarLabelPosition } from "@andromeda/renderer";
 import {
   DefaultWebgl2SupportProbe,
   Webgl2DiagnosticScreen,
@@ -504,6 +504,9 @@ function MainShell(props: MainShellProps): ReactElement {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SidebarTab>("catalog");
   const [composerStarId, setComposerStarId] = useState<string | null>(null);
+  const [starLabels, setStarLabels] = useState<readonly StarLabelPosition[]>([]);
+  const labelsRafRef = useRef<number | null>(null);
+  const pendingLabelsRef = useRef<readonly StarLabelPosition[] | null>(null);
 
   // Mount the galaxy scene exactly once; clean up on unmount.
   useEffect(() => {
@@ -524,6 +527,22 @@ function MainShell(props: MainShellProps): ReactElement {
             setComposerStarId(starId);
             setActiveTab("missions");
           }
+        },
+        onStarLabelsUpdated: (labels) => {
+          // The scene fires this every animation frame (~60Hz). We coalesce
+          // to one React state update per rAF tick so we don't drown the
+          // reconciler with redundant renders.
+          if (!isMountedRef.current) return;
+          pendingLabelsRef.current = labels;
+          if (labelsRafRef.current !== null) return;
+          labelsRafRef.current = window.requestAnimationFrame(() => {
+            labelsRafRef.current = null;
+            const next = pendingLabelsRef.current;
+            pendingLabelsRef.current = null;
+            if (next !== null && isMountedRef.current) {
+              setStarLabels(next);
+            }
+          });
         }
       })
       .catch((mountError: unknown) => {
@@ -535,6 +554,10 @@ function MainShell(props: MainShellProps): ReactElement {
 
     return () => {
       isMountedRef.current = false;
+      if (labelsRafRef.current !== null) {
+        window.cancelAnimationFrame(labelsRafRef.current);
+        labelsRafRef.current = null;
+      }
       void scene.unmount().catch(() => {
         // Teardown error is non-fatal; surfaced via state.lastError on the scene.
       });
@@ -728,6 +751,46 @@ function MainShell(props: MainShellProps): ReactElement {
             aria-label="Project galaxy"
             style={buildCanvasElementStyle()}
           />
+          <div
+            data-component="andromeda-galaxy-labels"
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+              overflow: "hidden"
+            }}
+          >
+            {starLabels.map((label) => {
+              if (!label.visible) {
+                return null;
+              }
+              return (
+                <div
+                  key={label.starId}
+                  data-star-label-id={label.starId}
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    top: 0,
+                    transform: `translate3d(${label.screenX}px, ${label.screenY}px, 0) translate(-50%, -100%)`,
+                    fontFamily: MONO_FONT_STACK,
+                    fontSize: "0.72rem",
+                    fontWeight: 500,
+                    letterSpacing: "0.18em",
+                    textTransform: "uppercase",
+                    color: readDesignTokenValue("appChrome.focusRing"),
+                    textShadow: `0 0 6px ${readDesignTokenValue("appChrome.shellSurface")}`,
+                    whiteSpace: "nowrap",
+                    paddingBottom: "6px",
+                    willChange: "transform"
+                  }}
+                >
+                  {label.name}
+                </div>
+              );
+            })}
+          </div>
         </div>
         <aside
           data-component="andromeda-side-panel"
