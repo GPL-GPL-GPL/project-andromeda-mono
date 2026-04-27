@@ -8,7 +8,8 @@ import type {
   MissionStore,
   ProjectPathResolver,
   RuntimeRegistry,
-  WorktreeManager
+  WorktreeManager,
+  WorktreeMerger
 } from "@andromeda/runtime";
 import { suggestGitignore } from "@andromeda/runtime";
 import type { CatalogRepository } from "@andromeda/shared/db";
@@ -33,6 +34,12 @@ import {
   type MissionPreviewGitInitResponsePayload,
   type MissionRevealWorktreeRequestPayload,
   type MissionRevealWorktreeResponsePayload,
+  type MissionSummarizeWorktreeDiffRequestPayload,
+  type MissionSummarizeWorktreeDiffResponsePayload,
+  type MissionMergeWorktreeRequestPayload,
+  type MissionMergeWorktreeResponsePayload,
+  type MissionDiscardWorktreeRequestPayload,
+  type MissionDiscardWorktreeResponsePayload,
   type MissionStartRequestPayload,
   type MissionStartResponsePayload,
   type MissionStopRequestPayload,
@@ -52,6 +59,12 @@ export interface MissionIpcDependencies {
    * narrower fake.
    */
   readonly gitInitializer?: GitInitializer;
+  /**
+   * Optional worktree merger for the merge/discard/summarize-diff flow.
+   * Same fallback pattern as gitInitializer — defaults to the worktreeManager
+   * instance when it implements WorktreeMerger.
+   */
+  readonly worktreeMerger?: WorktreeMerger;
   readonly projectPathResolver: ProjectPathResolver;
   readonly auditLog: MissionAuditLog;
   /**
@@ -141,6 +154,21 @@ export class MissionIpc {
       missionIpcChannels.revealWorktree,
       async (_e, payload: MissionRevealWorktreeRequestPayload) =>
         this.handleRevealWorktree(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.summarizeWorktreeDiff,
+      async (_e, payload: MissionSummarizeWorktreeDiffRequestPayload) =>
+        this.handleSummarizeWorktreeDiff(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.mergeWorktree,
+      async (_e, payload: MissionMergeWorktreeRequestPayload) =>
+        this.handleMergeWorktree(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.discardWorktree,
+      async (_e, payload: MissionDiscardWorktreeRequestPayload) =>
+        this.handleDiscardWorktree(payload)
     );
     // TODO(phase 7): wire `runtimes` channel — capability detection (which CLI
     // adapters are available on this host). Channel constant not yet present
@@ -541,6 +569,158 @@ export class MissionIpc {
       console.error("missionIpc: revealWorktree failed", error);
       return this.failure(missionIpcChannels.revealWorktree, error);
     }
+  }
+
+  /**
+   * Read-only diff summary between the project's HEAD and the mission
+   * branch. Powers the merge confirmation panel in the renderer.
+   */
+  private async handleSummarizeWorktreeDiff(
+    payload: MissionSummarizeWorktreeDiffRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.summarizeWorktreeDiff, MissionSummarizeWorktreeDiffResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.summarizeWorktreeDiff>
+  > {
+    try {
+      const merger = this.resolveWorktreeMerger();
+      if (merger === null) {
+        throw new Error(
+          "missionIpc.summarizeWorktreeDiff: no WorktreeMerger available — wire FilesystemWorktreeManager (or pass a fake)."
+        );
+      }
+      const summary = await merger.summarizeDiff(payload.missionId);
+      return {
+        ok: true,
+        channel: missionIpcChannels.summarizeWorktreeDiff,
+        data: {
+          missionId: summary.missionId,
+          projectRepoPath: summary.projectRepoPath,
+          projectBranch: summary.projectBranch,
+          missionBranch: summary.missionBranch,
+          baseCommitSha: summary.baseCommitSha,
+          headCommitSha: summary.headCommitSha,
+          insertions: summary.insertions,
+          deletions: summary.deletions,
+          changedFiles: summary.changedFiles,
+          hasUncommittedChanges: summary.hasUncommittedChanges
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: summarizeWorktreeDiff failed", error);
+      return this.failure(missionIpcChannels.summarizeWorktreeDiff, error);
+    }
+  }
+
+  private async handleMergeWorktree(
+    payload: MissionMergeWorktreeRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.mergeWorktree, MissionMergeWorktreeResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.mergeWorktree>
+  > {
+    try {
+      const merger = this.resolveWorktreeMerger();
+      if (merger === null) {
+        throw new Error(
+          "missionIpc.mergeWorktree: no WorktreeMerger available — wire FilesystemWorktreeManager (or pass a fake)."
+        );
+      }
+      const result = await merger.mergeIntoProject(payload.missionId);
+      // Audit the merge so it's replayable / queryable later. Reuses the
+      // existing `review` event kind with a typed payload.
+      await this.audit({
+        missionId: result.missionId,
+        actionKind: "mission.merge",
+        actor: { kind: "user", id: null },
+        kind: "review",
+        payload: {
+          review: "merge",
+          projectBranch: result.projectBranch,
+          missionBranch: result.missionBranch,
+          mergedCommitSha: result.mergedCommitSha
+        }
+      });
+      // Worktree was released by the merger; clear the mission's stored
+      // worktreePath so the renderer's row updates to "Merged" badge.
+      try {
+        await this.deps.missionStore.transition(result.missionId, "complete");
+      } catch {
+        // Mission may already be `complete` — that's fine, the transition
+        // table refuses no-op transitions in some implementations. Don't
+        // fail the merge response over it.
+      }
+      return {
+        ok: true,
+        channel: missionIpcChannels.mergeWorktree,
+        data: {
+          missionId: result.missionId,
+          projectRepoPath: result.projectRepoPath,
+          projectBranch: result.projectBranch,
+          missionBranch: result.missionBranch,
+          mergedCommitSha: result.mergedCommitSha,
+          removedWorktree: result.removedWorktree
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: mergeWorktree failed", error);
+      return this.failure(missionIpcChannels.mergeWorktree, error);
+    }
+  }
+
+  private async handleDiscardWorktree(
+    payload: MissionDiscardWorktreeRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.discardWorktree, MissionDiscardWorktreeResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.discardWorktree>
+  > {
+    try {
+      const merger = this.resolveWorktreeMerger();
+      if (merger === null) {
+        throw new Error(
+          "missionIpc.discardWorktree: no WorktreeMerger available — wire FilesystemWorktreeManager (or pass a fake)."
+        );
+      }
+      const result = await merger.discard(payload.missionId);
+      await this.audit({
+        missionId: result.missionId,
+        actionKind: "mission.discard",
+        actor: { kind: "user", id: null },
+        kind: "review",
+        payload: {
+          review: "discard",
+          missionBranch: result.missionBranch,
+          removedBranch: result.removedBranch
+        }
+      });
+      return {
+        ok: true,
+        channel: missionIpcChannels.discardWorktree,
+        data: {
+          missionId: result.missionId,
+          projectRepoPath: result.projectRepoPath,
+          missionBranch: result.missionBranch,
+          removedWorktree: result.removedWorktree,
+          removedBranch: result.removedBranch
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: discardWorktree failed", error);
+      return this.failure(missionIpcChannels.discardWorktree, error);
+    }
+  }
+
+  private resolveWorktreeMerger(): WorktreeMerger | null {
+    if (this.deps.worktreeMerger !== undefined) {
+      return this.deps.worktreeMerger;
+    }
+    const wm = this.deps.worktreeManager as unknown as Partial<WorktreeMerger>;
+    if (
+      typeof wm.summarizeDiff === "function" &&
+      typeof wm.mergeIntoProject === "function" &&
+      typeof wm.discard === "function"
+    ) {
+      return wm as WorktreeMerger;
+    }
+    return null;
   }
 
   private resolveGitInitializer(): GitInitializer | null {

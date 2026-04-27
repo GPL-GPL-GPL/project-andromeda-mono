@@ -30,6 +30,12 @@ import {
   type MissionPreviewGitInitResponsePayload,
   type MissionRevealWorktreeRequestPayload,
   type MissionRevealWorktreeResponsePayload,
+  type MissionSummarizeWorktreeDiffRequestPayload,
+  type MissionSummarizeWorktreeDiffResponsePayload,
+  type MissionMergeWorktreeRequestPayload,
+  type MissionMergeWorktreeResponsePayload,
+  type MissionDiscardWorktreeRequestPayload,
+  type MissionDiscardWorktreeResponsePayload,
   type MissionStartRequestPayload,
   type MissionStartResponsePayload,
   type MissionStopRequestPayload,
@@ -115,6 +121,21 @@ const missionApi: MissionPreloadApi = {
     ipcRenderer.invoke(missionIpcChannels.revealWorktree, payload) as Promise<
       | MissionIpcSuccess<typeof missionIpcChannels.revealWorktree, MissionRevealWorktreeResponsePayload>
       | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>
+    >,
+  summarizeWorktreeDiff: (payload: MissionSummarizeWorktreeDiffRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.summarizeWorktreeDiff, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.summarizeWorktreeDiff, MissionSummarizeWorktreeDiffResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.summarizeWorktreeDiff>
+    >,
+  mergeWorktree: (payload: MissionMergeWorktreeRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.mergeWorktree, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.mergeWorktree, MissionMergeWorktreeResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.mergeWorktree>
+    >,
+  discardWorktree: (payload: MissionDiscardWorktreeRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.discardWorktree, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.discardWorktree, MissionDiscardWorktreeResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.discardWorktree>
     >
   // TODO(phase 7): wire `runtimes` query + `onEvent` push subscription once
   // those channel constants and payload types are added to

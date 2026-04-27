@@ -23,7 +23,10 @@ export const missionIpcChannels = {
   // committed, then initializeGit once the user confirms.
   previewGitInit: "andromeda:mission:previewGitInit",
   initializeGit: "andromeda:mission:initializeGit",
-  revealWorktree: "andromeda:mission:revealWorktree"
+  revealWorktree: "andromeda:mission:revealWorktree",
+  summarizeWorktreeDiff: "andromeda:mission:summarizeWorktreeDiff",
+  mergeWorktree: "andromeda:mission:mergeWorktree",
+  discardWorktree: "andromeda:mission:discardWorktree"
 } as const;
 
 export type MissionIpcChannel = (typeof missionIpcChannels)[keyof typeof missionIpcChannels];
@@ -85,6 +88,23 @@ export interface MissionRevealWorktreeRequestPayload {
   readonly missionId: string;
 }
 
+export interface MissionSummarizeWorktreeDiffRequestPayload {
+  readonly missionId: string;
+}
+
+export interface MissionMergeWorktreeRequestPayload {
+  readonly missionId: string;
+}
+
+export interface MissionDiscardWorktreeRequestPayload {
+  readonly missionId: string;
+}
+
+export interface MissionDiffSummaryFile {
+  readonly path: string;
+  readonly change: "added" | "modified" | "deleted" | "renamed";
+}
+
 // ---------------------------------------------------------------------------
 // Response payloads
 // ---------------------------------------------------------------------------
@@ -133,6 +153,36 @@ export interface MissionRevealWorktreeResponsePayload {
   readonly revealedPath: string;
 }
 
+export interface MissionSummarizeWorktreeDiffResponsePayload {
+  readonly missionId: string;
+  readonly projectRepoPath: string;
+  readonly projectBranch: string;
+  readonly missionBranch: string;
+  readonly baseCommitSha: string;
+  readonly headCommitSha: string;
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly changedFiles: readonly MissionDiffSummaryFile[];
+  readonly hasUncommittedChanges: boolean;
+}
+
+export interface MissionMergeWorktreeResponsePayload {
+  readonly missionId: string;
+  readonly projectRepoPath: string;
+  readonly projectBranch: string;
+  readonly missionBranch: string;
+  readonly mergedCommitSha: string;
+  readonly removedWorktree: boolean;
+}
+
+export interface MissionDiscardWorktreeResponsePayload {
+  readonly missionId: string;
+  readonly projectRepoPath: string;
+  readonly missionBranch: string;
+  readonly removedWorktree: boolean;
+  readonly removedBranch: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Discriminated request/response unions keyed on `channel`
 // ---------------------------------------------------------------------------
@@ -157,6 +207,18 @@ export type MissionIpcRequest =
   | {
       readonly channel: typeof missionIpcChannels.revealWorktree;
       readonly payload: MissionRevealWorktreeRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.summarizeWorktreeDiff;
+      readonly payload: MissionSummarizeWorktreeDiffRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.mergeWorktree;
+      readonly payload: MissionMergeWorktreeRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.discardWorktree;
+      readonly payload: MissionDiscardWorktreeRequestPayload;
     };
 
 export type MissionIpcSuccess<TChannel extends MissionIpcChannel, TData> = {
@@ -187,7 +249,13 @@ export type MissionIpcResponse =
   | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
   | MissionIpcFailure<typeof missionIpcChannels.initializeGit>
   | MissionIpcSuccess<typeof missionIpcChannels.revealWorktree, MissionRevealWorktreeResponsePayload>
-  | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>;
+  | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>
+  | MissionIpcSuccess<typeof missionIpcChannels.summarizeWorktreeDiff, MissionSummarizeWorktreeDiffResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.summarizeWorktreeDiff>
+  | MissionIpcSuccess<typeof missionIpcChannels.mergeWorktree, MissionMergeWorktreeResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.mergeWorktree>
+  | MissionIpcSuccess<typeof missionIpcChannels.discardWorktree, MissionDiscardWorktreeResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.discardWorktree>;
 
 // ---------------------------------------------------------------------------
 // Preload-facing API surface (typed for renderer consumption)
@@ -241,5 +309,23 @@ export interface MissionPreloadApi {
   ): Promise<
     | MissionIpcSuccess<typeof missionIpcChannels.revealWorktree, MissionRevealWorktreeResponsePayload>
     | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>
+  >;
+  summarizeWorktreeDiff(
+    payload: MissionSummarizeWorktreeDiffRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.summarizeWorktreeDiff, MissionSummarizeWorktreeDiffResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.summarizeWorktreeDiff>
+  >;
+  mergeWorktree(
+    payload: MissionMergeWorktreeRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.mergeWorktree, MissionMergeWorktreeResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.mergeWorktree>
+  >;
+  discardWorktree(
+    payload: MissionDiscardWorktreeRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.discardWorktree, MissionDiscardWorktreeResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.discardWorktree>
   >;
 }

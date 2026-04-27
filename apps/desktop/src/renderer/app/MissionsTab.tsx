@@ -14,7 +14,10 @@ import type {
   WorkerRole,
   WorkerRuntime
 } from "@andromeda/shared/domain/types";
-import type { MissionPreviewGitInitResponsePayload } from "@andromeda/shared/ipc/missionChannels";
+import type {
+  MissionPreviewGitInitResponsePayload,
+  MissionSummarizeWorktreeDiffResponsePayload
+} from "@andromeda/shared/ipc/missionChannels";
 
 import { TermTooltip } from "./TermTooltip";
 import { getTermByCategoryValue } from "./terminology";
@@ -467,6 +470,74 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     }
   }, []);
 
+  // Merge / discard panel state, keyed by missionId. Only one row's panel
+  // is open at a time (we close any existing panel when another opens).
+  type MergePanelState =
+    | { kind: "summarizing" }
+    | { kind: "summary"; summary: MissionSummarizeWorktreeDiffResponsePayload }
+    | { kind: "merging" }
+    | { kind: "merged"; mergedCommitSha: string }
+    | { kind: "error"; error: string }
+    | { kind: "discardConfirm" }
+    | { kind: "discarding" }
+    | { kind: "discarded" };
+  const [openPanelMissionId, setOpenPanelMissionId] = useState<string | null>(null);
+  const [panelState, setPanelState] = useState<MergePanelState | null>(null);
+
+  const closePanel = useCallback((): void => {
+    setOpenPanelMissionId(null);
+    setPanelState(null);
+  }, []);
+
+  const handleOpenMergePanel = useCallback(async (missionId: string): Promise<void> => {
+    if (typeof window.andromeda.mission.summarizeWorktreeDiff !== "function") {
+      setOpenPanelMissionId(missionId);
+      setPanelState({ kind: "error", error: STALE_PRELOAD_MESSAGE });
+      return;
+    }
+    setOpenPanelMissionId(missionId);
+    setPanelState({ kind: "summarizing" });
+    const response = await window.andromeda.mission.summarizeWorktreeDiff({ missionId });
+    if (!response.ok) {
+      setPanelState({ kind: "error", error: response.error });
+      return;
+    }
+    setPanelState({ kind: "summary", summary: response.data });
+  }, []);
+
+  const handleConfirmMerge = useCallback(async (missionId: string): Promise<void> => {
+    if (typeof window.andromeda.mission.mergeWorktree !== "function") {
+      setPanelState({ kind: "error", error: STALE_PRELOAD_MESSAGE });
+      return;
+    }
+    setPanelState({ kind: "merging" });
+    const response = await window.andromeda.mission.mergeWorktree({ missionId });
+    if (!response.ok) {
+      setPanelState({ kind: "error", error: response.error });
+      return;
+    }
+    setPanelState({ kind: "merged", mergedCommitSha: response.data.mergedCommitSha });
+  }, []);
+
+  const handleOpenDiscardPanel = useCallback((missionId: string): void => {
+    setOpenPanelMissionId(missionId);
+    setPanelState({ kind: "discardConfirm" });
+  }, []);
+
+  const handleConfirmDiscard = useCallback(async (missionId: string): Promise<void> => {
+    if (typeof window.andromeda.mission.discardWorktree !== "function") {
+      setPanelState({ kind: "error", error: STALE_PRELOAD_MESSAGE });
+      return;
+    }
+    setPanelState({ kind: "discarding" });
+    const response = await window.andromeda.mission.discardWorktree({ missionId });
+    if (!response.ok) {
+      setPanelState({ kind: "error", error: response.error });
+      return;
+    }
+    setPanelState({ kind: "discarded" });
+  }, []);
+
   return (
     <div style={buildPanelStyle()} data-component="andromeda-missions-tab">
       <section data-component="andromeda-mission-composer" style={buildPanelStyle()}>
@@ -646,37 +717,78 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                     {mission.worktreePath !== null ? (
                       <>
                         {" · "}
-                        <button
-                          type="button"
-                          data-action="mission-reveal-worktree"
-                          data-mission-id={mission.id}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void handleRevealWorktree(mission.id);
-                          }}
+                        <span
+                          style={{ display: "inline-flex", gap: "6px" }}
+                          onClick={(event) => event.stopPropagation()}
                           onKeyDown={(event) => event.stopPropagation()}
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            height: "20px",
-                            padding: "0 8px",
-                            backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
-                            color: readDesignTokenValue("appChrome.textPrimary"),
-                            borderColor: readDesignTokenValue("appChrome.panelBorder"),
-                            borderStyle: "solid",
-                            borderWidth: "1px",
-                            borderRadius: "3px",
-                            fontFamily: '"Inter", "Segoe UI", system-ui, sans-serif',
-                            fontSize: "0.74rem",
-                            cursor: "pointer"
-                          }}
-                          title="Open the mission's worktree directory in your file explorer"
                         >
-                          Open
-                        </button>
+                          <button
+                            type="button"
+                            data-action="mission-reveal-worktree"
+                            data-mission-id={mission.id}
+                            onClick={() => {
+                              void handleRevealWorktree(mission.id);
+                            }}
+                            style={buildRowButtonStyle("neutral")}
+                            title="Open the mission's worktree directory in your file explorer"
+                          >
+                            Open
+                          </button>
+                          <button
+                            type="button"
+                            data-action="mission-open-merge-panel"
+                            data-mission-id={mission.id}
+                            onClick={() => {
+                              void handleOpenMergePanel(mission.id);
+                            }}
+                            style={buildRowButtonStyle("primary")}
+                            title="Merge the agent's commits into the project's current branch"
+                          >
+                            Merge
+                          </button>
+                          <button
+                            type="button"
+                            data-action="mission-open-discard-panel"
+                            data-mission-id={mission.id}
+                            onClick={() => {
+                              handleOpenDiscardPanel(mission.id);
+                            }}
+                            style={buildRowButtonStyle("danger")}
+                            title="Drop the worktree and mission branch without merging"
+                          >
+                            Discard
+                          </button>
+                        </span>
                       </>
-                    ) : null}
+                    ) : (
+                      <>
+                        {" · "}
+                        <span
+                          style={{
+                            ...buildMissionMetaStyle(),
+                            color: readDesignTokenValue("appChrome.statusReadyText"),
+                            fontWeight: 600
+                          }}
+                        >
+                          Resolved
+                        </span>
+                      </>
+                    )}
                   </span>
+                  {openPanelMissionId === mission.id && panelState !== null ? (
+                    <MergeDiscardPanel
+                      missionId={mission.id}
+                      mission={mission}
+                      state={panelState}
+                      onConfirmMerge={() => {
+                        void handleConfirmMerge(mission.id);
+                      }}
+                      onConfirmDiscard={() => {
+                        void handleConfirmDiscard(mission.id);
+                      }}
+                      onClose={closePanel}
+                    />
+                  ) : null}
                   {isExpanded ? (
                     <pre
                       data-component="andromeda-mission-prompt-full"
@@ -752,6 +864,264 @@ function SelectionDescriptionLine(props: {
     >
       {term.body}
     </span>
+  );
+}
+
+function buildRowButtonStyle(intent: "neutral" | "primary" | "danger"): CSSProperties {
+  const accent =
+    intent === "primary"
+      ? readDesignTokenValue("appChrome.focusRing")
+      : intent === "danger"
+        ? readDesignTokenValue("safetyStates.denied")
+        : readDesignTokenValue("appChrome.panelBorder");
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    height: "20px",
+    padding: "0 8px",
+    backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    borderColor: accent,
+    borderStyle: "solid",
+    borderWidth: "1px",
+    borderRadius: "3px",
+    fontFamily: '"Inter", "Segoe UI", system-ui, sans-serif',
+    fontSize: "0.74rem",
+    cursor: "pointer"
+  };
+}
+
+interface MergeDiscardPanelProps {
+  readonly missionId: string;
+  readonly mission: Mission;
+  readonly state:
+    | { kind: "summarizing" }
+    | { kind: "summary"; summary: MissionSummarizeWorktreeDiffResponsePayload }
+    | { kind: "merging" }
+    | { kind: "merged"; mergedCommitSha: string }
+    | { kind: "error"; error: string }
+    | { kind: "discardConfirm" }
+    | { kind: "discarding" }
+    | { kind: "discarded" };
+  readonly onConfirmMerge: () => void;
+  readonly onConfirmDiscard: () => void;
+  readonly onClose: () => void;
+}
+
+function MergeDiscardPanel(props: MergeDiscardPanelProps): ReactElement {
+  const { state, onConfirmMerge, onConfirmDiscard, onClose } = props;
+  const panelStyle: CSSProperties = {
+    margin: "6px 0 0 0",
+    padding: "10px 12px",
+    backgroundColor: readDesignTokenValue("appChrome.panelSurface"),
+    borderColor: readDesignTokenValue("appChrome.panelBorder"),
+    borderStyle: "solid",
+    borderWidth: "1px",
+    borderLeftColor: readDesignTokenValue("appChrome.focusRing"),
+    borderLeftWidth: "3px",
+    borderRadius: "4px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px"
+  };
+
+  return (
+    <div
+      data-component="andromeda-merge-discard-panel"
+      data-phase={state.kind}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+      style={panelStyle}
+    >
+      {state.kind === "summarizing" ? (
+        <span style={{ fontSize: "0.84rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
+          Loading diff summary...
+        </span>
+      ) : null}
+
+      {state.kind === "summary" ? (
+        <>
+          <span style={{ fontSize: "0.86rem", fontWeight: 600 }}>
+            Merge into <code style={{ fontFamily: '"JetBrains Mono", ui-monospace, monospace' }}>{state.summary.projectBranch}</code>
+          </span>
+          <span style={{ fontSize: "0.78rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
+            From <code style={{ fontFamily: '"JetBrains Mono", ui-monospace, monospace' }}>{state.summary.missionBranch}</code> at <code>{state.summary.headCommitSha.slice(0, 7)}</code>{" "}
+            · {state.summary.changedFiles.length} file(s) ·{" "}
+            <span style={{ color: readDesignTokenValue("appChrome.statusReadyText") }}>+{state.summary.insertions}</span>{" / "}
+            <span style={{ color: readDesignTokenValue("safetyStates.denied") }}>-{state.summary.deletions}</span>
+          </span>
+          {state.summary.hasUncommittedChanges ? (
+            <div role="alert" style={buildErrorStyle()}>
+              Project has uncommitted changes — commit or stash them before merging. Merge will refuse otherwise.
+            </div>
+          ) : null}
+          {state.summary.changedFiles.length > 0 ? (
+            <ul
+              style={{
+                listStyle: "none",
+                margin: 0,
+                padding: "6px 8px",
+                backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+                borderColor: readDesignTokenValue("appChrome.panelBorder"),
+                borderStyle: "solid",
+                borderWidth: "1px",
+                borderRadius: "4px",
+                maxHeight: "180px",
+                overflow: "auto",
+                fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+                fontSize: "0.76rem"
+              }}
+            >
+              {state.summary.changedFiles.slice(0, 30).map((file) => (
+                <li
+                  key={file.path}
+                  style={{
+                    color: readDesignTokenValue("appChrome.textPrimary"),
+                    paddingTop: "1px",
+                    paddingBottom: "1px"
+                  }}
+                >
+                  <span
+                    style={{
+                      display: "inline-block",
+                      width: "1.2em",
+                      color:
+                        file.change === "added"
+                          ? readDesignTokenValue("appChrome.statusReadyText")
+                          : file.change === "deleted"
+                            ? readDesignTokenValue("safetyStates.denied")
+                            : file.change === "renamed"
+                              ? readDesignTokenValue("safetyStates.approvalRequired")
+                              : readDesignTokenValue("appChrome.textSecondary")
+                    }}
+                  >
+                    {file.change === "added" ? "+" : file.change === "deleted" ? "-" : file.change === "renamed" ? "→" : "~"}
+                  </span>
+                  {file.path}
+                </li>
+              ))}
+              {state.summary.changedFiles.length > 30 ? (
+                <li style={{ color: readDesignTokenValue("appChrome.textSecondary"), fontStyle: "italic" }}>
+                  ... and {state.summary.changedFiles.length - 30} more
+                </li>
+              ) : null}
+            </ul>
+          ) : (
+            <span style={{ fontSize: "0.78rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
+              No file changes between project HEAD and the mission branch.
+            </span>
+          )}
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button
+              type="button"
+              data-action="merge-confirm"
+              onClick={onConfirmMerge}
+              disabled={state.summary.hasUncommittedChanges}
+              style={buildRowButtonStyle(state.summary.hasUncommittedChanges ? "neutral" : "primary")}
+            >
+              Merge into {state.summary.projectBranch}
+            </button>
+            <button
+              type="button"
+              data-action="merge-cancel"
+              onClick={onClose}
+              style={buildRowButtonStyle("neutral")}
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : null}
+
+      {state.kind === "merging" ? (
+        <span style={{ fontSize: "0.84rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
+          Merging...
+        </span>
+      ) : null}
+
+      {state.kind === "merged" ? (
+        <>
+          <span style={{ fontSize: "0.86rem", fontWeight: 600, color: readDesignTokenValue("appChrome.statusReadyText") }}>
+            Merged · commit {state.mergedCommitSha.slice(0, 7)}
+          </span>
+          <span style={{ fontSize: "0.78rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
+            The worktree has been removed. Your project folder now has the agent's commits.
+          </span>
+          <button
+            type="button"
+            data-action="merge-close"
+            onClick={onClose}
+            style={buildRowButtonStyle("neutral")}
+          >
+            Close
+          </button>
+        </>
+      ) : null}
+
+      {state.kind === "discardConfirm" ? (
+        <>
+          <span style={{ fontSize: "0.86rem", fontWeight: 600 }}>Drop the mission branch and worktree?</span>
+          <span style={{ fontSize: "0.78rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
+            This deletes the worktree and the <code>{`andromeda/mission/${props.missionId}`}</code> branch. The
+            project folder is unchanged. This cannot be undone.
+          </span>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button
+              type="button"
+              data-action="discard-confirm"
+              onClick={onConfirmDiscard}
+              style={buildRowButtonStyle("danger")}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              data-action="discard-cancel"
+              onClick={onClose}
+              style={buildRowButtonStyle("neutral")}
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : null}
+
+      {state.kind === "discarding" ? (
+        <span style={{ fontSize: "0.84rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
+          Discarding...
+        </span>
+      ) : null}
+
+      {state.kind === "discarded" ? (
+        <>
+          <span style={{ fontSize: "0.86rem", fontWeight: 600 }}>Mission discarded.</span>
+          <button
+            type="button"
+            data-action="discard-close"
+            onClick={onClose}
+            style={buildRowButtonStyle("neutral")}
+          >
+            Close
+          </button>
+        </>
+      ) : null}
+
+      {state.kind === "error" ? (
+        <>
+          <div role="alert" style={buildErrorStyle()}>
+            {state.error}
+          </div>
+          <button
+            type="button"
+            data-action="error-close"
+            onClick={onClose}
+            style={buildRowButtonStyle("neutral")}
+          >
+            Close
+          </button>
+        </>
+      ) : null}
+    </div>
   );
 }
 
