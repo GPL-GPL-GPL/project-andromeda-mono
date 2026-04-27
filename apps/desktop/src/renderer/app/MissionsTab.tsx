@@ -230,6 +230,21 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
   const [spawning, setSpawning] = useState<boolean>(false);
   const [spawnError, setSpawnError] = useState<string | null>(null);
   const [missions, setMissions] = useState<readonly Mission[]>([]);
+  const [expandedMissionIds, setExpandedMissionIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>()
+  );
+
+  const toggleMissionExpansion = useCallback((missionId: string): void => {
+    setExpandedMissionIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(missionId)) {
+        next.delete(missionId);
+      } else {
+        next.add(missionId);
+      }
+      return next;
+    });
+  }, []);
 
   // Guided git-init affordance state. When a spawn fails because the
   // target project isn't a git repo, we surface an inline init panel
@@ -572,25 +587,78 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
               const targetName =
                 stars.find((star) => star.catalogEntry.id === mission.targetStarId)?.catalogEntry
                   .name ?? mission.targetStarId;
-              const promptPreview =
-                mission.prompt.length > 80 ? `${mission.prompt.slice(0, 80)}...` : mission.prompt;
+              const isExpanded = expandedMissionIds.has(mission.id);
+              const isLongPrompt = mission.prompt.length > 80;
+              const promptPreview = isLongPrompt
+                ? `${mission.prompt.slice(0, 80)}...`
+                : mission.prompt;
+              const caret = isExpanded ? "▾" : "▸";
               return (
                 <li
                   key={mission.id}
                   data-mission-id={mission.id}
                   data-mission-status={mission.status}
-                  style={buildMissionItemStyle(mission.status)}
+                  data-expanded={isExpanded ? "true" : "false"}
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={isExpanded}
+                  onClick={() => {
+                    toggleMissionExpansion(mission.id);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      toggleMissionExpansion(mission.id);
+                    }
+                  }}
+                  style={{ ...buildMissionItemStyle(mission.status), cursor: "pointer" }}
                 >
-                  <span style={{ fontSize: "0.86rem", fontWeight: 600 }}>{targetName}</span>
+                  <span style={{ fontSize: "0.86rem", fontWeight: 600 }}>
+                    <span aria-hidden="true" style={{ marginRight: "6px", opacity: 0.7 }}>
+                      {caret}
+                    </span>
+                    {targetName}
+                  </span>
                   <span style={buildMissionMetaStyle()}>
                     {mission.runtime} · {mission.role} · {mission.sandboxMode} ·{" "}
                     <TermTooltip term={`missionStatus:${mission.status}` as const} placement="top">
-                      <span tabIndex={0} style={{ textDecoration: "underline dotted", cursor: "help" }}>
+                      <span
+                        tabIndex={0}
+                        onClick={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => event.stopPropagation()}
+                        style={{ textDecoration: "underline dotted", cursor: "help" }}
+                      >
                         {mission.status}
                       </span>
                     </TermTooltip>
                   </span>
-                  <span style={{ ...buildMissionMetaStyle(), opacity: 0.85 }}>{promptPreview}</span>
+                  {isExpanded ? (
+                    <pre
+                      data-component="andromeda-mission-prompt-full"
+                      onClick={(event) => event.stopPropagation()}
+                      style={{
+                        margin: "4px 0 0 0",
+                        padding: "8px 10px",
+                        backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
+                        borderColor: readDesignTokenValue("appChrome.panelBorder"),
+                        borderStyle: "solid",
+                        borderWidth: "1px",
+                        borderRadius: "4px",
+                        fontFamily: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+                        fontSize: "0.78rem",
+                        lineHeight: 1.5,
+                        color: readDesignTokenValue("appChrome.textPrimary"),
+                        whiteSpace: "pre-wrap",
+                        wordBreak: "break-word",
+                        maxHeight: "260px",
+                        overflow: "auto"
+                      }}
+                    >
+                      {mission.prompt}
+                    </pre>
+                  ) : (
+                    <span style={{ ...buildMissionMetaStyle(), opacity: 0.85 }}>{promptPreview}</span>
+                  )}
                 </li>
               );
             })}
