@@ -21,6 +21,17 @@ import { getTermByCategoryValue } from "./terminology";
 
 const MISSION_REFRESH_INTERVAL_MS = 2000;
 
+/**
+ * Surfaced when the renderer detects that an IPC method we expect is
+ * not present on `window.andromeda`. Almost always means the dev
+ * server's preload bundle is stale relative to the source. Action is
+ * "restart npm run dev" — a renderer reload won't help if disk is stale.
+ */
+const STALE_PRELOAD_MESSAGE =
+  "Andromeda's preload bundle is missing this IPC method. The dev server's " +
+  "preload bundle is likely stale. Stop the dev server (Ctrl+C in the npm run dev " +
+  "terminal) and restart it to rebuild the preload from current source.";
+
 const RUNTIMES: readonly WorkerRuntime[] = [
   "codex-cli",
   "claude-code-cli",
@@ -336,6 +347,11 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     }
     const projectId = gitInit.projectId;
     setGitInitError(null);
+    if (typeof window.andromeda.mission.previewGitInit !== "function") {
+      setGitInitError(STALE_PRELOAD_MESSAGE);
+      setGitInit({ kind: "needsInit", projectId, rawError: gitInit.rawError });
+      return;
+    }
     setGitInit({ kind: "previewing", projectId });
     try {
       const response = await window.andromeda.mission.previewGitInit({
@@ -364,6 +380,14 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     }
     const projectId = gitInit.projectId;
     setGitInitError(null);
+    if (
+      typeof window.andromeda.mission.previewGitInit !== "function" ||
+      typeof window.andromeda.mission.initializeGit !== "function"
+    ) {
+      setGitInitError(STALE_PRELOAD_MESSAGE);
+      setGitInit({ kind: "needsInit", projectId, rawError: "" });
+      return;
+    }
     setGitInit({ kind: "initializing", projectId });
 
     try {
