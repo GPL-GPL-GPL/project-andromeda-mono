@@ -538,6 +538,14 @@ function MainShell(props: MainShellProps): ReactElement {
             setActiveTab("missions");
           }
         },
+        onHomeClick: () => {
+          // Home anchor click: open the missions tab with no preselected
+          // target so the composer renders its "pick a project" mode.
+          if (isMountedRef.current) {
+            setComposerStarId(null);
+            setActiveTab("missions");
+          }
+        },
         onStarLabelsUpdated: (labels) => {
           // The scene fires this every animation frame (~60Hz). We coalesce
           // to one React state update per rAF tick so we don't drown the
@@ -925,10 +933,16 @@ function MainShell(props: MainShellProps): ReactElement {
                 composerStarId={composerStarId}
                 stars={stars}
                 onMissionsChanged={(missions) => {
-                  // Active = running or planned. Send a richer descriptor so
-                  // the scene can color each ship by runtime.
+                  // Active = running, planned, or awaiting. The new awaiting
+                  // state is reached when an SDK-backed agent finishes a turn
+                  // and parks at its planet for follow-ups; the ship stays
+                  // orbiting until the user clicks Complete (which transitions
+                  // the mission to a terminal state and removes it from this
+                  // active set).
                   const active = missions.flatMap((mission) =>
-                    mission.status === "running" || mission.status === "planned"
+                    mission.status === "running" ||
+                    mission.status === "planned" ||
+                    mission.status === "awaiting"
                       ? [
                           {
                             missionId: mission.id,

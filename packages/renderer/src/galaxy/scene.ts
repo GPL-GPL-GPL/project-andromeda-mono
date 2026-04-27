@@ -72,6 +72,14 @@ export interface GalaxySceneMountOptions {
   readonly canvasId: string;
   readonly onStarClick?: (starId: string) => void;
   /**
+   * Fires when the user clicks the agent-home anchor at galaxy origin (the
+   * pulsing core in the center). Distinct from `onStarClick` because the
+   * home isn't a project — typical wiring is "open the mission composer
+   * with no preselected target so the user can pick a project from a
+   * dropdown and spawn a free-form agent".
+   */
+  readonly onHomeClick?: () => void;
+  /**
    * Fires each animation frame with the projected screen positions of every
    * materialized star so the renderer can overlay HTML labels above them.
    * `visible` is false when the star is behind the camera or outside NDC
@@ -296,6 +304,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private pointerDownHandler: ((event: PointerEvent) => void) | null = null;
   private pointerUpHandler: ((event: PointerEvent) => void) | null = null;
   private onStarClick: ((starId: string) => void) | null = null;
+  private onHomeClick: (() => void) | null = null;
   private onStarLabelsUpdated: ((labels: readonly StarLabelPosition[]) => void) | null = null;
   private focusAnimation: { targetEnd: Vector3; cameraEnd: Vector3 } | null = null;
   private decorationSettings: DecorationSettings = DEFAULT_DECORATION_SETTINGS;
@@ -365,6 +374,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
 
     const { canvas, canvasId } = options;
     this.onStarClick = options.onStarClick ?? null;
+    this.onHomeClick = options.onHomeClick ?? null;
     this.onStarLabelsUpdated = options.onStarLabelsUpdated ?? null;
 
     try {
@@ -1380,9 +1390,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
 
   private handleCanvasClick(canvas: HTMLCanvasElement, event: PointerEvent): void {
     const camera = this.camera;
-    const mesh = this.starInstancedMesh;
-    const onClick = this.onStarClick;
-    if (camera === null || mesh === null || onClick === null) {
+    if (camera === null) {
       return;
     }
 
@@ -1393,6 +1401,26 @@ export class DefaultGalaxyScene implements GalaxyScene {
 
     const raycaster = new Raycaster();
     raycaster.setFromCamera(new Vector2(ndcX, ndcY), camera);
+
+    // Test the agent home anchor first. The home is a separate Mesh from
+    // the project-star instanced mesh, so it would otherwise never receive
+    // clicks. Tested first so home is "in front of" stars when overlapping
+    // in screen space.
+    const homeMesh = this.agentHomeCore;
+    const onHomeClick = this.onHomeClick;
+    if (homeMesh !== null && onHomeClick !== null) {
+      const homeHits = raycaster.intersectObject(homeMesh, false);
+      if (homeHits.length > 0) {
+        onHomeClick();
+        return;
+      }
+    }
+
+    const mesh = this.starInstancedMesh;
+    const onClick = this.onStarClick;
+    if (mesh === null || onClick === null) {
+      return;
+    }
     const intersections = raycaster.intersectObject(mesh, false);
     if (intersections.length === 0) {
       return;
@@ -1610,6 +1638,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.pointerUpHandler = null;
     this.pointerDownPosition = null;
     this.onStarClick = null;
+    this.onHomeClick = null;
     this.onStarLabelsUpdated = null;
     this.focusAnimation = null;
 

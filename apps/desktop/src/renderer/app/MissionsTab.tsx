@@ -14,6 +14,7 @@ import type {
   WorkerRole,
   WorkerRuntime
 } from "@andromeda/shared/domain/types";
+import { FOLLOW_UP_CAPABLE_RUNTIMES } from "@andromeda/shared/domain/types";
 import type {
   MissionPreviewGitInitResponsePayload,
   MissionSummarizeWorktreeDiffResponsePayload
@@ -242,6 +243,14 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
   const [expandedMissionIds, setExpandedMissionIds] = useState<ReadonlySet<string>>(
     () => new Set<string>()
   );
+  // Per-mission follow-up draft text (textarea content), set of missions
+  // currently waiting on followUp/complete IPC, and last error per mission.
+  // All keyed by mission id; cleared when the mission terminates.
+  const [followUpDrafts, setFollowUpDrafts] = useState<Record<string, string>>({});
+  const [followUpInFlight, setFollowUpInFlight] = useState<ReadonlySet<string>>(
+    () => new Set<string>()
+  );
+  const [followUpError, setFollowUpError] = useState<Record<string, string | null>>({});
 
   const toggleMissionExpansion = useCallback((missionId: string): void => {
     setExpandedMissionIds((previous) => {
@@ -254,6 +263,87 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
       return next;
     });
   }, []);
+
+  const markInFlight = useCallback((missionId: string, busy: boolean): void => {
+    setFollowUpInFlight((previous) => {
+      const next = new Set(previous);
+      if (busy) {
+        next.add(missionId);
+      } else {
+        next.delete(missionId);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleFollowUpSend = useCallback(
+    async (missionId: string): Promise<void> => {
+      const draft = followUpDrafts[missionId]?.trim() ?? "";
+      if (draft.length === 0) {
+        setFollowUpError((previous) => ({ ...previous, [missionId]: "Prompt is empty." }));
+        return;
+      }
+      if (typeof window.andromeda.mission.followUp !== "function") {
+        setFollowUpError((previous) => ({ ...previous, [missionId]: STALE_PRELOAD_MESSAGE }));
+        return;
+      }
+      setFollowUpError((previous) => ({ ...previous, [missionId]: null }));
+      markInFlight(missionId, true);
+      try {
+        const response = await window.andromeda.mission.followUp({ missionId, prompt: draft });
+        if (!response.ok) {
+          setFollowUpError((previous) => ({
+            ...previous,
+            [missionId]: `Follow-up failed: ${response.error}`
+          }));
+          return;
+        }
+        // Optimistically update the mission row from the response so the
+        // status pill flips to running immediately, instead of waiting for
+        // the next 2s poll.
+        setMissions((previous) =>
+          previous.map((m) => (m.id === missionId ? response.data.mission : m))
+        );
+        setFollowUpDrafts((previous) => ({ ...previous, [missionId]: "" }));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setFollowUpError((previous) => ({ ...previous, [missionId]: `Unexpected error: ${message}` }));
+      } finally {
+        markInFlight(missionId, false);
+      }
+    },
+    [followUpDrafts, markInFlight]
+  );
+
+  const handleComplete = useCallback(
+    async (missionId: string): Promise<void> => {
+      if (typeof window.andromeda.mission.complete !== "function") {
+        setFollowUpError((previous) => ({ ...previous, [missionId]: STALE_PRELOAD_MESSAGE }));
+        return;
+      }
+      setFollowUpError((previous) => ({ ...previous, [missionId]: null }));
+      markInFlight(missionId, true);
+      try {
+        const response = await window.andromeda.mission.complete({ missionId });
+        if (!response.ok) {
+          setFollowUpError((previous) => ({
+            ...previous,
+            [missionId]: `Complete failed: ${response.error}`
+          }));
+          return;
+        }
+        setMissions((previous) =>
+          previous.map((m) => (m.id === missionId ? response.data.mission : m))
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setFollowUpError((previous) => ({ ...previous, [missionId]: `Unexpected error: ${message}` }));
+      } finally {
+        markInFlight(missionId, false);
+      }
+    },
+    [markInFlight]
+  );
 
   // Guided git-init affordance state. When a spawn fails because the
   // target project isn't a git repo, we surface an inline init panel
@@ -764,6 +854,21 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                           >
                             Discard
                           </button>
+                          {mission.status === "awaiting" ? (
+                            <button
+                              type="button"
+                              data-action="mission-complete"
+                              data-mission-id={mission.id}
+                              disabled={followUpInFlight.has(mission.id)}
+                              onClick={() => {
+                                void handleComplete(mission.id);
+                              }}
+                              style={buildRowButtonStyle("primary")}
+                              title="Mark the mission complete: agent stops and the orbiting ship returns home"
+                            >
+                              Complete
+                            </button>
+                          ) : null}
                         </span>
                       </>
                     ) : (
@@ -822,6 +927,74 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                   ) : (
                     <span style={{ ...buildMissionMetaStyle(), opacity: 0.85 }}>{promptPreview}</span>
                   )}
+                  {(mission.status === "running" || mission.status === "awaiting") &&
+                  FOLLOW_UP_CAPABLE_RUNTIMES.includes(mission.runtime) ? (
+                    <div
+                      data-component="andromeda-followup-composer"
+                      data-mission-id={mission.id}
+                      onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => event.stopPropagation()}
+                      style={{
+                        marginTop: "6px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "4px"
+                      }}
+                    >
+                      <textarea
+                        data-control="followup-prompt"
+                        rows={2}
+                        placeholder={
+                          mission.status === "awaiting"
+                            ? "Send a follow-up to this orbiting agent..."
+                            : "Agent is working — queue a follow-up to send when it's done"
+                        }
+                        value={followUpDrafts[mission.id] ?? ""}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setFollowUpDrafts((previous) => ({ ...previous, [mission.id]: value }));
+                        }}
+                        onKeyDown={(event) => {
+                          // Cmd/Ctrl+Enter sends without leaving the textarea.
+                          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                            event.preventDefault();
+                            void handleFollowUpSend(mission.id);
+                          }
+                        }}
+                        style={{
+                          ...buildTextareaStyle(),
+                          minHeight: "44px",
+                          fontSize: "0.78rem"
+                        }}
+                      />
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ ...buildMissionMetaStyle(), fontSize: "0.7rem" }}>
+                          ⌘/Ctrl+Enter to send
+                        </span>
+                        <button
+                          type="button"
+                          data-action="followup-send"
+                          data-mission-id={mission.id}
+                          disabled={
+                            followUpInFlight.has(mission.id) ||
+                            (followUpDrafts[mission.id] ?? "").trim().length === 0 ||
+                            mission.status === "running"
+                          }
+                          onClick={() => {
+                            void handleFollowUpSend(mission.id);
+                          }}
+                          style={buildRowButtonStyle("primary")}
+                        >
+                          {mission.status === "running" ? "Working..." : "Send"}
+                        </button>
+                      </div>
+                      {followUpError[mission.id] !== undefined && followUpError[mission.id] !== null ? (
+                        <div role="alert" style={buildErrorStyle()}>
+                          {followUpError[mission.id]}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </li>
               );
             })}
