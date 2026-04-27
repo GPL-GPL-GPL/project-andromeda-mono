@@ -49,6 +49,19 @@ interface AgentSessionHandle {
   readonly errorListeners: Array<(error: Error) => void>;
   closed: boolean;
   pumpDone: boolean;
+  /**
+   * Resolver that the pump awaits between turns. `sendPrompt` and `stop`
+   * fire this to wake the pump so it re-enters its `session.stream()`
+   * iteration (or, on stop, exits cleanly). `null` while the pump is
+   * actively iterating a stream.
+   */
+  pumpAwakener: (() => void) | null;
+  /**
+   * Set when `sendPrompt` arrives during a tiny window after the previous
+   * stream iteration ended but before the pump parked on `pumpAwakener`.
+   * The pump checks this before parking and skips the await if true.
+   */
+  pendingWakeUp: boolean;
 }
 
 /**
@@ -150,7 +163,9 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
       resolvers: [],
       errorListeners: [],
       closed: false,
-      pumpDone: false
+      pumpDone: false,
+      pumpAwakener: null,
+      pendingWakeUp: false
     };
     this.handles.set(worker.id, handle);
 
@@ -172,6 +187,16 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
       handle.session.close();
     } catch (error) {
       console.error(`[${LOG_SCOPE}] session.close threw`, error);
+    }
+    // Wake the pump if it's parked between turns so it can exit its loop
+    // and run its finally block. The pump itself does NOT enqueue the
+    // close marker on natural exit anymore (that would terminate the
+    // iterator and cause watchStream to auto-complete the mission); we
+    // emit it here from the explicit-stop path.
+    const wake = handle.pumpAwakener;
+    handle.pumpAwakener = null;
+    if (wake !== null) {
+      wake();
     }
     enqueue(handle, telemetryEvent(handle, "session-closed", {
       [ANDROMEDA_SESSION_CLOSED_MARKER]: true
@@ -197,6 +222,17 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
       throw new Error(`${LOG_SCOPE}: cannot sendPrompt to a closed session`);
     }
     await handle.session.send(prompt);
+    // Wake the pump if it's parked between turns. If the pump is currently
+    // iterating, the new prompt's events ride along with the active stream
+    // — we set `pendingWakeUp` defensively in case the iterator just ended
+    // and the pump hasn't yet awaited.
+    const wake = handle.pumpAwakener;
+    handle.pumpAwakener = null;
+    if (wake !== null) {
+      wake();
+    } else {
+      handle.pendingWakeUp = true;
+    }
   }
 
   public async collectArtifacts(_missionId: string): Promise<readonly string[]> {
@@ -216,25 +252,66 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
   // -------------------------------------------------------------------
   // Pump implementation
   //
-  // `startPump` runs the SDK's async-iterating message stream and converts
-  // each message into an `AndromedaEvent`. The pump terminates only when
-  // (a) the iterator naturally completes (session closed externally) or
-  // (b) `stop()` was invoked, which sets `handle.closed` and closes the
-  // session, causing the iterator to wind down.
+  // The pump runs as a long-lived loop, not a one-shot iteration. Each
+  // pass through the outer `while` consumes one turn's worth of SDK
+  // messages by iterating `session.stream()`. When the iterator
+  // exhausts (turn end), the pump parks on `handle.pumpAwakener` until
+  // either:
+  //   - sendPrompt fires the awakener (next user turn arrived)
+  //   - stop() flips `handle.closed` and fires the awakener (terminate)
+  //
+  // Critically: the pump does NOT enqueue the iterator's `done` sentinel
+  // on natural exit. That would tell `iterateHandle` to terminate the
+  // queue, which would cause missionIpc's `watchStream` to auto-transition
+  // the mission to `complete` — exactly what we want NOT to happen. The
+  // done sentinel + close marker fire only from the explicit `stop()`
+  // path. This matches the awaiting-until-explicitly-completed product
+  // model.
   // -------------------------------------------------------------------
   private async startPump(handle: AgentSessionHandle, initialPrompt: string): Promise<void> {
     try {
       await handle.session.send(initialPrompt);
-      for await (const message of handle.session.stream()) {
+      while (!handle.closed) {
+        try {
+          for await (const message of handle.session.stream()) {
+            if (handle.closed) {
+              break;
+            }
+            const event = sdkMessageToEvent(handle, message);
+            if (event !== null) {
+              enqueue(handle, event);
+            }
+          }
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error(String(error));
+          enqueue(handle, blockerEvent(handle, "pump-error", {
+            message: err.message,
+            stack: err.stack ?? null
+          }));
+          for (const listener of handle.errorListeners) {
+            listener(err);
+          }
+          // Errors break the current turn's iteration but don't end the
+          // session — wait for the next sendPrompt or explicit stop().
+        }
+
         if (handle.closed) {
           break;
         }
-        const event = sdkMessageToEvent(handle, message);
-        if (event !== null) {
-          enqueue(handle, event);
+        if (handle.pendingWakeUp) {
+          // sendPrompt arrived while we were finishing the prior iteration.
+          handle.pendingWakeUp = false;
+          continue;
         }
+        // Park until awakened.
+        await new Promise<void>((resolve) => {
+          handle.pumpAwakener = resolve;
+        });
+        handle.pumpAwakener = null;
       }
     } catch (error) {
+      // Catastrophic error outside the per-turn try (e.g., initial send
+      // threw). Surface as a blocker and exit the pump.
       const err = error instanceof Error ? error : new Error(String(error));
       enqueue(handle, blockerEvent(handle, "pump-error", {
         message: err.message,
@@ -245,16 +322,11 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
       }
     } finally {
       handle.pumpDone = true;
-      if (!handle.closed) {
-        // The SDK closed the session on its own (e.g., authentication
-        // failure or unrecoverable error). Mirror the explicit-close
-        // bookkeeping so the stream consumer terminates cleanly.
-        enqueue(handle, telemetryEvent(handle, "session-closed", {
-          [ANDROMEDA_SESSION_CLOSED_MARKER]: true,
-          reason: "sdk-internal-close"
-        }));
-        enqueueDone(handle);
-      }
+      handle.pumpAwakener = null;
+      // The done sentinel + close marker are emitted by the explicit
+      // `stop()` path; the pump does not emit them on natural exit so
+      // the mission stays parked in awaiting until the user marks it
+      // complete.
     }
   }
 }

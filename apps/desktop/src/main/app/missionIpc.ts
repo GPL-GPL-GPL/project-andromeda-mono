@@ -1079,9 +1079,23 @@ export class MissionIpc {
         if (fresh.status === "running" || fresh.status === "awaiting" || fresh.status === "reviewing") {
           await this.deps.missionStore.transition(missionId, "blocked");
         }
+      } else if (isAgentRuntime) {
+        // Andromeda Agent SDK: stream end is NOT a signal to complete the
+        // mission. The session may have rested between turns or the adapter
+        // may have closed via explicit user action — either way, the user
+        // controls termination via mission.complete. If the mission was
+        // somehow still in `running` (no turn-end marker fired before the
+        // stream ended), defensively park it in `awaiting` so the UI
+        // doesn't show a stuck spinner.
+        if (fresh.status === "running") {
+          await this.deps.missionStore.transition(missionId, "awaiting");
+        }
+        // awaiting / reviewing / complete / cancelled / blocked all stay.
       } else if (fresh.status === "running" || fresh.status === "awaiting" || fresh.status === "reviewing") {
-        // Stream ended without an explicit complete (e.g., adapter crashed
-        // for a non-blocker reason). Drop to `complete` so the UI clears.
+        // Legacy one-shot runtimes: stream end means subprocess exit, which
+        // means the agent is done. Auto-promote to complete so the UI
+        // clears. (No live legacy adapters today; kept for the day a
+        // future provider's one-shot adapter slots in.)
         await this.deps.missionStore.transition(missionId, "complete");
       }
     } catch (error) {

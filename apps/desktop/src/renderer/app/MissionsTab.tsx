@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ReactElement
@@ -248,6 +249,14 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     () => new Set<string>()
   );
   const [followUpError, setFollowUpError] = useState<Record<string, string | null>>({});
+  // Tracks which mission ids have already been auto-expanded for the
+  // current composerStarId, scoped to that selection. Lets the user
+  // collapse a planet-filtered row manually without it popping back open
+  // on the next 2s missions poll.
+  const autoExpandedRef = useRef<{ composerStarId: string | null; ids: Set<string> }>({
+    composerStarId: null,
+    ids: new Set<string>()
+  });
 
   const toggleMissionExpansion = useCallback((missionId: string): void => {
     setExpandedMissionIds((previous) => {
@@ -367,6 +376,39 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
   }, [composerStarId, stars]);
 
   const targetStarName = targetStar?.catalogEntry.name ?? null;
+
+  // Auto-expand mission rows whose target matches the currently selected
+  // planet (composerStarId). Tracked per-selection in autoExpandedRef so a
+  // user collapse persists across mission polls without popping back open.
+  // Resets when composerStarId changes (selecting a different planet =
+  // fresh auto-expand for its missions).
+  useEffect(() => {
+    if (composerStarId === null) {
+      autoExpandedRef.current = { composerStarId: null, ids: new Set<string>() };
+      return;
+    }
+    const tracker = autoExpandedRef.current;
+    if (tracker.composerStarId !== composerStarId) {
+      tracker.composerStarId = composerStarId;
+      tracker.ids = new Set<string>();
+    }
+    const newlyAdded: string[] = [];
+    for (const mission of missions) {
+      if (mission.targetStarId === composerStarId && !tracker.ids.has(mission.id)) {
+        tracker.ids.add(mission.id);
+        newlyAdded.push(mission.id);
+      }
+    }
+    if (newlyAdded.length > 0) {
+      setExpandedMissionIds((previous) => {
+        const next = new Set(previous);
+        for (const id of newlyAdded) {
+          next.add(id);
+        }
+        return next;
+      });
+    }
+  }, [composerStarId, missions]);
 
   // Poll the mission list so newly-spawned missions and status transitions
   // surface without manual refresh. 2s is responsive for a single user;
@@ -631,6 +673,249 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     setPanelState({ kind: "discarded" });
   }, []);
 
+  /**
+   * Renders one mission row. Extracted so the same row can appear in both
+   * the planet-filtered and the global missions sections without
+   * duplicating ~250 lines of JSX. Captures all the row-level handlers
+   * and state via closure.
+   */
+  const renderMissionRow = (mission: Mission): ReactElement => {
+    const targetName =
+      stars.find((star) => star.catalogEntry.id === mission.targetStarId)?.catalogEntry.name ??
+      mission.targetStarId;
+    const isExpanded = expandedMissionIds.has(mission.id);
+    const isLongPrompt = mission.prompt.length > 80;
+    const promptPreview = isLongPrompt ? `${mission.prompt.slice(0, 80)}...` : mission.prompt;
+    const caret = isExpanded ? "▾" : "▸";
+    return (
+      <li
+        key={mission.id}
+        data-mission-id={mission.id}
+        data-mission-status={mission.status}
+        data-expanded={isExpanded ? "true" : "false"}
+        role="button"
+        tabIndex={0}
+        aria-expanded={isExpanded}
+        onClick={() => {
+          toggleMissionExpansion(mission.id);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            toggleMissionExpansion(mission.id);
+          }
+        }}
+        style={{ ...buildMissionItemStyle(mission.status), cursor: "pointer" }}
+      >
+        <span style={{ fontSize: "0.86rem", fontWeight: 600 }}>
+          <span aria-hidden="true" style={{ marginRight: "6px", opacity: 0.7 }}>
+            {caret}
+          </span>
+          {targetName}
+        </span>
+        <span style={buildMissionMetaStyle()}>
+          {mission.runtime} · {mission.role} · {mission.sandboxMode} ·{" "}
+          <TermTooltip term={`missionStatus:${mission.status}` as const} placement="top">
+            <span
+              tabIndex={0}
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+              style={{ textDecoration: "underline dotted", cursor: "help" }}
+            >
+              {mission.status}
+            </span>
+          </TermTooltip>
+          {mission.worktreePath !== null ? (
+            <>
+              {" · "}
+              <span
+                style={{ display: "inline-flex", gap: "6px" }}
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  data-action="mission-reveal-worktree"
+                  data-mission-id={mission.id}
+                  onClick={() => {
+                    void handleRevealWorktree(mission.id);
+                  }}
+                  style={buildRowButtonStyle("neutral")}
+                  title="Open the mission's worktree directory in your file explorer"
+                >
+                  Open
+                </button>
+                <button
+                  type="button"
+                  data-action="mission-open-merge-panel"
+                  data-mission-id={mission.id}
+                  onClick={() => {
+                    void handleOpenMergePanel(mission.id);
+                  }}
+                  style={buildRowButtonStyle("primary")}
+                  title="Merge the agent's commits into the project's current branch"
+                >
+                  Merge
+                </button>
+                <button
+                  type="button"
+                  data-action="mission-open-discard-panel"
+                  data-mission-id={mission.id}
+                  onClick={() => {
+                    handleOpenDiscardPanel(mission.id);
+                  }}
+                  style={buildRowButtonStyle("danger")}
+                  title="Drop the worktree and mission branch without merging"
+                >
+                  Discard
+                </button>
+                {mission.status === "awaiting" ? (
+                  <button
+                    type="button"
+                    data-action="mission-complete"
+                    data-mission-id={mission.id}
+                    disabled={followUpInFlight.has(mission.id)}
+                    onClick={() => {
+                      void handleComplete(mission.id);
+                    }}
+                    style={buildRowButtonStyle("primary")}
+                    title="Mark the mission complete: agent stops and the orbiting ship returns home"
+                  >
+                    Complete
+                  </button>
+                ) : null}
+              </span>
+            </>
+          ) : (
+            <>
+              {" · "}
+              <span
+                style={{
+                  ...buildMissionMetaStyle(),
+                  color: readDesignTokenValue("appChrome.statusReadyText"),
+                  fontWeight: 600
+                }}
+              >
+                Resolved
+              </span>
+            </>
+          )}
+        </span>
+        {openPanelMissionId === mission.id && panelState !== null ? (
+          <MergeDiscardPanel
+            missionId={mission.id}
+            mission={mission}
+            state={panelState}
+            onConfirmMerge={() => {
+              void handleConfirmMerge(mission.id);
+            }}
+            onConfirmDiscard={() => {
+              void handleConfirmDiscard(mission.id);
+            }}
+            onClose={closePanel}
+          />
+        ) : null}
+        {isExpanded ? (
+          <pre
+            data-component="andromeda-mission-prompt-full"
+            onClick={(event) => event.stopPropagation()}
+            style={{
+              margin: "4px 0 0 0",
+              padding: "8px 10px",
+              backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
+              borderColor: readDesignTokenValue("appChrome.panelBorder"),
+              borderStyle: "solid",
+              borderWidth: "1px",
+              borderRadius: "4px",
+              fontFamily: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+              fontSize: "0.78rem",
+              lineHeight: 1.5,
+              color: readDesignTokenValue("appChrome.textPrimary"),
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              maxHeight: "260px",
+              overflow: "auto"
+            }}
+          >
+            {mission.prompt}
+          </pre>
+        ) : (
+          <span style={{ ...buildMissionMetaStyle(), opacity: 0.85 }}>{promptPreview}</span>
+        )}
+        {isExpanded ? (
+          <MissionDetailView
+            missionId={mission.id}
+            active={mission.status !== "complete" && mission.status !== "cancelled"}
+          />
+        ) : null}
+        {mission.status === "running" || mission.status === "awaiting" ? (
+          <div
+            data-component="andromeda-followup-composer"
+            data-mission-id={mission.id}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+            style={{ marginTop: "6px", display: "flex", flexDirection: "column", gap: "4px" }}
+          >
+            <textarea
+              data-control="followup-prompt"
+              rows={2}
+              placeholder={
+                mission.status === "awaiting"
+                  ? "Send a follow-up to this orbiting agent..."
+                  : "Agent is working — queue a follow-up to send when it's done"
+              }
+              value={followUpDrafts[mission.id] ?? ""}
+              onChange={(event) => {
+                const value = event.target.value;
+                setFollowUpDrafts((previous) => ({ ...previous, [mission.id]: value }));
+              }}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  void handleFollowUpSend(mission.id);
+                }
+              }}
+              style={{ ...buildTextareaStyle(), minHeight: "44px", fontSize: "0.78rem" }}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ ...buildMissionMetaStyle(), fontSize: "0.7rem" }}>
+                ⌘/Ctrl+Enter to send
+              </span>
+              <button
+                type="button"
+                data-action="followup-send"
+                data-mission-id={mission.id}
+                disabled={
+                  followUpInFlight.has(mission.id) ||
+                  (followUpDrafts[mission.id] ?? "").trim().length === 0 ||
+                  mission.status === "running"
+                }
+                onClick={() => {
+                  void handleFollowUpSend(mission.id);
+                }}
+                style={buildRowButtonStyle("primary")}
+              >
+                {mission.status === "running" ? "Working..." : "Send"}
+              </button>
+            </div>
+            {followUpError[mission.id] !== undefined && followUpError[mission.id] !== null ? (
+              <div role="alert" style={buildErrorStyle()}>
+                {followUpError[mission.id]}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </li>
+    );
+  };
+
+  const planetMissions =
+    composerStarId === null ? [] : missions.filter((m) => m.targetStarId === composerStarId);
+  const otherMissions =
+    composerStarId === null
+      ? missions
+      : missions.filter((m) => m.targetStarId !== composerStarId);
+
   return (
     <div style={buildPanelStyle()} data-component="andromeda-missions-tab">
       <section data-component="andromeda-mission-composer" style={buildPanelStyle()}>
@@ -734,256 +1019,35 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
         ) : null}
       </section>
 
+      {composerStarId !== null && planetMissions.length > 0 ? (
+        <section
+          data-component="andromeda-mission-list-planet"
+          style={buildPanelStyle()}
+        >
+          <h3 style={buildSectionTitleStyle()}>
+            Missions on {targetStarName ?? "this planet"} ({planetMissions.length})
+          </h3>
+          <ul style={buildMissionListStyle()}>
+            {planetMissions.map(renderMissionRow)}
+          </ul>
+        </section>
+      ) : null}
+
       <section data-component="andromeda-mission-list" style={buildPanelStyle()}>
-        <h3 style={buildSectionTitleStyle()}>Missions ({missions.length})</h3>
-        {missions.length === 0 ? (
-          <p style={buildEmptyHintStyle()}>No missions yet. Spawn one above.</p>
+        <h3 style={buildSectionTitleStyle()}>
+          {composerStarId !== null && planetMissions.length > 0
+            ? `Other missions (${otherMissions.length})`
+            : `Missions (${otherMissions.length})`}
+        </h3>
+        {otherMissions.length === 0 ? (
+          <p style={buildEmptyHintStyle()}>
+            {composerStarId !== null && planetMissions.length > 0
+              ? "No other missions."
+              : "No missions yet. Spawn one above."}
+          </p>
         ) : (
           <ul style={buildMissionListStyle()}>
-            {missions.map((mission) => {
-              const targetName =
-                stars.find((star) => star.catalogEntry.id === mission.targetStarId)?.catalogEntry
-                  .name ?? mission.targetStarId;
-              const isExpanded = expandedMissionIds.has(mission.id);
-              const isLongPrompt = mission.prompt.length > 80;
-              const promptPreview = isLongPrompt
-                ? `${mission.prompt.slice(0, 80)}...`
-                : mission.prompt;
-              const caret = isExpanded ? "▾" : "▸";
-              return (
-                <li
-                  key={mission.id}
-                  data-mission-id={mission.id}
-                  data-mission-status={mission.status}
-                  data-expanded={isExpanded ? "true" : "false"}
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={isExpanded}
-                  onClick={() => {
-                    toggleMissionExpansion(mission.id);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      toggleMissionExpansion(mission.id);
-                    }
-                  }}
-                  style={{ ...buildMissionItemStyle(mission.status), cursor: "pointer" }}
-                >
-                  <span style={{ fontSize: "0.86rem", fontWeight: 600 }}>
-                    <span aria-hidden="true" style={{ marginRight: "6px", opacity: 0.7 }}>
-                      {caret}
-                    </span>
-                    {targetName}
-                  </span>
-                  <span style={buildMissionMetaStyle()}>
-                    {mission.runtime} · {mission.role} · {mission.sandboxMode} ·{" "}
-                    <TermTooltip term={`missionStatus:${mission.status}` as const} placement="top">
-                      <span
-                        tabIndex={0}
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                        style={{ textDecoration: "underline dotted", cursor: "help" }}
-                      >
-                        {mission.status}
-                      </span>
-                    </TermTooltip>
-                    {mission.worktreePath !== null ? (
-                      <>
-                        {" · "}
-                        <span
-                          style={{ display: "inline-flex", gap: "6px" }}
-                          onClick={(event) => event.stopPropagation()}
-                          onKeyDown={(event) => event.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            data-action="mission-reveal-worktree"
-                            data-mission-id={mission.id}
-                            onClick={() => {
-                              void handleRevealWorktree(mission.id);
-                            }}
-                            style={buildRowButtonStyle("neutral")}
-                            title="Open the mission's worktree directory in your file explorer"
-                          >
-                            Open
-                          </button>
-                          <button
-                            type="button"
-                            data-action="mission-open-merge-panel"
-                            data-mission-id={mission.id}
-                            onClick={() => {
-                              void handleOpenMergePanel(mission.id);
-                            }}
-                            style={buildRowButtonStyle("primary")}
-                            title="Merge the agent's commits into the project's current branch"
-                          >
-                            Merge
-                          </button>
-                          <button
-                            type="button"
-                            data-action="mission-open-discard-panel"
-                            data-mission-id={mission.id}
-                            onClick={() => {
-                              handleOpenDiscardPanel(mission.id);
-                            }}
-                            style={buildRowButtonStyle("danger")}
-                            title="Drop the worktree and mission branch without merging"
-                          >
-                            Discard
-                          </button>
-                          {mission.status === "awaiting" ? (
-                            <button
-                              type="button"
-                              data-action="mission-complete"
-                              data-mission-id={mission.id}
-                              disabled={followUpInFlight.has(mission.id)}
-                              onClick={() => {
-                                void handleComplete(mission.id);
-                              }}
-                              style={buildRowButtonStyle("primary")}
-                              title="Mark the mission complete: agent stops and the orbiting ship returns home"
-                            >
-                              Complete
-                            </button>
-                          ) : null}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        {" · "}
-                        <span
-                          style={{
-                            ...buildMissionMetaStyle(),
-                            color: readDesignTokenValue("appChrome.statusReadyText"),
-                            fontWeight: 600
-                          }}
-                        >
-                          Resolved
-                        </span>
-                      </>
-                    )}
-                  </span>
-                  {openPanelMissionId === mission.id && panelState !== null ? (
-                    <MergeDiscardPanel
-                      missionId={mission.id}
-                      mission={mission}
-                      state={panelState}
-                      onConfirmMerge={() => {
-                        void handleConfirmMerge(mission.id);
-                      }}
-                      onConfirmDiscard={() => {
-                        void handleConfirmDiscard(mission.id);
-                      }}
-                      onClose={closePanel}
-                    />
-                  ) : null}
-                  {isExpanded ? (
-                    <pre
-                      data-component="andromeda-mission-prompt-full"
-                      onClick={(event) => event.stopPropagation()}
-                      style={{
-                        margin: "4px 0 0 0",
-                        padding: "8px 10px",
-                        backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
-                        borderColor: readDesignTokenValue("appChrome.panelBorder"),
-                        borderStyle: "solid",
-                        borderWidth: "1px",
-                        borderRadius: "4px",
-                        fontFamily: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
-                        fontSize: "0.78rem",
-                        lineHeight: 1.5,
-                        color: readDesignTokenValue("appChrome.textPrimary"),
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word",
-                        maxHeight: "260px",
-                        overflow: "auto"
-                      }}
-                    >
-                      {mission.prompt}
-                    </pre>
-                  ) : (
-                    <span style={{ ...buildMissionMetaStyle(), opacity: 0.85 }}>{promptPreview}</span>
-                  )}
-                  {isExpanded ? (
-                    <MissionDetailView
-                      missionId={mission.id}
-                      active={
-                        mission.status !== "complete" &&
-                        mission.status !== "cancelled"
-                      }
-                    />
-                  ) : null}
-                  {mission.status === "running" || mission.status === "awaiting" ? (
-                    <div
-                      data-component="andromeda-followup-composer"
-                      data-mission-id={mission.id}
-                      onClick={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => event.stopPropagation()}
-                      style={{
-                        marginTop: "6px",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "4px"
-                      }}
-                    >
-                      <textarea
-                        data-control="followup-prompt"
-                        rows={2}
-                        placeholder={
-                          mission.status === "awaiting"
-                            ? "Send a follow-up to this orbiting agent..."
-                            : "Agent is working — queue a follow-up to send when it's done"
-                        }
-                        value={followUpDrafts[mission.id] ?? ""}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setFollowUpDrafts((previous) => ({ ...previous, [mission.id]: value }));
-                        }}
-                        onKeyDown={(event) => {
-                          // Cmd/Ctrl+Enter sends without leaving the textarea.
-                          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                            event.preventDefault();
-                            void handleFollowUpSend(mission.id);
-                          }
-                        }}
-                        style={{
-                          ...buildTextareaStyle(),
-                          minHeight: "44px",
-                          fontSize: "0.78rem"
-                        }}
-                      />
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <span style={{ ...buildMissionMetaStyle(), fontSize: "0.7rem" }}>
-                          ⌘/Ctrl+Enter to send
-                        </span>
-                        <button
-                          type="button"
-                          data-action="followup-send"
-                          data-mission-id={mission.id}
-                          disabled={
-                            followUpInFlight.has(mission.id) ||
-                            (followUpDrafts[mission.id] ?? "").trim().length === 0 ||
-                            mission.status === "running"
-                          }
-                          onClick={() => {
-                            void handleFollowUpSend(mission.id);
-                          }}
-                          style={buildRowButtonStyle("primary")}
-                        >
-                          {mission.status === "running" ? "Working..." : "Send"}
-                        </button>
-                      </div>
-                      {followUpError[mission.id] !== undefined && followUpError[mission.id] !== null ? (
-                        <div role="alert" style={buildErrorStyle()}>
-                          {followUpError[mission.id]}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
+            {otherMissions.map(renderMissionRow)}
           </ul>
         )}
       </section>

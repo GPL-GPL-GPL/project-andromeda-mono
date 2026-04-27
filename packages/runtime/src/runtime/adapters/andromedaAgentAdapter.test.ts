@@ -234,6 +234,81 @@ describe("AndromedaAgentAdapter.stop", () => {
   });
 });
 
+describe("AndromedaAgentAdapter pump survives stream exhaustion", () => {
+  it("does not terminate the consumer iterator when the SDK stream completes naturally; sendPrompt revives the pump and yields more events", async () => {
+    const { state, session } = makeFakeSession();
+    const factory = () => session as never;
+    const adapter = new AndromedaAgentAdapter(factory);
+
+    const worker = await adapter.spawn(fakeMission({ prompt: "first turn" }));
+    const stream = adapter.streamEvents(worker.id);
+    const collected: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    let consumerEnded = false;
+
+    const consumer = (async () => {
+      for await (const event of stream) {
+        collected.push(event);
+      }
+      consumerEnded = true;
+    })();
+
+    // First turn: push a message, then end the SDK iterator naturally.
+    queueMicrotask(() => {
+      pushMessage(state, {
+        type: "result",
+        subtype: "success",
+        session_id: "sdk-session-fake",
+        stop_reason: "end_turn",
+        num_turns: 1,
+        total_cost_usd: 0,
+        duration_ms: 1
+      });
+      pushMessage(state, STREAM_DONE);
+    });
+
+    // Wait long enough for the pump to process the first turn and park.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(collected.length).toBeGreaterThanOrEqual(1);
+    expect(collected[0]?.kind).toBe("telemetry");
+    expect(collected[0]?.payload[ANDROMEDA_TURN_END_MARKER]).toBe(true);
+    // Critical: consumer iterator is still open. The adapter has not
+    // emitted a done sentinel because the SDK exit was natural, not via
+    // explicit stop().
+    expect(consumerEnded).toBe(false);
+
+    // Send a follow-up: pump should wake, iterate the (re-acquired)
+    // SDK stream, and yield the next turn's events.
+    await adapter.sendPrompt(worker.id, "second turn");
+    expect(state.sentPrompts).toEqual(["first turn", "second turn"]);
+
+    queueMicrotask(() => {
+      pushMessage(state, {
+        type: "result",
+        subtype: "success",
+        session_id: "sdk-session-fake",
+        stop_reason: "end_turn",
+        num_turns: 2,
+        total_cost_usd: 0,
+        duration_ms: 1
+      });
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const turnEnds = collected.filter(
+      (event) => event.payload[ANDROMEDA_TURN_END_MARKER] === true
+    );
+    expect(turnEnds.length).toBe(2);
+    expect(consumerEnded).toBe(false);
+
+    // Explicit stop terminates the consumer iterator.
+    await adapter.stop(worker.id);
+    await consumer;
+    expect(consumerEnded).toBe(true);
+  });
+});
+
 describe("AndromedaAgentAdapter.detect + describeCapabilities", () => {
   it("reports SDK-backed capabilities", async () => {
     const adapter = new AndromedaAgentAdapter();

@@ -690,10 +690,15 @@ export class DefaultGalaxyScene implements GalaxyScene {
     tetherPositions[5] = star.position.z;
     const tetherGeometry = new ThreeBufferGeometry();
     tetherGeometry.setAttribute("position", new BufferAttribute(tetherPositions, 3));
+    // Tether deliberately recedes — pale tokenized chrome color at low
+    // opacity — so during in-transit phases (outbound/returning) it reads
+    // as a thin guide rail, distinct from the bee trail behind the ship
+    // which keeps the runtime-identity color at full saturation. Two
+    // visually separate lines instead of one muddled overlay.
     const tetherMaterial = new LineDashedMaterial({
-      color: tokenColor.clone(),
+      color: new Color(readDesignTokenValue("appChrome.textSecondary")),
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.22,
       dashSize: 1.4,
       gapSize: 1.0,
       depthWrite: false
@@ -1043,8 +1048,14 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private updateShipTether(ship: MissionShipRecord, elapsedSeconds: number): void {
     const record = this.starRecords.get(ship.targetStarId);
     if (record === undefined) {
-      // Target gone; hide the tether but don't dispose — the ship is
-      // mid-return and will sweep itself + tether on home arrival.
+      ship.tetherLine.visible = false;
+      return;
+    }
+    // Tether only renders during in-transit phases (outbound + returning).
+    // During orbiting we hide it so the eye reads only the trail behind
+    // the agent — the home->planet line would otherwise muddle into the
+    // bee trail.
+    if (ship.phase.kind === "orbiting") {
       ship.tetherLine.visible = false;
       return;
     }
@@ -1058,13 +1069,12 @@ export class DefaultGalaxyScene implements GalaxyScene {
     const attr = ship.tetherGeometry.getAttribute("position") as BufferAttribute;
     attr.needsUpdate = true;
     ship.tetherLine.computeLineDistances();
-    // LineDashedMaterial has no native dashOffset uniform in stock three.js;
-    // mutate dashSize/gapSize subtly with elapsedSeconds to fake a
-    // "marching" pattern. Period chosen so it reads as motion without
-    // distracting flicker.
-    const march = (elapsedSeconds * 0.6) % 1;
-    ship.tetherMaterial.dashSize = 1.4 - march * 0.4;
-    ship.tetherMaterial.gapSize = 1.0 + march * 0.4;
+    // Faster march + bigger swing so the dashes visibly flow toward the
+    // destination (planet during outbound, home during returning) — the
+    // user wanted "dotted moving" rather than the prior subtle pulse.
+    const march = (elapsedSeconds * 1.6) % 1;
+    ship.tetherMaterial.dashSize = 1.6 - march * 0.9;
+    ship.tetherMaterial.gapSize = 0.9 + march * 0.9;
   }
 
   private disposeShipsThatHaveReturnedHome(): void {

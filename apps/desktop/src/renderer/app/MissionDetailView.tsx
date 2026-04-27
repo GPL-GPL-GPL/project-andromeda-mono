@@ -40,6 +40,11 @@ export function MissionDetailView(props: MissionDetailViewProps): ReactElement {
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set<string>());
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = useRef<boolean>(true);
+  // Tracks audit entry ids we've already rendered. Prevents the duplicate-
+  // React-key warning if the server's `since` filter ever returns the
+  // boundary entry (e.g., from a regression in the audit-log query path)
+  // or if two poll ticks race during a sendPrompt-induced burst.
+  const seenIdsRef = useRef<Set<string>>(new Set<string>());
 
   // Poll loop. Resets entries when missionId changes; reuses the latest
   // sinceIso between ticks so each request is incremental.
@@ -49,6 +54,7 @@ export function MissionDetailView(props: MissionDetailViewProps): ReactElement {
     }
     let cancelled = false;
     let lastSeen: string | null = null;
+    seenIdsRef.current = new Set<string>();
     setEntries([]);
     setError(null);
 
@@ -72,8 +78,23 @@ export function MissionDetailView(props: MissionDetailViewProps): ReactElement {
         if (response.data.entries.length === 0) {
           return;
         }
-        lastSeen = response.data.entries[response.data.entries.length - 1]?.occurredAt ?? lastSeen;
-        setEntries((previous) => [...previous, ...response.data.entries]);
+        const fresh: MissionAuditEntry[] = [];
+        for (const entry of response.data.entries) {
+          if (seenIdsRef.current.has(entry.id)) continue;
+          seenIdsRef.current.add(entry.id);
+          fresh.push(entry);
+        }
+        if (fresh.length === 0) {
+          // Server returned only entries we already had. Still advance
+          // lastSeen so the next tick doesn't re-pull the same range.
+          const lastEntry = response.data.entries[response.data.entries.length - 1];
+          if (lastEntry !== undefined) {
+            lastSeen = lastEntry.occurredAt;
+          }
+          return;
+        }
+        lastSeen = fresh[fresh.length - 1]?.occurredAt ?? lastSeen;
+        setEntries((previous) => [...previous, ...fresh]);
         setError(null);
       } catch (err) {
         if (cancelled) return;

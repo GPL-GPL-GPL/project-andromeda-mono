@@ -4,6 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+    <!--
+      Content-Security-Policy: dev needs 'unsafe-eval' for Vite's HMR
+      runtime + 'unsafe-inline' for the design-token CSS variables that
+      ship as inline <style>. We block third-party content (default-src
+      'self') so the security posture matches what production packaging
+      will emit; this declaration just makes Electron's renderer stop
+      complaining about the missing CSP.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: http://localhost:* http://127.0.0.1:*; font-src 'self' data:;"
+    />
     <meta name="color-scheme" content="dark" />
     <title>Andromeda</title>
   </head>
