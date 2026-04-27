@@ -892,15 +892,20 @@ function MainShell(props: MainShellProps): ReactElement {
                 composerStarId={composerStarId}
                 stars={stars}
                 onMissionsChanged={(missions) => {
-                  // Push the set of star ids with active (running/planned) missions
-                  // into the scene so the target stars get a visual ring overlay.
-                  const activeStarIds = new Set<string>();
-                  for (const mission of missions) {
-                    if (mission.status === "running" || mission.status === "planned") {
-                      activeStarIds.add(mission.targetStarId);
-                    }
-                  }
-                  sceneRef.current?.setActiveMissionStarIds(activeStarIds);
+                  // Active = running or planned. Send a richer descriptor so
+                  // the scene can color each ship by runtime.
+                  const active = missions.flatMap((mission) =>
+                    mission.status === "running" || mission.status === "planned"
+                      ? [
+                          {
+                            missionId: mission.id,
+                            targetStarId: mission.targetStarId,
+                            runtime: mission.runtime
+                          }
+                        ]
+                      : []
+                  );
+                  sceneRef.current?.setActiveMissions(active);
                 }}
               />
             </div>

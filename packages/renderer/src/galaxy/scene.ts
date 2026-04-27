@@ -7,6 +7,7 @@ import {
   Matrix4,
   Mesh,
   MeshBasicMaterial,
+  OctahedronGeometry,
   PerspectiveCamera,
   Points,
   PointsMaterial,
@@ -21,7 +22,7 @@ import {
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
-import type { ProjectStar, RendererDiagnostics } from "@andromeda/shared/domain/types";
+import type { ProjectStar, RendererDiagnostics, WorkerRuntime } from "@andromeda/shared/domain/types";
 import { materialRecipes } from "@andromeda/shared/design/material-recipes";
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
 
@@ -45,6 +46,12 @@ export interface GalaxySceneState {
   readonly instancedStarCount: number;
   readonly activeRealms: readonly string[];
   readonly lastError: string | null;
+}
+
+export interface ActiveMissionDescriptor {
+  readonly missionId: string;
+  readonly targetStarId: string;
+  readonly runtime: WorkerRuntime;
 }
 
 export interface StarLabelPosition {
@@ -73,11 +80,13 @@ export interface GalaxyScene {
   unmount(): Promise<void>;
   setStars(stars: readonly ProjectStar[]): void;
   /**
-   * Mark a set of star IDs as having an active mission. Each marked star
-   * gets a pulsing ring overlay drawn around it. Pass an empty set to
-   * clear all overlays.
+   * Tell the scene which missions are currently active (running/planned).
+   * For every active mission a small "agent ship" mesh orbits the target
+   * planet, colored by the mission's runtime. Multiple missions on the
+   * same target compose at staggered orbit radii. Pass an empty array
+   * to clear all ships.
    */
-  setActiveMissionStarIds(starIds: ReadonlySet<string>): void;
+  setActiveMissions(missions: readonly ActiveMissionDescriptor[]): void;
   /**
    * Mark a single star as the currently selected/focused target. Renders a
    * soft outer-atmosphere halo around it, distinct from the active-mission
@@ -157,6 +166,33 @@ interface StarInstanceRecord {
   star: ProjectStar;
 }
 
+interface MissionShipRecord {
+  readonly targetStarId: string;
+  readonly runtime: WorkerRuntime;
+  readonly indexAtTarget: number;
+  readonly phaseOffset: number;
+  readonly mesh: Mesh;
+  readonly material: MeshBasicMaterial;
+}
+
+/**
+ * Map a `WorkerRuntime` to the design-token path that paints its agent
+ * ship. Both API runtimes (`openai-api` / `anthropic-api`) share the
+ * `apiWorker` token — that's a documented existing limitation in the
+ * runtimeIdentity tree (HANDOFF #9).
+ */
+function runtimeIdentityTokenPath(runtime: WorkerRuntime): string {
+  switch (runtime) {
+    case "codex-cli":
+      return "runtimeIdentity.codexWorker";
+    case "claude-code-cli":
+      return "runtimeIdentity.claudeWorker";
+    case "openai-api":
+    case "anthropic-api":
+      return "runtimeIdentity.apiWorker";
+  }
+}
+
 export class DefaultGalaxyScene implements GalaxyScene {
   private renderer: WebGLRenderer | null = null;
   private scene: Scene | null = null;
@@ -181,8 +217,18 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private agentHomeCore: Mesh | null = null;
   private agentHomeHalo: Mesh | null = null;
   private agentHomeGroup: Mesh[] = [];
-  private readonly activeMissionRings = new Map<string, Mesh>();
-  private selectedStarHalo: { starId: string; mesh: Mesh; material: MeshBasicMaterial } | null = null;
+  /**
+   * One ship mesh per active mission. Map keyed by missionId so two
+   * missions on the same target each get their own glyph.
+   */
+  private readonly activeMissionShips = new Map<string, MissionShipRecord>();
+  private selectedStarHalo: {
+    starId: string;
+    shellMesh: Mesh;
+    shellMaterial: MeshBasicMaterial;
+    ringMesh: Mesh;
+    ringMaterial: MeshBasicMaterial;
+  } | null = null;
   private controls: OrbitControls | null = null;
   private pointerDownPosition: { x: number; y: number } | null = null;
   private pointerDownHandler: ((event: PointerEvent) => void) | null = null;
@@ -287,7 +333,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       // Camera position stays at the user's last scroll-zoom value.
       renderer.setAnimationLoop(() => {
         this.advanceAgentHomePulse();
-        this.advanceActiveMissionRings();
+        this.advanceActiveMissionShips();
         this.advanceSelectionHalo();
         this.advanceFocusAnimation();
         if (this.controls !== null) {
@@ -403,7 +449,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
 
     // Stars moved or arrived — re-sync any active mission rings to the
     // updated positions. Cheap (touches only rings already in the map).
-    this.repositionActiveMissionRings();
+    this.repositionActiveMissionShips();
     this.repositionSelectionHalo();
 
     // If a star was selected before it had been materialized (dormant ->
@@ -416,63 +462,107 @@ export class DefaultGalaxyScene implements GalaxyScene {
     }
   }
 
-  public setActiveMissionStarIds(starIds: ReadonlySet<string>): void {
+  public setActiveMissions(missions: readonly ActiveMissionDescriptor[]): void {
     const scene = this.scene;
     if (scene === null) {
       return;
     }
 
-    // Remove rings whose star is no longer in the active set.
-    for (const [starId, ring] of this.activeMissionRings) {
-      if (!starIds.has(starId)) {
-        ring.removeFromParent();
-        disposeGeometry(ring.geometry);
-        disposeMaterial(ring.material as Material | readonly Material[] | null | undefined);
-        this.activeMissionRings.delete(starId);
+    // Build the next set of ids and a lookup for descriptors so we can
+    // diff by missionId.
+    const incoming = new Map<string, ActiveMissionDescriptor>();
+    for (const mission of missions) {
+      incoming.set(mission.missionId, mission);
+    }
+
+    // Remove ships whose mission is no longer active.
+    for (const [missionId, ship] of this.activeMissionShips) {
+      if (!incoming.has(missionId)) {
+        this.disposeMissionShip(ship);
+        this.activeMissionShips.delete(missionId);
       }
     }
 
-    // Add rings for newly-active stars whose position we know.
-    for (const starId of starIds) {
-      if (this.activeMissionRings.has(starId)) {
+    // Add ships for missions that just entered the active set, choosing
+    // a stable per-target index so two ships on the same star don't stack.
+    for (const mission of missions) {
+      if (this.activeMissionShips.has(mission.missionId)) {
         continue;
       }
-      const record = this.starRecords.get(starId);
+      const record = this.starRecords.get(mission.targetStarId);
       if (record === undefined) {
-        // Star not materialized in the galaxy yet (likely dormant) — skip;
-        // the next setStars call will trigger re-evaluation.
+        // Star not materialized — skip; reposition pass will catch it
+        // when setStars runs.
         continue;
       }
-      const ring = this.createActiveMissionRing(record.star);
-      scene.add(ring);
-      this.activeMissionRings.set(starId, ring);
+      const indexAtTarget = this.countShipsForTarget(mission.targetStarId);
+      const phaseOffset = (indexAtTarget * Math.PI * 2) / 5; // up to 5 evenly-spaced ships before we wrap
+      const ship = this.createMissionShip(record.star, mission.runtime, indexAtTarget, phaseOffset);
+      scene.add(ship.mesh);
+      this.activeMissionShips.set(mission.missionId, {
+        targetStarId: mission.targetStarId,
+        runtime: mission.runtime,
+        indexAtTarget,
+        phaseOffset,
+        mesh: ship.mesh,
+        material: ship.material
+      });
     }
   }
 
-  private createActiveMissionRing(star: ProjectStar): Mesh {
+  private countShipsForTarget(targetStarId: string): number {
+    let count = 0;
+    for (const ship of this.activeMissionShips.values()) {
+      if (ship.targetStarId === targetStarId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private createMissionShip(
+    star: ProjectStar,
+    runtime: WorkerRuntime,
+    indexAtTarget: number,
+    phaseOffset: number
+  ): { mesh: Mesh; material: MeshBasicMaterial } {
     const baseRadius = star.radius > 0 ? star.radius : 1;
-    const innerRadius = baseRadius * 1.7;
-    const outerRadius = baseRadius * 2.05;
-    const geometry = new RingGeometry(innerRadius, outerRadius, 64);
+    const shipRadius = Math.max(0.6, baseRadius * 0.18);
+    const geometry = new OctahedronGeometry(shipRadius, 0);
     const material = new MeshBasicMaterial({
-      color: new Color(readDesignTokenValue("missionRoutes.activePath")),
+      color: new Color(readDesignTokenValue(runtimeIdentityTokenPath(runtime))),
       transparent: true,
-      opacity: 0.55,
-      side: 2 // DoubleSide
+      opacity: 0.92
     });
-    const ring = new Mesh(geometry, material);
-    ring.position.set(star.position.x, star.position.y, star.position.z);
-    return ring;
+    const mesh = new Mesh(geometry, material);
+    // Initial position so the ship doesn't pop in at the planet's center
+    // before the first frame computes orbit. Use phase offset for variety.
+    const orbitRadius = baseRadius * 2.2 + 0.4 * indexAtTarget;
+    mesh.position.set(
+      star.position.x + Math.cos(phaseOffset) * orbitRadius,
+      star.position.y,
+      star.position.z + Math.sin(phaseOffset) * orbitRadius
+    );
+    return { mesh, material };
   }
 
-  private repositionActiveMissionRings(): void {
-    for (const [starId, ring] of this.activeMissionRings) {
-      const record = this.starRecords.get(starId);
-      if (record === undefined) {
-        continue;
+  private repositionActiveMissionShips(): void {
+    // Setting target position on each ship's record happens implicitly:
+    // the orbit math reads the latest record.star.position every frame in
+    // advanceActiveMissionShips. So this pass only needs to drop ships
+    // whose target star has been removed from the scene entirely.
+    for (const [missionId, ship] of this.activeMissionShips) {
+      if (!this.starRecords.has(ship.targetStarId)) {
+        this.disposeMissionShip(ship);
+        this.activeMissionShips.delete(missionId);
       }
-      ring.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
     }
+  }
+
+  private disposeMissionShip(ship: MissionShipRecord): void {
+    ship.mesh.removeFromParent();
+    disposeGeometry(ship.mesh.geometry);
+    disposeMaterial(ship.material);
   }
 
   /**
@@ -572,15 +662,31 @@ export class DefaultGalaxyScene implements GalaxyScene {
     callback(labels);
   }
 
-  private advanceActiveMissionRings(): void {
-    if (this.activeMissionRings.size === 0) {
+  private advanceActiveMissionShips(): void {
+    if (this.activeMissionShips.size === 0) {
       return;
     }
     const elapsedSeconds = Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
-    const pulseScale = 1 + Math.sin(elapsedSeconds * 2.4) * 0.06;
-    for (const ring of this.activeMissionRings.values()) {
-      ring.rotation.z = elapsedSeconds * 0.6;
-      ring.scale.setScalar(pulseScale);
+    const angularSpeed = 0.7; // radians per second
+    const tilt = (10 * Math.PI) / 180; // 10 degrees off equatorial for visual interest
+
+    for (const ship of this.activeMissionShips.values()) {
+      const record = this.starRecords.get(ship.targetStarId);
+      if (record === undefined) {
+        continue;
+      }
+      const baseRadius = record.star.radius > 0 ? record.star.radius : 1;
+      const orbitRadius = baseRadius * 2.2 + 0.4 * ship.indexAtTarget;
+      const theta = elapsedSeconds * angularSpeed + ship.phaseOffset;
+      // Parametric orbit on a tilted plane.
+      const x = record.star.position.x + Math.cos(theta) * orbitRadius;
+      const y = record.star.position.y + Math.sin(theta) * orbitRadius * Math.sin(tilt);
+      const z = record.star.position.z + Math.sin(theta) * orbitRadius * Math.cos(tilt);
+      ship.mesh.position.set(x, y, z);
+      // Slight self-rotation makes the octahedron read as "alive" rather
+      // than a static blob.
+      ship.mesh.rotation.x = elapsedSeconds * 1.4;
+      ship.mesh.rotation.y = elapsedSeconds * 0.9;
     }
   }
 
@@ -599,9 +705,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       return;
     }
     if (current !== null) {
-      current.mesh.removeFromParent();
-      disposeGeometry(current.mesh.geometry);
-      disposeMaterial(current.material);
+      this.disposeSelectionHalo(current);
       this.selectedStarHalo = null;
     }
     if (starId === null) {
@@ -615,24 +719,58 @@ export class DefaultGalaxyScene implements GalaxyScene {
       return;
     }
     const halo = this.createSelectionHalo(record.star);
-    scene.add(halo.mesh);
-    this.selectedStarHalo = { starId, mesh: halo.mesh, material: halo.material };
+    scene.add(halo.shellMesh);
+    scene.add(halo.ringMesh);
+    this.selectedStarHalo = { starId, ...halo };
   }
 
-  private createSelectionHalo(star: ProjectStar): { mesh: Mesh; material: MeshBasicMaterial } {
+  private createSelectionHalo(star: ProjectStar): {
+    shellMesh: Mesh;
+    shellMaterial: MeshBasicMaterial;
+    ringMesh: Mesh;
+    ringMaterial: MeshBasicMaterial;
+  } {
     const baseRadius = star.radius > 0 ? star.radius : 1;
-    const geometry = new IcosahedronGeometry(baseRadius * 1.55, 2);
-    const material = new MeshBasicMaterial({
+
+    // Layer 1: soft outer atmosphere shell. Subtle but present —
+    // signals "this planet is selected" with a low-frequency breath.
+    const shellGeometry = new IcosahedronGeometry(baseRadius * 1.55, 2);
+    const shellMaterial = new MeshBasicMaterial({
       color: new Color(readDesignTokenValue("mechanicalWorlds.selectedProjectAtmosphere")),
       transparent: true,
       opacity: 0.32,
       depthWrite: false,
-      side: 1 // BackSide — render the inside of the shell so the halo
-              // shows behind the planet rather than fighting it for depth.
+      side: 1 // BackSide
     });
-    const mesh = new Mesh(geometry, material);
-    mesh.position.set(star.position.x, star.position.y, star.position.z);
-    return { mesh, material };
+    const shellMesh = new Mesh(shellGeometry, shellMaterial);
+    shellMesh.position.set(star.position.x, star.position.y, star.position.z);
+
+    // Layer 2: bold flat ring driven by missionRoutes.activePath. Same
+    // construction the active-mission ring used so the visual the user
+    // already liked maps onto selection.
+    const ringInner = baseRadius * 1.7;
+    const ringOuter = baseRadius * 2.05;
+    const ringGeometry = new RingGeometry(ringInner, ringOuter, 64);
+    const ringMaterial = new MeshBasicMaterial({
+      color: new Color(readDesignTokenValue("missionRoutes.activePath")),
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+      side: 2 // DoubleSide so the ring is visible from either pole.
+    });
+    const ringMesh = new Mesh(ringGeometry, ringMaterial);
+    ringMesh.position.set(star.position.x, star.position.y, star.position.z);
+
+    return { shellMesh, shellMaterial, ringMesh, ringMaterial };
+  }
+
+  private disposeSelectionHalo(halo: NonNullable<typeof this.selectedStarHalo>): void {
+    halo.shellMesh.removeFromParent();
+    disposeGeometry(halo.shellMesh.geometry);
+    disposeMaterial(halo.shellMaterial);
+    halo.ringMesh.removeFromParent();
+    disposeGeometry(halo.ringMesh.geometry);
+    disposeMaterial(halo.ringMaterial);
   }
 
   private repositionSelectionHalo(): void {
@@ -643,13 +781,12 @@ export class DefaultGalaxyScene implements GalaxyScene {
     const record = this.starRecords.get(halo.starId);
     if (record === undefined) {
       // Star removed — drop the halo.
-      halo.mesh.removeFromParent();
-      disposeGeometry(halo.mesh.geometry);
-      disposeMaterial(halo.material);
+      this.disposeSelectionHalo(halo);
       this.selectedStarHalo = null;
       return;
     }
-    halo.mesh.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
+    halo.shellMesh.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
+    halo.ringMesh.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
   }
 
   private advanceSelectionHalo(): void {
@@ -658,10 +795,13 @@ export class DefaultGalaxyScene implements GalaxyScene {
       return;
     }
     const elapsedSeconds = Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
-    // Slow opacity breath between 0.25 and 0.42; the star itself stays
-    // crisp through the BackSide shell.
-    halo.material.opacity = 0.335 + Math.sin(elapsedSeconds * 1.2) * 0.085;
-    halo.mesh.rotation.y = elapsedSeconds * 0.06;
+    // Shell: slow opacity breath between 0.25 and 0.42 + slow Y spin.
+    halo.shellMaterial.opacity = 0.335 + Math.sin(elapsedSeconds * 1.2) * 0.085;
+    halo.shellMesh.rotation.y = elapsedSeconds * 0.06;
+    // Ring: matches the (former) active-mission ring rotation + breath
+    // pattern so the selection visual feels lively without going frantic.
+    halo.ringMesh.rotation.z = elapsedSeconds * 0.6;
+    halo.ringMesh.scale.setScalar(1 + Math.sin(elapsedSeconds * 2.4) * 0.06);
   }
 
   public getState(): GalaxySceneState {
@@ -1070,18 +1210,13 @@ export class DefaultGalaxyScene implements GalaxyScene {
       this.controls = null;
     }
 
-    for (const ring of this.activeMissionRings.values()) {
-      ring.removeFromParent();
-      disposeGeometry(ring.geometry);
-      disposeMaterial(ring.material as Material | readonly Material[] | null | undefined);
+    for (const ship of this.activeMissionShips.values()) {
+      this.disposeMissionShip(ship);
     }
-    this.activeMissionRings.clear();
+    this.activeMissionShips.clear();
 
     if (this.selectedStarHalo !== null) {
-      const halo = this.selectedStarHalo;
-      halo.mesh.removeFromParent();
-      disposeGeometry(halo.mesh.geometry);
-      disposeMaterial(halo.material);
+      this.disposeSelectionHalo(this.selectedStarHalo);
       this.selectedStarHalo = null;
     }
 
