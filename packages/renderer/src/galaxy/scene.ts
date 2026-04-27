@@ -11,6 +11,7 @@ import {
   Points,
   PointsMaterial,
   Raycaster,
+  RingGeometry,
   Scene,
   Vector2,
   Vector3,
@@ -56,6 +57,12 @@ export interface GalaxyScene {
   mount(options: GalaxySceneMountOptions): Promise<void>;
   unmount(): Promise<void>;
   setStars(stars: readonly ProjectStar[]): void;
+  /**
+   * Mark a set of star IDs as having an active mission. Each marked star
+   * gets a pulsing ring overlay drawn around it. Pass an empty set to
+   * clear all overlays.
+   */
+  setActiveMissionStarIds(starIds: ReadonlySet<string>): void;
   getState(): GalaxySceneState;
   sampleDiagnostics(): RendererDiagnostics;
 }
@@ -146,6 +153,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private agentHomeCore: Mesh | null = null;
   private agentHomeHalo: Mesh | null = null;
   private agentHomeGroup: Mesh[] = [];
+  private readonly activeMissionRings = new Map<string, Mesh>();
   private controls: OrbitControls | null = null;
   private pointerDownPosition: { x: number; y: number } | null = null;
   private pointerDownHandler: ((event: PointerEvent) => void) | null = null;
@@ -247,6 +255,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       // Camera position stays at the user's last scroll-zoom value.
       renderer.setAnimationLoop(() => {
         this.advanceAgentHomePulse();
+        this.advanceActiveMissionRings();
         if (this.controls !== null) {
           this.controls.update();
         }
@@ -356,6 +365,81 @@ export class DefaultGalaxyScene implements GalaxyScene {
       instancedStarCount: this.starRecords.size,
       lastFrameAt: new Date().toISOString()
     };
+
+    // Stars moved or arrived — re-sync any active mission rings to the
+    // updated positions. Cheap (touches only rings already in the map).
+    this.repositionActiveMissionRings();
+  }
+
+  public setActiveMissionStarIds(starIds: ReadonlySet<string>): void {
+    const scene = this.scene;
+    if (scene === null) {
+      return;
+    }
+
+    // Remove rings whose star is no longer in the active set.
+    for (const [starId, ring] of this.activeMissionRings) {
+      if (!starIds.has(starId)) {
+        ring.removeFromParent();
+        disposeGeometry(ring.geometry);
+        disposeMaterial(ring.material as Material | readonly Material[] | null | undefined);
+        this.activeMissionRings.delete(starId);
+      }
+    }
+
+    // Add rings for newly-active stars whose position we know.
+    for (const starId of starIds) {
+      if (this.activeMissionRings.has(starId)) {
+        continue;
+      }
+      const record = this.starRecords.get(starId);
+      if (record === undefined) {
+        // Star not materialized in the galaxy yet (likely dormant) — skip;
+        // the next setStars call will trigger re-evaluation.
+        continue;
+      }
+      const ring = this.createActiveMissionRing(record.star);
+      scene.add(ring);
+      this.activeMissionRings.set(starId, ring);
+    }
+  }
+
+  private createActiveMissionRing(star: ProjectStar): Mesh {
+    const baseRadius = star.radius > 0 ? star.radius : 1;
+    const innerRadius = baseRadius * 1.7;
+    const outerRadius = baseRadius * 2.05;
+    const geometry = new RingGeometry(innerRadius, outerRadius, 64);
+    const material = new MeshBasicMaterial({
+      color: new Color(readDesignTokenValue("missionRoutes.activePath")),
+      transparent: true,
+      opacity: 0.55,
+      side: 2 // DoubleSide
+    });
+    const ring = new Mesh(geometry, material);
+    ring.position.set(star.position.x, star.position.y, star.position.z);
+    return ring;
+  }
+
+  private repositionActiveMissionRings(): void {
+    for (const [starId, ring] of this.activeMissionRings) {
+      const record = this.starRecords.get(starId);
+      if (record === undefined) {
+        continue;
+      }
+      ring.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
+    }
+  }
+
+  private advanceActiveMissionRings(): void {
+    if (this.activeMissionRings.size === 0) {
+      return;
+    }
+    const elapsedSeconds = Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
+    const pulseScale = 1 + Math.sin(elapsedSeconds * 2.4) * 0.06;
+    for (const ring of this.activeMissionRings.values()) {
+      ring.rotation.z = elapsedSeconds * 0.6;
+      ring.scale.setScalar(pulseScale);
+    }
   }
 
   public getState(): GalaxySceneState {
@@ -760,6 +844,13 @@ export class DefaultGalaxyScene implements GalaxyScene {
       this.controls.dispose();
       this.controls = null;
     }
+
+    for (const ring of this.activeMissionRings.values()) {
+      ring.removeFromParent();
+      disposeGeometry(ring.geometry);
+      disposeMaterial(ring.material as Material | readonly Material[] | null | undefined);
+    }
+    this.activeMissionRings.clear();
 
     if (this.mountedCanvas !== null) {
       if (this.pointerDownHandler !== null) {

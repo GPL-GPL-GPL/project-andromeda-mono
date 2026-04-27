@@ -25,6 +25,7 @@ import {
   verifyAppChromeContrastAtBoot
 } from "./a11y";
 import { useFirstRunState, type FirstRunCatalogPort } from "./firstRunState";
+import { MissionsTab } from "./MissionsTab";
 import { Onboarding, type OnboardingProps } from "./Onboarding";
 import { toProjectStar } from "./toProjectStar";
 import "./App.css";
@@ -801,15 +802,21 @@ function MainShell(props: MainShellProps): ReactElement {
           ) : null}
           {activeTab === "missions" ? (
             <div style={buildSectionBodyStyle()}>
-              <p
-                data-component="andromeda-mission-placeholder"
-                style={buildPlaceholderStyle()}
-              >
-                Mission UI mounts in a follow-up round.
-                {composerStarId !== null
-                  ? ` Selected target: ${composerStarId}.`
-                  : null}
-              </p>
+              <MissionsTab
+                composerStarId={composerStarId}
+                stars={stars}
+                onMissionsChanged={(missions) => {
+                  // Push the set of star ids with active (running/planned) missions
+                  // into the scene so the target stars get a visual ring overlay.
+                  const activeStarIds = new Set<string>();
+                  for (const mission of missions) {
+                    if (mission.status === "running" || mission.status === "planned") {
+                      activeStarIds.add(mission.targetStarId);
+                    }
+                  }
+                  sceneRef.current?.setActiveMissionStarIds(activeStarIds);
+                }}
+              />
             </div>
           ) : null}
           {activeTab === "observatory" ? (

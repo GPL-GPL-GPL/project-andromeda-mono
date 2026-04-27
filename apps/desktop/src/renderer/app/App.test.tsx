@@ -20,6 +20,7 @@ function noopSceneFactory(): GalaxyScene {
     mount: async () => undefined,
     unmount: async () => undefined,
     setStars: () => undefined,
+    setActiveMissionStarIds: () => undefined,
     getState: (): GalaxySceneState => ({
       status: "uninitialized",
       mountedCanvasId: null,
