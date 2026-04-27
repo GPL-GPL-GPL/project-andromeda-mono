@@ -92,7 +92,12 @@ function buildShellStyle(): CSSProperties {
   return {
     backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
     color: readDesignTokenValue("appChrome.textPrimary"),
-    minHeight: "100vh",
+    // height (not minHeight) + overflow: hidden locks the shell to the
+    // viewport so child overflow can't push the body taller than the
+    // window. Internal overflow stays scoped to the panels that opt in
+    // (side panel uses overflow: auto for its own scroll).
+    height: "100vh",
+    overflow: "hidden",
     display: "flex",
     flexDirection: "column",
     fontFamily: APP_FONT_STACK
@@ -199,9 +204,15 @@ function buildMainGridStyle(): CSSProperties {
   return {
     display: "grid",
     gridTemplateColumns: "minmax(0, 7fr) minmax(0, 3fr)",
+    // gridTemplateRows + minHeight: 0 contains the single implicit row
+    // to the flex parent's allocated space. Without this, side-panel
+    // content (catalog list, missions tab) would auto-size the row past
+    // viewport height, pushing the body into a scrollbar.
+    gridTemplateRows: "minmax(0, 1fr)",
     flexGrow: 1,
     minHeight: 0,
-    minWidth: 0
+    minWidth: 0,
+    overflow: "hidden"
   };
 }
 
