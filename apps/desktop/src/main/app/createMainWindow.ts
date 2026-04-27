@@ -3,6 +3,10 @@ import path from "node:path";
 
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
 
+export function isDevelopmentMode(): boolean {
+  return process.env["ELECTRON_RENDERER_URL"] !== undefined;
+}
+
 export class MainWindowFactory {
   public async create(): Promise<BrowserWindow> {
     const mainWindow = new BrowserWindow({
@@ -28,8 +32,14 @@ export class MainWindowFactory {
       return { action: "deny" };
     });
 
-    if (process.env["ELECTRON_RENDERER_URL"] !== undefined) {
-      await mainWindow.loadURL(process.env["ELECTRON_RENDERER_URL"]);
+    if (isDevelopmentMode()) {
+      const rendererUrl = process.env["ELECTRON_RENDERER_URL"];
+      if (rendererUrl !== undefined) {
+        await mainWindow.loadURL(rendererUrl);
+      }
+      // Auto-open DevTools in dev so the user does not have to Ctrl+Shift+I
+      // every reload. Detached so it does not steal canvas real estate.
+      mainWindow.webContents.openDevTools({ mode: "detach" });
     } else {
       await mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
     }

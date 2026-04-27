@@ -670,6 +670,16 @@ function MainShell(props: MainShellProps): ReactElement {
           <span style={buildBrandSubtitleStyle()}>local-first agent observatory</span>
         </div>
         <div style={buildBadgeRowStyle()}>
+          {import.meta.env.DEV ? (
+            <span
+              style={buildBadgeStyle("warning")}
+              data-component="andromeda-badge-dev"
+              title="Development mode — hot reload, devtools, and dev menu items are enabled"
+            >
+              <span style={buildBadgeDotStyle(readDesignTokenValue("safetyStates.approvalRequired"))} />
+              DEV
+            </span>
+          ) : null}
           <span style={buildBadgeStyle("neutral")} data-component="andromeda-badge-projects">
             <span style={buildBadgeDotStyle(readDesignTokenValue("appChrome.textSecondary"))} />
             {projectCount} project{projectCount === 1 ? "" : "s"}

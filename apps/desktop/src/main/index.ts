@@ -35,7 +35,8 @@ import {
 } from "@andromeda/usage";
 
 import { AppEnvironmentIpc } from "./app/appEnvironmentIpc";
-import { MainWindowFactory } from "./app/createMainWindow";
+import { isDevelopmentMode, MainWindowFactory } from "./app/createMainWindow";
+import { installApplicationMenu } from "./app/devMenu";
 import { MissionIpc } from "./app/missionIpc";
 import { UsageIpc } from "./app/usageIpc";
 import {
@@ -278,6 +279,17 @@ class AndromedaElectronApplication {
         error instanceof Error ? error.stack ?? error.message : error
       );
     }
+
+    // Install the application menu with dev shortcuts (Reset Onboarding,
+    // Open AppData Folder, Refresh Catalog, DevTools, etc.). Production
+    // builds get the same menu without the dev-only items.
+    installApplicationMenu({
+      catalogRepository,
+      appDataPathResolver,
+      persistDatabase: () => handle.persist(),
+      getMainWindow: () => this.mainWindow,
+      isDevelopment: isDevelopmentMode()
+    });
 
     if (!this.shutdownHookRegistered) {
       app.on("before-quit", () => {
