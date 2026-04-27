@@ -6,7 +6,11 @@ export interface AppDataPolicy {
 }
 
 export const andromedaAppDataPolicy = {
-  rootDirectoryName: "Project Andromeda",
+  // Monorepo uses a distinct appdata root so it does not collide with the
+  // original `project andromeda` repo's "Project Andromeda" directory under
+  // %APPDATA% (or equivalent on macOS/Linux). Both apps can run side-by-side
+  // without corrupting each other's catalog.db / memory.db / settings.
+  rootDirectoryName: "Andromeda Mono",
   realmDirectories: {
     "agent-home": "agent-home",
     "project-catalog": "project-catalog",

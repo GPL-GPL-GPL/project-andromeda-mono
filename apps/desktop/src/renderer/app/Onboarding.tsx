@@ -322,7 +322,7 @@ export function Onboarding(props: OnboardingProps): ReactElement {
         {step === "welcome" ? (
           <section data-component="andromeda-onboarding-welcome" style={buildPanelStyle()}>
             <h2 id="andromeda-onboarding-title" style={buildTitleStyle()}>
-              Welcome to Project Andromeda
+              Welcome to Andromeda Mono
             </h2>
             <p style={buildSecondaryTextStyle()}>
               Andromeda is a local-first command center that turns your project folders

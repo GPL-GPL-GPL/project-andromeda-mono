@@ -150,7 +150,7 @@ function flattenChildren(node: unknown): readonly ReactElement[] {
 describe("Onboarding", () => {
   it("renders the welcome step initially", () => {
     const { markup } = renderHarness();
-    expect(markup).toContain("Welcome to Project Andromeda");
+    expect(markup).toContain("Welcome to Andromeda Mono");
     expect(markup).toContain("Get started");
     expect(markup).toContain("Step 1 of 3");
     expect(markup).not.toContain("Scan your projects");

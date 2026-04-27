@@ -1,5 +1,5 @@
-appId: com.gabrielperezlopez.andromeda
-productName: Andromeda
+appId: com.gabrielperezlopez.andromeda-mono
+productName: Andromeda Mono
 copyright: Copyright (c) 2026 Gabriel Perez-Lopez
 directories:
   output: out/installer

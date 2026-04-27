@@ -460,7 +460,7 @@ export function renderFirstRunPhase(input: FirstRunPhaseInput): ReactElement {
         role="status"
         style={buildLoadingStyle()}
       >
-        Preparing Project Andromeda...
+        Preparing Andromeda Mono...
       </div>
     );
   }
@@ -666,7 +666,7 @@ function MainShell(props: MainShellProps): ReactElement {
     <div data-component="andromeda-main-shell" style={buildShellStyle()}>
       <header data-component="andromeda-top-bar" style={buildTopBarStyle()}>
         <div style={buildBrandStyle()}>
-          <h1 style={buildBrandTitleStyle()}>Project Andromeda</h1>
+          <h1 style={buildBrandTitleStyle()}>Andromeda Mono</h1>
           <span style={buildBrandSubtitleStyle()}>local-first agent observatory</span>
         </div>
         <div style={buildBadgeRowStyle()}>
