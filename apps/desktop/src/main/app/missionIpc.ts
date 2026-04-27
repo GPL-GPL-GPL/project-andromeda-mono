@@ -25,6 +25,8 @@ import {
   missionIpcChannels,
   type MissionCompleteRequestPayload,
   type MissionCompleteResponsePayload,
+  type MissionQueryAuditRequestPayload,
+  type MissionQueryAuditResponsePayload,
   type MissionCreateRequestPayload,
   type MissionCreateResponsePayload,
   type MissionFollowUpRequestPayload,
@@ -194,6 +196,10 @@ export class MissionIpc {
     ipcMain.handle(
       missionIpcChannels.complete,
       async (_e, payload: MissionCompleteRequestPayload) => this.handleComplete(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.queryAudit,
+      async (_e, payload: MissionQueryAuditRequestPayload) => this.handleQueryAudit(payload)
     );
     // TODO(phase 7): wire `runtimes` channel — capability detection (which CLI
     // adapters are available on this host). Channel constant not yet present
@@ -558,6 +564,39 @@ export class MissionIpc {
     } catch (error) {
       console.error("missionIpc: complete failed", error);
       return this.failure(missionIpcChannels.complete, error);
+    }
+  }
+
+  private async handleQueryAudit(
+    payload: MissionQueryAuditRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.queryAudit, MissionQueryAuditResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.queryAudit>
+  > {
+    try {
+      const limit = payload.limit ?? 500;
+      const filter = {
+        missionId: payload.missionId,
+        ...(payload.sinceIso !== undefined ? { since: payload.sinceIso } : {})
+      };
+      const collected: MissionAuditEntry[] = [];
+      for await (const entry of this.deps.auditLog.query(filter)) {
+        collected.push(entry);
+        if (collected.length >= limit) break;
+      }
+      // Audit log returns chronological order from the ledger; tail-collect
+      // here doesn't matter for ordering.
+      return {
+        ok: true,
+        channel: missionIpcChannels.queryAudit,
+        data: {
+          missionId: payload.missionId,
+          entries: collected
+        }
+      };
+    } catch (error) {
+      console.error("missionIpc: queryAudit failed", error);
+      return this.failure(missionIpcChannels.queryAudit, error);
     }
   }
 

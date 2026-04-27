@@ -31,7 +31,12 @@ export const missionIpcChannels = {
   // session that's parked in `awaiting`, or mark the mission complete to
   // close the session and bring the orbiting ship home.
   followUp: "andromeda:mission:followUp",
-  complete: "andromeda:mission:complete"
+  complete: "andromeda:mission:complete",
+  // Per-mission audit log query. Returns the audit trail keyed by
+  // missionId, optionally filtered to entries strictly newer than
+  // sinceIso. Used by the renderer's MissionDetailView to render a live
+  // activity feed (tool calls, model text, turn boundaries).
+  queryAudit: "andromeda:mission:queryAudit"
 } as const;
 
 export type MissionIpcChannel = (typeof missionIpcChannels)[keyof typeof missionIpcChannels];
@@ -147,6 +152,19 @@ export interface MissionCompleteRequestPayload {
 export interface MissionCompleteResponsePayload {
   readonly mission: Mission;
   readonly auditEntries: readonly MissionAuditEntry[];
+}
+
+export interface MissionQueryAuditRequestPayload {
+  readonly missionId: string;
+  /** ISO timestamp; if set, only entries with `occurredAt > sinceIso` are returned. */
+  readonly sinceIso?: string;
+  /** Cap on returned entries (chronological, oldest first). Default 500. */
+  readonly limit?: number;
+}
+
+export interface MissionQueryAuditResponsePayload {
+  readonly missionId: string;
+  readonly entries: readonly MissionAuditEntry[];
 }
 
 export interface MissionListResponsePayload {
@@ -283,7 +301,9 @@ export type MissionIpcResponse =
   | MissionIpcSuccess<typeof missionIpcChannels.followUp, MissionFollowUpResponsePayload>
   | MissionIpcFailure<typeof missionIpcChannels.followUp>
   | MissionIpcSuccess<typeof missionIpcChannels.complete, MissionCompleteResponsePayload>
-  | MissionIpcFailure<typeof missionIpcChannels.complete>;
+  | MissionIpcFailure<typeof missionIpcChannels.complete>
+  | MissionIpcSuccess<typeof missionIpcChannels.queryAudit, MissionQueryAuditResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.queryAudit>;
 
 // ---------------------------------------------------------------------------
 // Preload-facing API surface (typed for renderer consumption)
@@ -367,5 +387,11 @@ export interface MissionPreloadApi {
   ): Promise<
     | MissionIpcSuccess<typeof missionIpcChannels.complete, MissionCompleteResponsePayload>
     | MissionIpcFailure<typeof missionIpcChannels.complete>
+  >;
+  queryAudit(
+    payload: MissionQueryAuditRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.queryAudit, MissionQueryAuditResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.queryAudit>
   >;
 }

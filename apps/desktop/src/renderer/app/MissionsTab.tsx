@@ -20,6 +20,7 @@ import type {
   MissionSummarizeWorktreeDiffResponsePayload
 } from "@andromeda/shared/ipc/missionChannels";
 
+import { MissionDetailView } from "./MissionDetailView";
 import { TermTooltip } from "./TermTooltip";
 import { getTermByCategoryValue } from "./terminology";
 
@@ -927,6 +928,15 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                   ) : (
                     <span style={{ ...buildMissionMetaStyle(), opacity: 0.85 }}>{promptPreview}</span>
                   )}
+                  {isExpanded ? (
+                    <MissionDetailView
+                      missionId={mission.id}
+                      active={
+                        mission.status !== "complete" &&
+                        mission.status !== "cancelled"
+                      }
+                    />
+                  ) : null}
                   {(mission.status === "running" || mission.status === "awaiting") &&
                   FOLLOW_UP_CAPABLE_RUNTIMES.includes(mission.runtime) ? (
                     <div

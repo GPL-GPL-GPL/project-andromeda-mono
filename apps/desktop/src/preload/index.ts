@@ -40,6 +40,8 @@ import {
   type MissionFollowUpResponsePayload,
   type MissionCompleteRequestPayload,
   type MissionCompleteResponsePayload,
+  type MissionQueryAuditRequestPayload,
+  type MissionQueryAuditResponsePayload,
   type MissionStartRequestPayload,
   type MissionStartResponsePayload,
   type MissionStopRequestPayload,
@@ -150,6 +152,11 @@ const missionApi: MissionPreloadApi = {
     ipcRenderer.invoke(missionIpcChannels.complete, payload) as Promise<
       | MissionIpcSuccess<typeof missionIpcChannels.complete, MissionCompleteResponsePayload>
       | MissionIpcFailure<typeof missionIpcChannels.complete>
+    >,
+  queryAudit: (payload: MissionQueryAuditRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.queryAudit, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.queryAudit, MissionQueryAuditResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.queryAudit>
     >
   // TODO(phase 7): wire `runtimes` query + `onEvent` push subscription once
   // those channel constants and payload types are added to
