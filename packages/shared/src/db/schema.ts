@@ -1,0 +1,119 @@
+/**
+ * Phase 1 SQLite schema (sql.js-compatible). One DDL statement per array entry
+ * so the migration runner can execute them sequentially without parsing
+ * compound statements.
+ */
+export const CATALOG_DB_SCHEMA_VERSION = 1 as const;
+
+export const CATALOG_DB_MIGRATIONS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS catalog_entries (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    absolute_path TEXT NOT NULL UNIQUE,
+    stack_json TEXT NOT NULL,
+    git_state_json TEXT NOT NULL,
+    metrics_json TEXT NOT NULL,
+    readme_summary TEXT,
+    dev_actions_json TEXT NOT NULL,
+    local_urls_json TEXT NOT NULL,
+    lifecycle TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS scans (
+    id TEXT PRIMARY KEY NOT NULL,
+    root TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    completed_at TEXT,
+    duration_ms INTEGER,
+    entry_count INTEGER,
+    status TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS scan_entries (
+    scan_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    entry_snapshot_json TEXT NOT NULL,
+    snapshot_at TEXT NOT NULL,
+    PRIMARY KEY (scan_id, project_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_scan_entries_project_id ON scan_entries (project_id)`,
+  `CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    project_id TEXT,
+    mission_id TEXT,
+    worker_id TEXT,
+    payload_json TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_events_kind_occurred_at ON events (kind, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_events_project_id ON events (project_id)`,
+  `CREATE TABLE IF NOT EXISTS selected_stars (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    selected_at TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    dormant INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS layouts (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    position_x REAL NOT NULL,
+    position_y REAL NOT NULL,
+    position_z REAL NOT NULL,
+    radius REAL NOT NULL,
+    surface_density REAL NOT NULL,
+    lod_state TEXT NOT NULL,
+    layout_version INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS actions (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    requested_at TEXT NOT NULL,
+    completed_at TEXT,
+    denied_reason TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_actions_project_id_requested_at ON actions (project_id, requested_at)`,
+  `CREATE TABLE IF NOT EXISTS growth_snapshots (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL,
+    captured_at TEXT NOT NULL,
+    file_count INTEGER NOT NULL,
+    lines_of_code INTEGER NOT NULL,
+    lines_by_language_json TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_growth_snapshots_project_captured ON growth_snapshots (project_id, captured_at)`,
+  `CREATE TABLE IF NOT EXISTS _schema_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+  )`
+];
+
+/**
+ * SQL statement that records (or refreshes) the catalog schema version inside
+ * `_schema_meta`. Emitted at the end of a successful migration apply so the
+ * on-disk schema version is observable on the next bootstrap. Idempotent via
+ * `INSERT OR REPLACE` keyed on the constant id=1 row. Bind the integer
+ * version first, the ISO timestamp second.
+ */
+export const CATALOG_DB_SCHEMA_META_UPSERT =
+  `INSERT OR REPLACE INTO _schema_meta (id, version, updated_at) VALUES (1, ?, ?)` as const;
+
+/**
+ * SQL statement that reads the recorded schema version from `_schema_meta`.
+ * Returns zero rows when the table is empty (fresh DB or one that predates
+ * this meta table); the bootstrap treats that as `version === null` and
+ * proceeds with the normal migration apply.
+ */
+export const CATALOG_DB_SCHEMA_META_SELECT =
+  `SELECT version FROM _schema_meta WHERE id = 1` as const;

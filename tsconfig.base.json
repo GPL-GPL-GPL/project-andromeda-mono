@@ -1,0 +1,39 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noPropertyAccessFromIndexSignature": false,
+    "useUnknownInCatchVariables": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "allowSyntheticDefaultImports": true,
+    "verbatimModuleSyntax": false,
+    "ignoreDeprecations": "6.0",
+    "types": ["node"],
+    "paths": {
+      "@andromeda/shared": ["./packages/shared/src/index.ts"],
+      "@andromeda/shared/*": ["./packages/shared/src/*"],
+      "@andromeda/catalog": ["./packages/catalog/src/index.ts"],
+      "@andromeda/catalog/*": ["./packages/catalog/src/*"],
+      "@andromeda/renderer": ["./packages/renderer/src/index.ts"],
+      "@andromeda/renderer/*": ["./packages/renderer/src/*"],
+      "@andromeda/runtime": ["./packages/runtime/src/index.ts"],
+      "@andromeda/runtime/*": ["./packages/runtime/src/*"],
+      "@andromeda/memory": ["./packages/memory/src/index.ts"],
+      "@andromeda/memory/*": ["./packages/memory/src/*"],
+      "@andromeda/usage": ["./packages/usage/src/index.ts"],
+      "@andromeda/usage/*": ["./packages/usage/src/*"]
+    }
+  }
+}

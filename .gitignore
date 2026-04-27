@@ -1,0 +1,21 @@
+node_modules/
+dist/
+build/
+out/
+test-results/
+playwright-report/
+coverage/
+.vite/
+.turbo/
+.cache/
+.DS_Store
+*.log
+*.tsbuildinfo
+.env
+.env.local
+.env.*.local
+*.local
+
+# Andromeda app data (per-user, never checked in)
+app-data/
+.andromeda-cache/

@@ -1,0 +1,232 @@
+export const filesystemRealms = [
+  "agent-home",
+  "project-catalog",
+  "project-star",
+  "mission-worktree",
+  "history-store",
+  "memory-graph"
+] as const;
+
+export type FilesystemRealm = (typeof filesystemRealms)[number];
+
+export type ProjectLifecycleState = "selected" | "pinned" | "dormant";
+
+export interface GitState {
+  readonly branch: string | null;
+  readonly remoteUrl: string | null;
+  readonly hasUncommittedChanges: boolean;
+  readonly aheadBy: number;
+  readonly behindBy: number;
+}
+
+export interface ProjectStackSummary {
+  readonly languages: readonly string[];
+  readonly frameworks: readonly string[];
+  readonly packageManagers: readonly string[];
+  readonly runtimes: readonly string[];
+}
+
+export interface ProjectMetrics {
+  readonly linesOfCode: number;
+  readonly fileCount: number;
+  readonly lastScannedAt: string;
+  readonly linesByLanguage: Readonly<Record<string, number>>;
+}
+
+export interface DevAction {
+  readonly id: string;
+  readonly label: string;
+  readonly command: readonly string[];
+  readonly workingDirectory: string;
+}
+
+export interface LocalUrl {
+  readonly label: string;
+  readonly href: string;
+  readonly source: "detected" | "user";
+}
+
+export interface ProjectCatalogEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly absolutePath: string;
+  readonly stack: ProjectStackSummary;
+  readonly gitState: GitState;
+  readonly metrics: ProjectMetrics;
+  readonly readmeSummary: string | null;
+  readonly devActions: readonly DevAction[];
+  readonly localUrls: readonly LocalUrl[];
+  readonly lifecycle: ProjectLifecycleState;
+}
+
+export interface GalaxyPosition {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export type LevelOfDetailState = "catalog-only" | "distant" | "standard" | "inspection";
+
+export interface ProjectStarOverlay {
+  readonly id: string;
+  readonly kind: "mission" | "worker" | "collision" | "memory" | "usage" | "review";
+  readonly severity: "info" | "attention" | "blocked";
+}
+
+export interface ProjectStar {
+  readonly catalogEntry: ProjectCatalogEntry;
+  readonly position: GalaxyPosition;
+  readonly radius: number;
+  readonly surfaceDensity: number;
+  readonly lodState: LevelOfDetailState;
+  readonly overlays: readonly ProjectStarOverlay[];
+  readonly activeMissionIds: readonly string[];
+  readonly activeWorkerIds: readonly string[];
+  readonly collisionZoneIds: readonly string[];
+  readonly memoryNodeIds: readonly string[];
+  readonly usageLedgerIds: readonly string[];
+}
+
+export type WorkerRuntime = "codex-cli" | "claude-code-cli" | "openai-api" | "anthropic-api";
+export type WorkerProvider = "openai" | "anthropic" | "local";
+export type WorkerRole = "architect" | "implementer" | "reviewer" | "researcher" | "operator";
+export type WorkerStatus = "idle" | "planning" | "running" | "blocked" | "stopped" | "complete";
+
+export interface WorkerUnit {
+  readonly id: string;
+  readonly runtime: WorkerRuntime;
+  readonly provider: WorkerProvider;
+  readonly role: WorkerRole;
+  readonly status: WorkerStatus;
+  readonly currentMissionId: string | null;
+  readonly currentStarId: string | null;
+  readonly route: readonly string[];
+  readonly invokedSkills: readonly string[];
+  readonly controlGroupId: string | null;
+  readonly safetyPolicyId: string;
+}
+
+export type MissionStatus = "draft" | "planned" | "running" | "reviewing" | "blocked" | "complete" | "cancelled";
+
+export interface Mission {
+  readonly id: string;
+  readonly targetStarId: string;
+  readonly prompt: string;
+  readonly runtime: WorkerRuntime;
+  readonly role: WorkerRole;
+  readonly sandboxMode: "read-only" | "workspace-write" | "danger-full-access";
+  readonly worktreePath: string | null;
+  readonly status: MissionStatus;
+  readonly eventStreamId: string;
+  readonly reviewBundleId: string | null;
+  readonly memoryLinkIds: readonly string[];
+}
+
+export type AndromedaEventKind =
+  | "scan"
+  | "selection"
+  | "layout"
+  | "growth"
+  | "spawn"
+  | "telemetry"
+  | "file-touch"
+  | "blocker"
+  | "collision"
+  | "usage"
+  | "review"
+  | "memory"
+  | "compaction";
+
+export interface AndromedaEvent<TPayload extends Record<string, unknown> = Record<string, unknown>> {
+  readonly id: string;
+  readonly kind: AndromedaEventKind;
+  readonly occurredAt: string;
+  readonly projectId: string | null;
+  readonly missionId: string | null;
+  readonly workerId: string | null;
+  readonly payload: TPayload;
+}
+
+export interface MissionAuditActor {
+  readonly kind: "worker" | "user" | "system";
+  readonly id: string | null;
+}
+
+export interface MissionAuditEntry<TPayload extends Record<string, unknown> = Record<string, unknown>>
+  extends AndromedaEvent<TPayload> {
+  readonly actor: MissionAuditActor;
+  readonly actionKind: string;
+}
+
+export interface ContextPolicy {
+  readonly id: string;
+  readonly compactionTrigger: "manual" | "token-budget" | "mission-transition";
+  readonly promptTemplateId: string;
+  readonly tokenBudget: number;
+  readonly memoryRetrievalRules: readonly string[];
+  readonly excludedPaths: readonly string[];
+  readonly missionOverrideIds: readonly string[];
+}
+
+export interface RuntimeCapabilities {
+  readonly supportsStreaming: boolean;
+  readonly supportsWorktrees: boolean;
+  readonly supportsArtifactCollection: boolean;
+  readonly supportsCostEstimation: boolean;
+}
+
+export interface RuntimeAdapter {
+  readonly id: WorkerRuntime;
+  detect(): Promise<RuntimeCapabilities | null>;
+  spawn(mission: Mission): Promise<WorkerUnit>;
+  stop(workerId: string): Promise<void>;
+  streamEvents(workerId: string): AsyncIterable<AndromedaEvent>;
+  sendPrompt(workerId: string, prompt: string): Promise<void>;
+  collectArtifacts(missionId: string): Promise<readonly string[]>;
+  estimateCost(mission: Mission): Promise<number | null>;
+  describeCapabilities(): RuntimeCapabilities;
+}
+
+export interface SafetyPolicy {
+  readonly id: string;
+  readonly allowedPaths: readonly string[];
+  readonly deniedCommands: readonly string[];
+  readonly approvalThresholds: readonly string[];
+  readonly networkPolicy: "offline" | "local-only" | "approved" | "open";
+  readonly sandboxMode: Mission["sandboxMode"];
+  readonly destructiveActionRules: readonly string[];
+}
+
+export interface DesignToken {
+  readonly path: string;
+  readonly kind: "color" | "dimension" | "duration" | "typography" | "opacity";
+  readonly value: string;
+  readonly role: "base-60" | "support-30" | "signal-10" | "system";
+  readonly description: string;
+}
+
+export interface MaterialRecipe {
+  readonly id: string;
+  readonly baseColorToken: string;
+  readonly emissiveColorToken: string | null;
+  readonly metalness: number;
+  readonly roughness: number;
+  readonly opacity: number;
+  readonly glowIntensity: number;
+  readonly shaderUniformTokens: Readonly<Record<string, string>>;
+}
+
+export interface RendererDiagnostics {
+  readonly framesPerSecond: number;
+  readonly drawCalls: number;
+  readonly triangleCount: number;
+  readonly geometryMemoryBytes: number;
+  readonly textureMemoryBytes: number;
+  readonly selectedObjectId: string | null;
+  readonly sampledAt: string;
+}
+
+export interface LayoutSeed {
+  readonly seedHash: string;
+  readonly version: number;
+}
