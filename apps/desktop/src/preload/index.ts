@@ -28,6 +28,8 @@ import {
   type MissionPreloadApi,
   type MissionPreviewGitInitRequestPayload,
   type MissionPreviewGitInitResponsePayload,
+  type MissionRevealWorktreeRequestPayload,
+  type MissionRevealWorktreeResponsePayload,
   type MissionStartRequestPayload,
   type MissionStartResponsePayload,
   type MissionStopRequestPayload,
@@ -108,6 +110,11 @@ const missionApi: MissionPreloadApi = {
     ipcRenderer.invoke(missionIpcChannels.initializeGit, payload) as Promise<
       | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
       | MissionIpcFailure<typeof missionIpcChannels.initializeGit>
+    >,
+  revealWorktree: (payload: MissionRevealWorktreeRequestPayload) =>
+    ipcRenderer.invoke(missionIpcChannels.revealWorktree, payload) as Promise<
+      | MissionIpcSuccess<typeof missionIpcChannels.revealWorktree, MissionRevealWorktreeResponsePayload>
+      | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>
     >
   // TODO(phase 7): wire `runtimes` query + `onEvent` push subscription once
   // those channel constants and payload types are added to

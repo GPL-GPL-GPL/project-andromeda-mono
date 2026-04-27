@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { ipcMain, type BrowserWindow } from "electron";
+import { ipcMain, shell, type BrowserWindow } from "electron";
 
 import type {
   GitInitializer,
@@ -31,6 +31,8 @@ import {
   type MissionListResponsePayload,
   type MissionPreviewGitInitRequestPayload,
   type MissionPreviewGitInitResponsePayload,
+  type MissionRevealWorktreeRequestPayload,
+  type MissionRevealWorktreeResponsePayload,
   type MissionStartRequestPayload,
   type MissionStartResponsePayload,
   type MissionStopRequestPayload,
@@ -134,6 +136,11 @@ export class MissionIpc {
       missionIpcChannels.initializeGit,
       async (_e, payload: MissionInitializeGitRequestPayload) =>
         this.handleInitializeGit(payload)
+    );
+    ipcMain.handle(
+      missionIpcChannels.revealWorktree,
+      async (_e, payload: MissionRevealWorktreeRequestPayload) =>
+        this.handleRevealWorktree(payload)
     );
     // TODO(phase 7): wire `runtimes` channel — capability detection (which CLI
     // adapters are available on this host). Channel constant not yet present
@@ -497,6 +504,42 @@ export class MissionIpc {
     } catch (error) {
       console.error("missionIpc: initializeGit failed", error);
       return this.failure(missionIpcChannels.initializeGit, error);
+    }
+  }
+
+  /**
+   * Open the mission's worktree directory in the OS file explorer.
+   * Returns an error if the mission has no worktree allocated yet
+   * (e.g. it failed to start, or it's still in `draft`).
+   */
+  private async handleRevealWorktree(
+    payload: MissionRevealWorktreeRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.revealWorktree, MissionRevealWorktreeResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>
+  > {
+    try {
+      const mission = await this.deps.missionStore.get(payload.missionId);
+      if (mission === null) {
+        throw new Error(`Mission not found: ${payload.missionId}`);
+      }
+      if (mission.worktreePath === null) {
+        throw new Error(
+          `Mission "${payload.missionId}" has no worktree allocated yet — nothing to reveal.`
+        );
+      }
+      const failureMessage = await shell.openPath(mission.worktreePath);
+      if (failureMessage.length > 0) {
+        throw new Error(`shell.openPath failed: ${failureMessage}`);
+      }
+      return {
+        ok: true,
+        channel: missionIpcChannels.revealWorktree,
+        data: { missionId: mission.id, revealedPath: mission.worktreePath }
+      };
+    } catch (error) {
+      console.error("missionIpc: revealWorktree failed", error);
+      return this.failure(missionIpcChannels.revealWorktree, error);
     }
   }
 

@@ -22,7 +22,8 @@ export const missionIpcChannels = {
   // renderer first calls previewGitInit to show the user what would be
   // committed, then initializeGit once the user confirms.
   previewGitInit: "andromeda:mission:previewGitInit",
-  initializeGit: "andromeda:mission:initializeGit"
+  initializeGit: "andromeda:mission:initializeGit",
+  revealWorktree: "andromeda:mission:revealWorktree"
 } as const;
 
 export type MissionIpcChannel = (typeof missionIpcChannels)[keyof typeof missionIpcChannels];
@@ -80,6 +81,10 @@ export interface MissionInitializeGitRequestPayload {
   readonly commitMessage?: string;
 }
 
+export interface MissionRevealWorktreeRequestPayload {
+  readonly missionId: string;
+}
+
 // ---------------------------------------------------------------------------
 // Response payloads
 // ---------------------------------------------------------------------------
@@ -123,6 +128,11 @@ export interface MissionInitializeGitResponsePayload {
   readonly initialCommitSha: string;
 }
 
+export interface MissionRevealWorktreeResponsePayload {
+  readonly missionId: string;
+  readonly revealedPath: string;
+}
+
 // ---------------------------------------------------------------------------
 // Discriminated request/response unions keyed on `channel`
 // ---------------------------------------------------------------------------
@@ -143,6 +153,10 @@ export type MissionIpcRequest =
   | {
       readonly channel: typeof missionIpcChannels.initializeGit;
       readonly payload: MissionInitializeGitRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.revealWorktree;
+      readonly payload: MissionRevealWorktreeRequestPayload;
     };
 
 export type MissionIpcSuccess<TChannel extends MissionIpcChannel, TData> = {
@@ -171,7 +185,9 @@ export type MissionIpcResponse =
   | MissionIpcSuccess<typeof missionIpcChannels.previewGitInit, MissionPreviewGitInitResponsePayload>
   | MissionIpcFailure<typeof missionIpcChannels.previewGitInit>
   | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
-  | MissionIpcFailure<typeof missionIpcChannels.initializeGit>;
+  | MissionIpcFailure<typeof missionIpcChannels.initializeGit>
+  | MissionIpcSuccess<typeof missionIpcChannels.revealWorktree, MissionRevealWorktreeResponsePayload>
+  | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>;
 
 // ---------------------------------------------------------------------------
 // Preload-facing API surface (typed for renderer consumption)
@@ -219,5 +235,11 @@ export interface MissionPreloadApi {
   ): Promise<
     | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
     | MissionIpcFailure<typeof missionIpcChannels.initializeGit>
+  >;
+  revealWorktree(
+    payload: MissionRevealWorktreeRequestPayload
+  ): Promise<
+    | MissionIpcSuccess<typeof missionIpcChannels.revealWorktree, MissionRevealWorktreeResponsePayload>
+    | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>
   >;
 }

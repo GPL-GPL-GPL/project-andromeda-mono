@@ -455,6 +455,18 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     setGitInitError(null);
   }, []);
 
+  const handleRevealWorktree = useCallback(async (missionId: string): Promise<void> => {
+    if (typeof window.andromeda.mission.revealWorktree !== "function") {
+      // Stale preload bundle. Fail loudly but don't crash.
+      console.error("MissionsTab.handleRevealWorktree: preload missing revealWorktree");
+      return;
+    }
+    const response = await window.andromeda.mission.revealWorktree({ missionId });
+    if (!response.ok) {
+      console.error("MissionsTab.handleRevealWorktree:", response.error);
+    }
+  }, []);
+
   return (
     <div style={buildPanelStyle()} data-component="andromeda-missions-tab">
       <section data-component="andromeda-mission-composer" style={buildPanelStyle()}>
@@ -631,6 +643,39 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
                         {mission.status}
                       </span>
                     </TermTooltip>
+                    {mission.worktreePath !== null ? (
+                      <>
+                        {" · "}
+                        <button
+                          type="button"
+                          data-action="mission-reveal-worktree"
+                          data-mission-id={mission.id}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleRevealWorktree(mission.id);
+                          }}
+                          onKeyDown={(event) => event.stopPropagation()}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            height: "20px",
+                            padding: "0 8px",
+                            backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+                            color: readDesignTokenValue("appChrome.textPrimary"),
+                            borderColor: readDesignTokenValue("appChrome.panelBorder"),
+                            borderStyle: "solid",
+                            borderWidth: "1px",
+                            borderRadius: "3px",
+                            fontFamily: '"Inter", "Segoe UI", system-ui, sans-serif',
+                            fontSize: "0.74rem",
+                            cursor: "pointer"
+                          }}
+                          title="Open the mission's worktree directory in your file explorer"
+                        >
+                          Open
+                        </button>
+                      </>
+                    ) : null}
                   </span>
                   {isExpanded ? (
                     <pre
