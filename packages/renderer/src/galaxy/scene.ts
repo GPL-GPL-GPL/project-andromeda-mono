@@ -10,12 +10,15 @@ import {
   PerspectiveCamera,
   Points,
   PointsMaterial,
+  Raycaster,
   Scene,
+  Vector2,
   Vector3,
   WebGLRenderer,
   type BufferGeometry,
   type Material
 } from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 import type { ProjectStar, RendererDiagnostics } from "@andromeda/shared/domain/types";
 import { materialRecipes } from "@andromeda/shared/design/material-recipes";
@@ -46,6 +49,7 @@ export interface GalaxySceneState {
 export interface GalaxySceneMountOptions {
   readonly canvas: HTMLCanvasElement;
   readonly canvasId: string;
+  readonly onStarClick?: (starId: string) => void;
 }
 
 export interface GalaxyScene {
@@ -142,7 +146,11 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private agentHomeCore: Mesh | null = null;
   private agentHomeHalo: Mesh | null = null;
   private agentHomeGroup: Mesh[] = [];
-  private wheelHandler: ((event: WheelEvent) => void) | null = null;
+  private controls: OrbitControls | null = null;
+  private pointerDownPosition: { x: number; y: number } | null = null;
+  private pointerDownHandler: ((event: PointerEvent) => void) | null = null;
+  private pointerUpHandler: ((event: PointerEvent) => void) | null = null;
+  private onStarClick: ((starId: string) => void) | null = null;
 
   public constructor(
     instancedMaterialFactory: InstancedRecipeMaterialFactory = new DefaultInstancedRecipeMaterialFactory()
@@ -167,6 +175,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     };
 
     const { canvas, canvasId } = options;
+    this.onStarClick = options.onStarClick ?? null;
 
     try {
       // ADR 0002 mandates WebGL2. Probe the canvas before constructing
@@ -214,7 +223,8 @@ export class DefaultGalaxyScene implements GalaxyScene {
       this.installBackgroundStarfield(scene);
       this.installAgentHome(scene);
       this.installAmbientLighting(scene);
-      this.installScrollZoom(canvas);
+      this.installOrbitControls(canvas, camera);
+      this.installPointerInteraction(canvas);
 
       const ResizeObserverCtor =
         typeof globalThis !== "undefined"
@@ -237,6 +247,9 @@ export class DefaultGalaxyScene implements GalaxyScene {
       // Camera position stays at the user's last scroll-zoom value.
       renderer.setAnimationLoop(() => {
         this.advanceAgentHomePulse();
+        if (this.controls !== null) {
+          this.controls.update();
+        }
         this.renderFrame();
       });
       this.renderLoopStarted = true;
@@ -476,20 +489,101 @@ export class DefaultGalaxyScene implements GalaxyScene {
     void scene;
   }
 
-  private installScrollZoom(canvas: HTMLCanvasElement): void {
-    const handler = (event: WheelEvent): void => {
-      const camera = this.camera;
-      if (camera === null) {
+  /**
+   * Install Three.js OrbitControls so the user can:
+   *   - Left-drag to orbit around agent home (rotate camera around target).
+   *   - Right-drag (or two-finger drag) to pan.
+   *   - Scroll wheel / pinch to dolly (zoom).
+   * Damping gives smooth ease-out after release. The controls' `target`
+   * stays at the origin (agent home) so orbit is "around home" by default;
+   * when the user clicks a star, App.tsx can update target via setOrbitTarget.
+   */
+  private installOrbitControls(canvas: HTMLCanvasElement, camera: PerspectiveCamera): void {
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = SCROLL_ZOOM_MIN_Z;
+    controls.maxDistance = SCROLL_ZOOM_MAX_Z;
+    controls.zoomSpeed = 0.9;
+    controls.rotateSpeed = 0.7;
+    controls.panSpeed = 0.8;
+    // Allow full polar rotation — viewing "above" and "below" home is a
+    // first-class operation. minPolarAngle defaults to 0; we leave it.
+    controls.target.set(0, 0, 0);
+    controls.update();
+    this.controls = controls;
+  }
+
+  /**
+   * Install pointer click → raycast → onStarClick. Distinguishes clicks
+   * (pointer didn't move much between down + up) from drags (camera orbit)
+   * so OrbitControls and click selection coexist on the same canvas.
+   */
+  private installPointerInteraction(canvas: HTMLCanvasElement): void {
+    const CLICK_THRESHOLD_PX = 5;
+
+    const downHandler = (event: PointerEvent): void => {
+      // Only track the primary button (left). OrbitControls owns right + wheel.
+      if (event.button !== 0) {
+        this.pointerDownPosition = null;
         return;
       }
-      event.preventDefault();
-      const direction = event.deltaY > 0 ? 1 : -1;
-      const nextZ = camera.position.z + direction * SCROLL_ZOOM_STEP;
-      camera.position.z = Math.max(SCROLL_ZOOM_MIN_Z, Math.min(SCROLL_ZOOM_MAX_Z, nextZ));
-      camera.lookAt(0, 0, 0);
+      this.pointerDownPosition = { x: event.clientX, y: event.clientY };
     };
-    canvas.addEventListener("wheel", handler, { passive: false });
-    this.wheelHandler = handler;
+
+    const upHandler = (event: PointerEvent): void => {
+      const start = this.pointerDownPosition;
+      this.pointerDownPosition = null;
+      if (start === null || event.button !== 0) {
+        return;
+      }
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+      if (distance > CLICK_THRESHOLD_PX) {
+        // It was a drag (orbit). OrbitControls handled the camera; do not
+        // treat it as a click on a star.
+        return;
+      }
+      this.handleCanvasClick(canvas, event);
+    };
+
+    canvas.addEventListener("pointerdown", downHandler);
+    canvas.addEventListener("pointerup", upHandler);
+    this.pointerDownHandler = downHandler;
+    this.pointerUpHandler = upHandler;
+  }
+
+  private handleCanvasClick(canvas: HTMLCanvasElement, event: PointerEvent): void {
+    const camera = this.camera;
+    const mesh = this.starInstancedMesh;
+    const onClick = this.onStarClick;
+    if (camera === null || mesh === null || onClick === null) {
+      return;
+    }
+
+    // Convert client coords to normalized device coords (-1..1).
+    const rect = canvas.getBoundingClientRect();
+    const ndcX = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+
+    const raycaster = new Raycaster();
+    raycaster.setFromCamera(new Vector2(ndcX, ndcY), camera);
+    const intersections = raycaster.intersectObject(mesh, false);
+    if (intersections.length === 0) {
+      return;
+    }
+    const hit = intersections[0];
+    if (hit === undefined || hit.instanceId === undefined) {
+      return;
+    }
+    // Reverse-lookup star id by instanceIndex.
+    for (const [starId, record] of this.starRecords) {
+      if (record.instanceIndex === hit.instanceId) {
+        onClick(starId);
+        return;
+      }
+    }
   }
 
   private advanceAgentHomePulse(): void {
@@ -662,10 +756,23 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.starCapacity = 0;
     this.starHighWaterMark = 0;
 
-    if (this.wheelHandler !== null && this.mountedCanvas !== null) {
-      this.mountedCanvas.removeEventListener("wheel", this.wheelHandler);
+    if (this.controls !== null) {
+      this.controls.dispose();
+      this.controls = null;
     }
-    this.wheelHandler = null;
+
+    if (this.mountedCanvas !== null) {
+      if (this.pointerDownHandler !== null) {
+        this.mountedCanvas.removeEventListener("pointerdown", this.pointerDownHandler);
+      }
+      if (this.pointerUpHandler !== null) {
+        this.mountedCanvas.removeEventListener("pointerup", this.pointerUpHandler);
+      }
+    }
+    this.pointerDownHandler = null;
+    this.pointerUpHandler = null;
+    this.pointerDownPosition = null;
+    this.onStarClick = null;
 
     if (this.backgroundStars !== null) {
       this.backgroundStars.removeFromParent();

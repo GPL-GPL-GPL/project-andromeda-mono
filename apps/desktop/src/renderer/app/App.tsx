@@ -515,7 +515,16 @@ function MainShell(props: MainShellProps): ReactElement {
     isMountedRef.current = true;
 
     void scene
-      .mount({ canvas, canvasId: GALAXY_CANVAS_ID })
+      .mount({
+        canvas,
+        canvasId: GALAXY_CANVAS_ID,
+        onStarClick: (starId: string) => {
+          if (isMountedRef.current) {
+            setComposerStarId(starId);
+            setActiveTab("missions");
+          }
+        }
+      })
       .catch((mountError: unknown) => {
         const message = mountError instanceof Error ? mountError.message : String(mountError);
         if (isMountedRef.current) {
@@ -757,7 +766,7 @@ function MainShell(props: MainShellProps): ReactElement {
                     data-component="andromeda-project-list"
                     style={{ ...buildProjectListStyle(), listStyle: "none", margin: 0, padding: 0 }}
                   >
-                    {stars.slice(0, 16).map((star) => {
+                    {stars.map((star) => {
                       const entry = star.catalogEntry;
                       const isActive = entry.lifecycle === "selected" || entry.lifecycle === "pinned";
                       const stackTokens = entry.stack.languages.slice(0, 3).join(" / ");
@@ -786,13 +795,6 @@ function MainShell(props: MainShellProps): ReactElement {
                         </li>
                       );
                     })}
-                    {stars.length > 16
-                      ? (
-                        <li style={{ ...buildProjectMetaStyle(), padding: "6px 10px" }}>
-                          + {stars.length - 16} more
-                        </li>
-                      )
-                      : null}
                   </ul>
                 )}
             </div>
