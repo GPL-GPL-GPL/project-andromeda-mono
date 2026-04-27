@@ -15,7 +15,7 @@ import {
   type Webgl2SupportProbe,
   type Webgl2SupportReport
 } from "@andromeda/renderer";
-import { ObservatoryShell, type ObservatoryDataset } from "@andromeda/usage";
+import { ObservatoryShell, type ObservatoryDataset } from "@andromeda/usage/views";
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
 import type { ProjectCatalogEntry, ProjectStar } from "@andromeda/shared/domain/types";
 

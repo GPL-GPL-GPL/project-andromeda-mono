@@ -5,21 +5,35 @@ import { defineConfig, externalizeDepsPlugin } from "electron-vite";
 
 const monorepoRoot = resolve(__dirname, "../..");
 
-const alias = {
-  "@andromeda/shared": resolve(monorepoRoot, "packages/shared/src/index.ts"),
-  "@andromeda/shared/": resolve(monorepoRoot, "packages/shared/src/"),
-  "@andromeda/catalog": resolve(monorepoRoot, "packages/catalog/src/index.ts"),
-  "@andromeda/catalog/": resolve(monorepoRoot, "packages/catalog/src/"),
-  "@andromeda/renderer": resolve(monorepoRoot, "packages/renderer/src/index.ts"),
-  "@andromeda/renderer/": resolve(monorepoRoot, "packages/renderer/src/"),
-  "@andromeda/runtime": resolve(monorepoRoot, "packages/runtime/src/index.ts"),
-  "@andromeda/runtime/": resolve(monorepoRoot, "packages/runtime/src/"),
-  "@andromeda/memory": resolve(monorepoRoot, "packages/memory/src/index.ts"),
-  "@andromeda/memory/": resolve(monorepoRoot, "packages/memory/src/"),
-  "@andromeda/usage": resolve(monorepoRoot, "packages/usage/src/index.ts"),
-  "@andromeda/usage/": resolve(monorepoRoot, "packages/usage/src/"),
-  "@desktop": resolve(__dirname, "src")
+const packageNames = [
+  "shared",
+  "catalog",
+  "renderer",
+  "runtime",
+  "memory",
+  "usage"
+] as const;
+
+// Subpath aliases must come before barrel aliases so the deeper match wins.
+// Vite's alias matcher walks the array in order; prefix-matched string aliases
+// would otherwise rewrite `@andromeda/shared/design/tokens` to
+// `<path-to>/index.ts/design/tokens`.
+const subpathAliases = packageNames.map((name) => ({
+  find: new RegExp(`^@andromeda/${name}/(.*)$`),
+  replacement: resolve(monorepoRoot, `packages/${name}/src/$1`)
+}));
+
+const barrelAliases = packageNames.map((name) => ({
+  find: new RegExp(`^@andromeda/${name}$`),
+  replacement: resolve(monorepoRoot, `packages/${name}/src/index.ts`)
+}));
+
+const desktopAlias = {
+  find: /^@desktop\/(.*)$/,
+  replacement: resolve(__dirname, "src/$1")
 };
+
+const alias = [...subpathAliases, ...barrelAliases, desktopAlias];
 
 export default defineConfig({
   main: {
