@@ -14,7 +14,8 @@ export const fleetIpcChannels = {
   list: "andromeda:fleet:list",
   get: "andromeda:fleet:get",
   abortLane: "andromeda:fleet:abortLane",
-  abortRun: "andromeda:fleet:abortRun"
+  abortRun: "andromeda:fleet:abortRun",
+  compile: "andromeda:fleet:compile"
 } as const;
 
 export type FleetIpcChannel = (typeof fleetIpcChannels)[keyof typeof fleetIpcChannels];
@@ -71,6 +72,24 @@ export interface FleetAbortRunRequestPayload {
   readonly fleetRunId: string;
 }
 
+export interface FleetCompileRequestPayload {
+  readonly prose: string;
+  readonly model?: string;
+}
+
+/**
+ * Lane preview shape sent back to the renderer alongside the raw spec.
+ * Lets FleetOrchestrator render the wave map without re-parsing the
+ * markdown in the renderer process.
+ */
+export interface FleetCompileLanePreview {
+  readonly id: string;
+  readonly title: string;
+  readonly dependsOn: readonly string[];
+  readonly softDeps: readonly string[];
+  readonly ownedPaths: readonly string[];
+}
+
 // ---------------------------------------------------------------------------
 // Response payloads
 // ---------------------------------------------------------------------------
@@ -97,6 +116,22 @@ export interface FleetAbortRunResponsePayload {
   readonly fleetRunId: string;
 }
 
+export type FleetCompileResponsePayload =
+  | {
+      readonly ok: true;
+      readonly specMarkdown: string;
+      readonly specPath: string;
+      readonly lanesPreview: readonly FleetCompileLanePreview[];
+      readonly promptVersion: string;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly specMarkdown: string;
+      readonly parseErrorLine?: number;
+      readonly promptVersion: string;
+    };
+
 // ---------------------------------------------------------------------------
 // Discriminated request/response unions keyed on `channel`
 // ---------------------------------------------------------------------------
@@ -106,7 +141,8 @@ export type FleetIpcRequest =
   | { readonly channel: typeof fleetIpcChannels.list; readonly payload: FleetListRequestPayload }
   | { readonly channel: typeof fleetIpcChannels.get; readonly payload: FleetGetRequestPayload }
   | { readonly channel: typeof fleetIpcChannels.abortLane; readonly payload: FleetAbortLaneRequestPayload }
-  | { readonly channel: typeof fleetIpcChannels.abortRun; readonly payload: FleetAbortRunRequestPayload };
+  | { readonly channel: typeof fleetIpcChannels.abortRun; readonly payload: FleetAbortRunRequestPayload }
+  | { readonly channel: typeof fleetIpcChannels.compile; readonly payload: FleetCompileRequestPayload };
 
 export type FleetIpcSuccess<TChannel extends FleetIpcChannel, TData> = {
   readonly ok: true;
@@ -130,7 +166,9 @@ export type FleetIpcResponse =
   | FleetIpcSuccess<typeof fleetIpcChannels.abortLane, FleetAbortLaneResponsePayload>
   | FleetIpcFailure<typeof fleetIpcChannels.abortLane>
   | FleetIpcSuccess<typeof fleetIpcChannels.abortRun, FleetAbortRunResponsePayload>
-  | FleetIpcFailure<typeof fleetIpcChannels.abortRun>;
+  | FleetIpcFailure<typeof fleetIpcChannels.abortRun>
+  | FleetIpcSuccess<typeof fleetIpcChannels.compile, FleetCompileResponsePayload>
+  | FleetIpcFailure<typeof fleetIpcChannels.compile>;
 
 // ---------------------------------------------------------------------------
 // Push event channel (main -> renderer)
@@ -176,6 +214,12 @@ export interface FleetPreloadApi {
   ): Promise<
     | FleetIpcSuccess<typeof fleetIpcChannels.abortRun, FleetAbortRunResponsePayload>
     | FleetIpcFailure<typeof fleetIpcChannels.abortRun>
+  >;
+  compile(
+    payload: FleetCompileRequestPayload
+  ): Promise<
+    | FleetIpcSuccess<typeof fleetIpcChannels.compile, FleetCompileResponsePayload>
+    | FleetIpcFailure<typeof fleetIpcChannels.compile>
   >;
   /**
    * Subscribe to fleet:event push notifications. Returns an unsubscribe

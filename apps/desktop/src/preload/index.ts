@@ -20,6 +20,8 @@ import {
   fleetIpcChannels,
   type FleetAbortLaneRequestPayload,
   type FleetAbortRunRequestPayload,
+  type FleetCompileRequestPayload,
+  type FleetCompileResponsePayload,
   type FleetEventPayload,
   type FleetGetRequestPayload,
   type FleetIpcFailure,
@@ -223,6 +225,11 @@ const fleetApi: FleetPreloadApi = {
     ipcRenderer.invoke(fleetIpcChannels.abortRun, payload) as Promise<
       | FleetIpcSuccess<typeof fleetIpcChannels.abortRun, FleetAbortRunResponsePayload>
       | FleetIpcFailure<typeof fleetIpcChannels.abortRun>
+    >,
+  compile: (payload: FleetCompileRequestPayload) =>
+    ipcRenderer.invoke(fleetIpcChannels.compile, payload) as Promise<
+      | FleetIpcSuccess<typeof fleetIpcChannels.compile, FleetCompileResponsePayload>
+      | FleetIpcFailure<typeof fleetIpcChannels.compile>
     >,
   onEvent: (listener: (payload: FleetEventPayload) => void) => {
     const wrapped = (_event: unknown, payload: FleetEventPayload): void => listener(payload);

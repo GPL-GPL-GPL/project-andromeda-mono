@@ -1,6 +1,11 @@
 import { ipcMain, type BrowserWindow } from "electron";
 
-import type { FleetRunner, FleetStore, MissionStore } from "@andromeda/runtime";
+import type {
+  FleetCompiler,
+  FleetRunner,
+  FleetStore,
+  MissionStore
+} from "@andromeda/runtime";
 import type { Mission, MissionStatus } from "@andromeda/shared/domain/types";
 import {
   fleetIpcChannels,
@@ -8,6 +13,8 @@ import {
   type FleetAbortLaneResponsePayload,
   type FleetAbortRunRequestPayload,
   type FleetAbortRunResponsePayload,
+  type FleetCompileRequestPayload,
+  type FleetCompileResponsePayload,
   type FleetGetRequestPayload,
   type FleetGetResponsePayload,
   type FleetIpcChannel,
@@ -20,6 +27,7 @@ export interface FleetIpcDependencies {
   readonly fleetRunner: FleetRunner;
   readonly fleetStore: FleetStore;
   readonly missionStore: MissionStore;
+  readonly fleetCompiler: FleetCompiler;
   readonly mainWindow?: BrowserWindow | null;
 }
 
@@ -83,6 +91,10 @@ export class FleetIpc {
       fleetIpcChannels.abortRun,
       async (_e, payload: FleetAbortRunRequestPayload) =>
         this.handleAbortRun(payload)
+    );
+    ipcMain.handle(
+      fleetIpcChannels.compile,
+      async (_e, payload: FleetCompileRequestPayload) => this.handleCompile(payload)
     );
 
     // Subscribe once to mission transitions; rebroadcast any fleet-mission
@@ -250,6 +262,61 @@ export class FleetIpc {
       return {
         ok: false,
         channel: fleetIpcChannels.abortRun,
+        error: (err as Error).message ?? String(err)
+      };
+    }
+  }
+
+  private async handleCompile(
+    payload: FleetCompileRequestPayload
+  ): Promise<
+    | OkResponse<typeof fleetIpcChannels.compile, FleetCompileResponsePayload>
+    | ErrResponse<typeof fleetIpcChannels.compile>
+  > {
+    if (typeof payload.prose !== "string" || payload.prose.trim().length === 0) {
+      return {
+        ok: false,
+        channel: fleetIpcChannels.compile,
+        error: "fleet:compile requires non-empty prose."
+      };
+    }
+    try {
+      const result = await this.deps.fleetCompiler.compile({
+        prose: payload.prose,
+        ...(payload.model !== undefined ? { model: payload.model } : {})
+      });
+      const data: FleetCompileResponsePayload = result.ok
+        ? {
+            ok: true,
+            specMarkdown: result.specMarkdown,
+            specPath: result.specPath,
+            promptVersion: result.promptVersion,
+            lanesPreview: result.lanes.map((lane) => ({
+              id: lane.id,
+              title: lane.title,
+              dependsOn: lane.dependsOn,
+              softDeps: lane.softDeps,
+              ownedPaths: lane.ownedPaths
+            }))
+          }
+        : {
+            ok: false,
+            error: result.error,
+            specMarkdown: result.specMarkdown,
+            promptVersion: result.promptVersion,
+            ...(result.parseErrorLine !== undefined
+              ? { parseErrorLine: result.parseErrorLine }
+              : {})
+          };
+      return {
+        ok: true,
+        channel: fleetIpcChannels.compile,
+        data
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        channel: fleetIpcChannels.compile,
         error: (err as Error).message ?? String(err)
       };
     }

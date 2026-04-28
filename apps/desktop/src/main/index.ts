@@ -12,6 +12,7 @@ import { SqlJsMemoryGraph, SqlJsVectorStore } from "@andromeda/memory";
 import {
   AndromedaAgentAdapter,
   FilesystemWorktreeManager,
+  FleetCompiler,
   FleetRunner,
   InMemoryFleetStore,
   InMemoryMissionStore,
@@ -201,10 +202,14 @@ class AndromedaElectronApplication {
       runtimeRegistry,
       repoRoot: process.cwd()
     });
+    const fleetCompiler = new FleetCompiler({
+      repoRoot: process.cwd()
+    });
     const fleetIpc = new FleetIpc({
       fleetRunner,
       fleetStore,
       missionStore,
+      fleetCompiler,
       mainWindow: null
     });
     fleetIpc.register();
