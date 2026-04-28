@@ -335,7 +335,18 @@ export class FleetWorktreeError extends Error {
     message: string,
     cause?: unknown
   ) {
-    super(message, cause === undefined ? undefined : { cause });
+    // Surface the underlying git stderr/message inline so console.log
+    // shows it without having to walk Error.cause chains. Node's
+    // execFile rejection has .stderr; otherwise fall back to .message.
+    const underlying =
+      cause !== undefined && cause !== null
+        ? extractUnderlyingMessage(cause)
+        : null;
+    const enrichedMessage =
+      underlying !== null && underlying.length > 0
+        ? `${message}\n  underlying: ${underlying}`
+        : message;
+    super(enrichedMessage, cause === undefined ? undefined : { cause });
     this.name = "FleetWorktreeError";
   }
 }
@@ -1262,4 +1273,18 @@ function isNodeFsErrorWithCode(error: unknown): error is NodeFsError {
     error instanceof Error &&
     typeof (error as { code?: unknown }).code === "string"
   );
+}
+
+/**
+ * Pull a useful one-line message out of an unknown caught error. Prefers
+ * Node's `execFile` rejection shape (.stderr) since git failures land
+ * there, falls back to .message, last-resort String(error).
+ */
+function extractUnderlyingMessage(err: unknown): string {
+  if (err === null || err === undefined) return "";
+  const obj = err as { stderr?: unknown; message?: unknown };
+  const stderr = typeof obj.stderr === "string" ? obj.stderr.trim() : "";
+  if (stderr.length > 0) return stderr.split(/\r?\n/u).join(" | ");
+  if (typeof obj.message === "string") return obj.message;
+  return String(err);
 }

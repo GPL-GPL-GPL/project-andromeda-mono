@@ -193,7 +193,11 @@ describe("FleetRunner", () => {
     const fleetStore = new InMemoryFleetStore();
     const worktreeManager = makeManager(repo);
     const adapter = makeQuickFinishAdapter({
-      // Drop a file the lane "produced" so commitLaneOutput has something to commit.
+      // Drop a file the lane "produced" AND commit it — production
+      // andromeda-agent adapter does this via the per-turn auto-commit
+      // (commitTurn). FleetRunner doesn't run its own git add/commit,
+      // so the fake adapter must do the commit itself or the lane
+      // branch stays at the base SHA and the merge is a no-op.
       async onSpawn(mission: Mission) {
         if (mission.worktreePath !== null) {
           await mkdir(path.join(mission.worktreePath, "_smoke"), { recursive: true });
@@ -201,6 +205,31 @@ describe("FleetRunner", () => {
             path.join(mission.worktreePath, "_smoke", `${mission.laneId}.txt`),
             mission.laneId ?? "",
             "utf8"
+          );
+          await execFileAsync(
+            "git",
+            [
+              "-c",
+              "user.name=Andromeda Test",
+              "-c",
+              "user.email=t@e.com",
+              "add",
+              "-A"
+            ],
+            { cwd: mission.worktreePath, timeout: 30_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }
+          );
+          await execFileAsync(
+            "git",
+            [
+              "-c",
+              "user.name=Andromeda Test",
+              "-c",
+              "user.email=t@e.com",
+              "commit",
+              "-m",
+              `mission turn @ test ${mission.laneId}`
+            ],
+            { cwd: mission.worktreePath, timeout: 30_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }
           );
         }
       }

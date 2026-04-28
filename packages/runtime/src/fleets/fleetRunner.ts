@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -250,13 +250,14 @@ export class FleetRunner {
           break;
         }
 
+        // The andromeda-agent adapter's per-turn auto-commit (commitTurn)
+        // already captures the lane's work as a "mission turn @ <ts>" commit
+        // on the lane branch. We do NOT run our own git add/commit here:
+        // that would race with the auto-commit on .git/index.lock and fail
+        // intermittently. The agent's commit is the source of truth; we
+        // just merge the lane branch into integration.
         for (const outcome of outcomes) {
           try {
-            await this.deps.worktreeManager.commitLaneOutput({
-              worktreePath: outcome.launch.worktreePath,
-              message: `lane ${outcome.launch.lane.id}: ${outcome.launch.lane.title}`,
-              excludePaths: ["team-context.md"]
-            });
             await this.deps.worktreeManager.mergeLaneIntoIntegration({
               repoRoot: this.deps.repoRoot,
               laneBranch: outcome.launch.branchName,
@@ -357,6 +358,51 @@ export class FleetRunner {
       return ref === "HEAD" || ref.length === 0 ? null : ref;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Append a pattern to the worktree's per-worktree exclude file
+   * (`.git/worktrees/<name>/info/exclude`). Per-worktree, not tracked,
+   * not shared with other worktrees. Used to keep team-context.md out
+   * of the agent's auto-commit so wave merges don't conflict on it.
+   */
+  private async appendWorktreeExclude(
+    worktreePath: string,
+    pattern: string
+  ): Promise<void> {
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["rev-parse", "--git-path", "info/exclude"],
+        {
+          cwd: worktreePath,
+          timeout: 30_000,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024
+        }
+      );
+      const excludeRel = stdout.trim();
+      // git returns a path that may be relative to the worktree (or absolute
+      // depending on git version). Resolve against the worktree to be safe.
+      const excludePath = path.isAbsolute(excludeRel)
+        ? excludeRel
+        : path.join(worktreePath, excludeRel);
+      await mkdir(path.dirname(excludePath), { recursive: true });
+      const existing = await readFile(excludePath, "utf8").catch(() => "");
+      if (existing.split(/\r?\n/u).includes(pattern)) return;
+      const next =
+        existing.length === 0 || existing.endsWith("\n")
+          ? `${existing}${pattern}\n`
+          : `${existing}\n${pattern}\n`;
+      await writeFile(excludePath, next, "utf8");
+    } catch (err) {
+      // Best effort. If this fails the worst case is the team-context file
+      // gets included in the agent's auto-commit, which causes a merge
+      // conflict at wave merge — surfaced via the FleetWorktreeError.
+      console.error(
+        `[fleet] appendWorktreeExclude failed for ${worktreePath}: ${(err as Error).message ?? String(err)}`
+      );
     }
   }
 
@@ -530,6 +576,12 @@ export class FleetRunner {
       fromSha
     };
     const prepared = await this.deps.worktreeManager.prepareLaneWorktree(prep);
+    // Exclude team-context.md from this worktree's git index BEFORE writing
+    // it. Each lane gets its own version (different sibling content), so
+    // committing it would cause merge conflicts when waves merge into the
+    // integration branch. .git/info/exclude is per-worktree and not
+    // tracked, so the agent's `git add -A` quietly skips the file.
+    await this.appendWorktreeExclude(prepared.worktreePath, "team-context.md");
     await writeTeamContext(
       lane,
       allLanes.filter((l) => l.id !== lane.id),
