@@ -243,6 +243,7 @@ describe("FleetRunner", () => {
       worktreeManager,
       runtimeRegistry,
       repoRoot: repo,
+      worktreeRoot: path.join(root, "fleet-worktrees"),
       runValidationGates: async () => [
         { gate: "stub", ok: true, stdout: "", stderr: "" }
       ]
@@ -295,6 +296,7 @@ describe("FleetRunner", () => {
       worktreeManager,
       runtimeRegistry,
       repoRoot: repo,
+      worktreeRoot: path.join(root, "fleet-worktrees"),
       runValidationGates: async () => [
         { gate: "fake-gate", ok: false, stdout: "", stderr: "boom" }
       ]
@@ -361,6 +363,7 @@ describe("FleetRunner", () => {
       worktreeManager,
       runtimeRegistry,
       repoRoot: repo,
+      worktreeRoot: path.join(root, "fleet-worktrees"),
       runValidationGates: async () => [
         { gate: "stub", ok: true, stdout: "", stderr: "" }
       ]
@@ -394,6 +397,7 @@ describe("FleetRunner", () => {
       worktreeManager: makeManager(repo),
       runtimeRegistry: new InMemoryRuntimeRegistry(),
       repoRoot: repo,
+      worktreeRoot: path.join(root, "fleet-worktrees"),
       runValidationGates: async () => []
     });
 

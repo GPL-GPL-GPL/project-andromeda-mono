@@ -199,14 +199,31 @@ class AndromedaElectronApplication {
     // launch puts it at apps/desktop, not the monorepo root). Walk up from
     // __dirname looking for .git instead — that's the actual repo root.
     const repoRoot = findRepoRoot(__dirname) ?? process.cwd();
-    console.log(`andromedaMain: fleet repoRoot resolved to ${repoRoot}`);
+    // Lane worktrees MUST live OUTSIDE repoRoot. If nested inside, git's
+    // path-walk-up resolution from a lane's cwd silently targets the parent
+    // repo (commitTurn captures parent's untracked files, lands them on
+    // parent's HEAD = the integration branch, agent's intended files
+    // never get committed to the lane branch). Bug found 2026-04-28 smoke.
+    // Mirrors FilesystemWorktreeManager.computeWorktreeRoot's sibling-of-
+    // projects pattern.
+    const fleetWorktreeRoot = path.join(
+      path.dirname(repoRoot),
+      "..",
+      "andromeda-worktrees",
+      path.basename(repoRoot),
+      "fleet"
+    );
+    console.log(
+      `andromedaMain: fleet repoRoot=${repoRoot} worktreeRoot=${fleetWorktreeRoot}`
+    );
     const fleetStore = new InMemoryFleetStore();
     const fleetRunner = new FleetRunner({
       missionStore,
       fleetStore,
       worktreeManager,
       runtimeRegistry,
-      repoRoot
+      repoRoot,
+      worktreeRoot: fleetWorktreeRoot
     });
     const fleetCompiler = new FleetCompiler({
       repoRoot

@@ -9,6 +9,7 @@ import type {
 } from "@andromeda/shared/domain/types";
 
 import { FleetOrchestrator } from "./FleetOrchestrator";
+import { MissionDetailView } from "./MissionDetailView";
 
 const REFRESH_INTERVAL_MS = 4_000;
 
@@ -226,26 +227,40 @@ export function FleetDetailView(props: FleetDetailViewProps): ReactElement {
                       </span>
                     </div>
                     {mission !== undefined ? (
-                      <div style={LANE_META_STYLE}>
-                        <span>mission {mission.id.slice(0, 8)}</span>
-                        {mission.worktreePath !== null ? (
-                          <span title={mission.worktreePath}>
-                            wt: {shortPath(mission.worktreePath)}
-                          </span>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={() => props.onAbortLane(laneId)}
-                          style={LANE_ABORT_BUTTON_STYLE}
-                          disabled={
-                            mission.status === "complete" ||
-                            mission.status === "cancelled" ||
-                            mission.status === "awaiting"
+                      <>
+                        <div style={LANE_META_STYLE}>
+                          <span>mission {mission.id.slice(0, 8)}</span>
+                          {mission.worktreePath !== null ? (
+                            <span title={mission.worktreePath}>
+                              wt: {shortPath(mission.worktreePath)}
+                            </span>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => props.onAbortLane(laneId)}
+                            style={LANE_ABORT_BUTTON_STYLE}
+                            disabled={
+                              mission.status === "complete" ||
+                              mission.status === "cancelled"
+                            }
+                          >
+                            Abort lane
+                          </button>
+                        </div>
+                        {/* Live activity feed — same component MissionsTab uses
+                            for one-off mission cards. Polls mission:queryAudit
+                            every 2s (POLL_INTERVAL_MS) and appends new audit
+                            entries (assistant text, tool calls, commits, turn
+                            boundaries). active=false once the lane mission
+                            reaches a terminal state to stop polling. */}
+                        <MissionDetailView
+                          missionId={mission.id}
+                          active={
+                            mission.status !== "complete" &&
+                            mission.status !== "cancelled"
                           }
-                        >
-                          Abort lane
-                        </button>
-                      </div>
+                        />
+                      </>
                     ) : (
                       <div style={LANE_META_STYLE}>
                         <span>not yet spawned</span>

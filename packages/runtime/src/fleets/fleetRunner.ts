@@ -53,6 +53,20 @@ export interface FleetRunnerDeps {
   readonly runtimeRegistry: RuntimeRegistry;
   readonly repoRoot: string;
   /**
+   * Where lane worktrees get materialized. MUST be outside `repoRoot` —
+   * if a lane worktree is nested INSIDE the parent repo, git's path-
+   * resolution walks up the tree and operations from the lane's cwd
+   * silently target the parent's git state instead of the lane's. The
+   * agent's per-turn auto-commit then captures the parent's untracked
+   * files and lands them on the parent's HEAD branch (= the integration
+   * branch), instead of the lane branch. Bug found 2026-04-28 smoke run.
+   *
+   * Production wires this to <home>/andromeda-worktrees/<repoName>/fleet
+   * matching the existing per-mission worktree convention in
+   * FilesystemWorktreeManager.computeWorktreeRoot.
+   */
+  readonly worktreeRoot: string;
+  /**
    * Optional override for the validation gates step. Defaults to the
    * standard `runValidationGates` (typecheck + color-check, optionally
    * vitest). Tests inject a stub.
@@ -573,7 +587,10 @@ export class FleetRunner {
     const prep: PrepareLaneWorktreeInput = {
       repoRoot: this.deps.repoRoot,
       laneId: lane.id,
-      fromSha
+      fromSha,
+      // Materialize the worktree OUTSIDE the parent repo to prevent git
+      // path-walk-up confusion (see FleetRunnerDeps.worktreeRoot doc).
+      worktreePath: path.join(this.deps.worktreeRoot, `lane-${lane.id}`)
     };
     const prepared = await this.deps.worktreeManager.prepareLaneWorktree(prep);
     // Exclude team-context.md from this worktree's git index BEFORE writing
