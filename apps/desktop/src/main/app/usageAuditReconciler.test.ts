@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   ANDROMEDA_TURN_END_MARKER,
-  InMemoryMissionAuditLog
+  InMemoryMissionAuditLog,
+  type TelemetryProjectionQuery,
+  type TelemetrySdkToolCallUsageProjectionRecord,
+  type TelemetrySdkTurnUsageProjectionRecord,
+  type TelemetryUsageProjectionRecord
 } from "@andromeda/runtime";
 import type { MissionAuditEntry } from "@andromeda/shared/domain/types";
 import {
@@ -11,7 +15,30 @@ import {
   SqliteUsageStore
 } from "@andromeda/usage";
 
-import { UsageAuditReconciler } from "./usageAuditReconciler";
+import {
+  UsageAuditReconciler,
+  type UsageProjectionRecordsPort,
+  type UsageProjectionRecordsResult
+} from "./usageAuditReconciler";
+
+class FakeProjectionRecords implements UsageProjectionRecordsPort {
+  public readonly queries: TelemetryProjectionQuery[] = [];
+
+  public constructor(
+    private readonly records: readonly TelemetryUsageProjectionRecord[],
+    private readonly scannedEventCount = records.length
+  ) {}
+
+  public async reconcile(
+    query: TelemetryProjectionQuery = {}
+  ): Promise<UsageProjectionRecordsResult> {
+    this.queries.push(query);
+    return {
+      records: this.records,
+      scannedEventCount: this.scannedEventCount
+    };
+  }
+}
 
 function auditEntry(overrides: Partial<MissionAuditEntry> = {}): MissionAuditEntry {
   return {
@@ -207,6 +234,88 @@ describe("UsageAuditReconciler", () => {
     expect(events[0]?.occurredAt).toBe("2026-04-26T12:00:01.000Z");
   });
 
+  it("reconciles usage projection records through deterministic usage event ids", async () => {
+    const auditLog = new InMemoryMissionAuditLog();
+    await auditLog.append(
+      auditEntry({
+        id: "audit-not-used",
+        payload: {
+          [ANDROMEDA_TURN_END_MARKER]: true,
+          subkind: "turn-end",
+          subtype: "success",
+          resultUuid: "audit-only-result",
+          turnEndedAt: "2026-04-26T12:00:03.000Z",
+          usage: { input_tokens: 1, output_tokens: 1 }
+        }
+      })
+    );
+    const projectionRecords = new FakeProjectionRecords(
+      [toolCallProjectionRecord(), turnProjectionRecord()],
+      3
+    );
+    const usageStore = new SqliteUsageStore();
+
+    const reconciler = new UsageAuditReconciler({
+      auditLog,
+      projectionRecords,
+      usageStore
+    });
+    const result = await reconciler.reconcile({
+      since: "2026-04-26T12:00:00.000Z",
+      until: "2026-04-26T12:00:02.000Z"
+    });
+    await reconciler.reconcile({
+      since: "2026-04-26T12:00:00.000Z",
+      until: "2026-04-26T12:00:02.000Z"
+    });
+
+    expect(projectionRecords.queries).toEqual([
+      {
+        consumers: ["usage"],
+        since: "2026-04-26T12:00:00.000Z",
+        until: "2026-04-26T12:00:02.000Z"
+      },
+      {
+        consumers: ["usage"],
+        since: "2026-04-26T12:00:00.000Z",
+        until: "2026-04-26T12:00:02.000Z"
+      }
+    ]);
+    expect(result).toEqual({
+      auditEntriesScanned: 0,
+      turnEndEntriesMatched: 1,
+      toolCallEntriesMatched: 1,
+      usageEventsPrepared: 1,
+      toolCallEventsPrepared: 1,
+      missingTelemetryFallbacks: 0,
+      projectionRecordsScanned: 3,
+      projectionRecordsMatched: 2
+    });
+
+    const events = usageStore.query({});
+    expect(events.map((event) => event.id)).toEqual([
+      "sdk-tool-call:assistant:assistant-1:tool:tool-1",
+      "sdk-turn:result:result-1:model~3Aclaude-sonnet-4-6"
+    ]);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.payload).toMatchObject({
+      recordSource: "audit-reconciliation",
+      auditEntryId: "ledger-tool-1"
+    });
+    expect(events[1]).toMatchObject({
+      missionId: "mission-1",
+      projectId: "project-1",
+      occurredAt: "2026-04-26T12:00:01.000Z",
+      inputTokens: 12,
+      outputTokens: 6,
+      model: "claude-sonnet-4-6"
+    });
+    expect(events[1]?.payload).toMatchObject({
+      recordSource: "audit-reconciliation",
+      auditEntryId: "ledger-turn-1"
+    });
+  });
+
   it("creates a zero-token fallback event when usage telemetry is missing", async () => {
     const auditLog = new InMemoryMissionAuditLog();
     await auditLog.append(
@@ -250,3 +359,78 @@ describe("UsageAuditReconciler", () => {
     });
   });
 });
+
+function turnProjectionRecord(): TelemetrySdkTurnUsageProjectionRecord {
+  return {
+    id: "usage:sdk-turn:ledger-turn-1",
+    consumer: "usage",
+    ledgerEventId: "ledger-turn-1",
+    eventKind: "telemetry",
+    occurredAt: "2026-04-26T12:00:01.000Z",
+    projectId: "project-1",
+    missionId: "mission-1",
+    workerId: "worker-1",
+    correlation: { traceId: "trace-1", sourceEventId: "ledger-turn-1" },
+    actionKind: "runtime.telemetry",
+    projectionKind: "sdk-turn",
+    input: {
+      missionId: "mission-1",
+      projectId: "project-1",
+      workerId: "worker-1",
+      auditEntryId: "ledger-turn-1",
+      occurredAt: "2026-04-26T12:00:01.000Z",
+      result: {
+        subkind: "turn-end",
+        subtype: "success",
+        resultUuid: "result-1",
+        sessionId: "session-1",
+        numTurns: 1,
+        totalCostUsd: 0.01,
+        modelUsage: {
+          "claude-sonnet-4-6": {
+            inputTokens: 12,
+            outputTokens: 6,
+            cacheReadInputTokens: 2,
+            cacheCreationInputTokens: 3,
+            costUSD: 0.01
+          }
+        }
+      },
+      source: "audit-reconciliation"
+    }
+  };
+}
+
+function toolCallProjectionRecord(): TelemetrySdkToolCallUsageProjectionRecord {
+  return {
+    id: "usage:sdk-tool-call:ledger-tool-1",
+    consumer: "usage",
+    ledgerEventId: "ledger-tool-1",
+    eventKind: "review",
+    occurredAt: "2026-04-26T12:00:00.000Z",
+    projectId: "project-1",
+    missionId: "mission-1",
+    workerId: "worker-1",
+    correlation: { traceId: "trace-1", sourceEventId: "ledger-tool-1" },
+    actionKind: "runtime.review",
+    projectionKind: "sdk-tool-call",
+    input: {
+      missionId: "mission-1",
+      projectId: "project-1",
+      workerId: "worker-1",
+      auditEntryId: "ledger-tool-1",
+      occurredAt: "2026-04-26T12:00:00.000Z",
+      sessionId: "session-1",
+      assistantMessageId: "assistant-1",
+      toolCalls: [
+        {
+          id: "tool-1",
+          index: 0,
+          name: "Read",
+          input: { file_path: "README.md" }
+        }
+      ],
+      source: "audit-reconciliation"
+    }
+  };
+}

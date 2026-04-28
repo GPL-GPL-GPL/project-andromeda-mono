@@ -10,6 +10,7 @@ import {
   FleetRunner
 } from "../../packages/runtime/src/fleets/fleetRunner";
 import { InMemoryFleetStore } from "../../packages/runtime/src/fleets/fleetStore";
+import { InMemoryMissionAuditLog } from "../../packages/runtime/src/missions/auditLog";
 import { InMemoryMissionStore } from "../../packages/runtime/src/missions/missionStore";
 import { InMemoryRuntimeRegistry } from "../../packages/runtime/src/runtime/runtimeRegistry";
 import {
@@ -340,6 +341,7 @@ describe("FleetRunner", () => {
 
     const runner = new FleetRunner({
       missionStore,
+      auditLog: new InMemoryMissionAuditLog(),
       fleetStore,
       worktreeManager,
       runtimeRegistry,
@@ -392,6 +394,7 @@ describe("FleetRunner", () => {
 
     const runner = new FleetRunner({
       missionStore,
+      auditLog: new InMemoryMissionAuditLog(),
       fleetStore,
       worktreeManager,
       runtimeRegistry,
@@ -451,6 +454,7 @@ describe("FleetRunner", () => {
 
     const runner = new FleetRunner({
       missionStore,
+      auditLog: new InMemoryMissionAuditLog(),
       fleetStore,
       worktreeManager,
       runtimeRegistry,
@@ -518,6 +522,7 @@ describe("FleetRunner", () => {
 
     const runner = new FleetRunner({
       missionStore,
+      auditLog: new InMemoryMissionAuditLog(),
       fleetStore,
       worktreeManager,
       runtimeRegistry,
@@ -552,6 +557,7 @@ describe("FleetRunner", () => {
 
     const runner = new FleetRunner({
       missionStore: new InMemoryMissionStore(),
+      auditLog: new InMemoryMissionAuditLog(),
       fleetStore: new InMemoryFleetStore(),
       worktreeManager: makeManager(repo),
       runtimeRegistry: new InMemoryRuntimeRegistry(),

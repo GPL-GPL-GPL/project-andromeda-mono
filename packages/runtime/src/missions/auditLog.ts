@@ -198,6 +198,7 @@ export class LedgerMissionAuditLog implements MissionAuditLog {
         projectId: entry.projectId,
         missionId: entry.missionId,
         workerId: entry.workerId,
+        ...(entry.correlation !== undefined ? { correlation: entry.correlation } : {}),
         payload: { [AUDIT_PAYLOAD_ENVELOPE_KEY]: envelope }
       };
       await this.ledger.append(event);
@@ -269,6 +270,7 @@ function projectAuditEntry(event: AndromedaEvent): MissionAuditEntry | null {
     projectId: event.projectId,
     missionId: event.missionId,
     workerId: event.workerId,
+    ...(event.correlation !== undefined ? { correlation: event.correlation } : {}),
     payload: envelope.inner,
     actor: envelope.actor,
     actionKind: envelope.actionKind

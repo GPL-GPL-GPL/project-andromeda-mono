@@ -40,6 +40,10 @@ export interface FleetStartOptions {
   readonly model?: string;
 }
 
+export interface FleetRunCompatibilityPayload extends FleetRun {
+  readonly executionRunId?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Request payloads
 // ---------------------------------------------------------------------------
@@ -112,15 +116,17 @@ export type FleetParseSpecResponsePayload =
 
 export interface FleetStartResponsePayload {
   readonly fleetRunId: string;
+  readonly executionRunId?: string;
 }
 
 export interface FleetListResponsePayload {
-  readonly fleets: readonly FleetRun[];
+  readonly fleets: readonly FleetRunCompatibilityPayload[];
 }
 
 export interface FleetGetResponsePayload {
-  readonly fleet: FleetRun | null;
+  readonly fleet: FleetRunCompatibilityPayload | null;
   readonly missions: readonly Mission[];
+  readonly executionRunId?: string;
 }
 
 export interface FleetAbortLaneResponsePayload {

@@ -1,0 +1,91 @@
+{
+  "document": "docs/plan/execution-run-cutover-release-gates-2026-04-28.md",
+  "governanceDocument": "docs/plan/execution-run-removal-governance-2026-04-28.md",
+  "minimumChecklistItems": 35,
+  "requiredGlobalTerms": [
+    "ExecutionRun cutover",
+    "go/no-go",
+    "evidence package",
+    "rollback trigger",
+    "control owner",
+    "independent reviewer"
+  ],
+  "requiredGates": [
+    {
+      "id": "EXR-CUT-01",
+      "heading": "EXR-CUT-01: Migration Dry-Run Acceptance",
+      "requiredTerms": [
+        "dry-run",
+        "idempotent",
+        "zero writes",
+        "coverage delta",
+        "rollback",
+        "legacyMissionId",
+        "legacyFleetRunId"
+      ]
+    },
+    {
+      "id": "EXR-CUT-02",
+      "heading": "EXR-CUT-02: Chaos Recovery",
+      "requiredTerms": [
+        "crash injection",
+        "database reload",
+        "resume",
+        "blocked state",
+        "orphan worktree cleanup",
+        "compensating event",
+        "retention sweeper",
+        "audit trail"
+      ]
+    },
+    {
+      "id": "EXR-CUT-03",
+      "heading": "EXR-CUT-03: Telemetry Reconciliation",
+      "requiredTerms": [
+        "traceId",
+        "executionRunId",
+        "executionNodeId",
+        "sourceEventId",
+        "parentEventId",
+        "usage fallback",
+        "ledger append count",
+        "orphan correlation",
+        "duplicate correlation",
+        "reconciliation report"
+      ]
+    },
+    {
+      "id": "EXR-CUT-04",
+      "heading": "EXR-CUT-04: Renderer Performance",
+      "requiredTerms": [
+        "renderer.frameMs",
+        "fps",
+        "draw calls",
+        "heap",
+        "pixel check",
+        "DesignTokenPath",
+        "MaterialRecipe",
+        "base-60",
+        "support-30",
+        "signal-10",
+        "no raw visual values"
+      ]
+    },
+    {
+      "id": "EXR-CUT-05",
+      "heading": "EXR-CUT-05: External Audit Criteria",
+      "requiredTerms": [
+        "external audit",
+        "evidence package",
+        "independent reviewer",
+        "control owner",
+        "sign-off",
+        "tamper-evident",
+        "accessibility",
+        "security review",
+        "data retention",
+        "go/no-go"
+      ]
+    }
+  ]
+}

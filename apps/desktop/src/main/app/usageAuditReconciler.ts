@@ -1,6 +1,9 @@
 import {
   ANDROMEDA_TURN_END_MARKER,
-  type MissionAuditLog
+  type MissionAuditLog,
+  type TelemetryProjectionQuery,
+  type TelemetryProjectionRecord,
+  type TelemetryUsageProjectionRecord
 } from "@andromeda/runtime";
 import {
   sdkToolCallsToUsageEvents,
@@ -11,7 +14,19 @@ import {
 
 export interface UsageAuditReconcilerDependencies {
   readonly auditLog: MissionAuditLog;
+  readonly projectionRecords?: UsageProjectionRecordsPort;
   readonly usageStore: UsageStore;
+}
+
+export interface UsageProjectionRecordsPort {
+  reconcile(
+    query?: TelemetryProjectionQuery
+  ): Promise<UsageProjectionRecordsResult>;
+}
+
+export interface UsageProjectionRecordsResult {
+  readonly records: readonly TelemetryProjectionRecord[];
+  readonly scannedEventCount?: number;
 }
 
 export interface UsageAuditReconcileFilter {
@@ -26,6 +41,8 @@ export interface UsageAuditReconcileResult {
   readonly usageEventsPrepared: number;
   readonly toolCallEventsPrepared: number;
   readonly missingTelemetryFallbacks: number;
+  readonly projectionRecordsScanned?: number;
+  readonly projectionRecordsMatched?: number;
 }
 
 /**
@@ -38,6 +55,67 @@ export class UsageAuditReconciler {
 
   public async reconcile(
     filter: UsageAuditReconcileFilter = {}
+  ): Promise<UsageAuditReconcileResult> {
+    const projectionRecords = this.deps.projectionRecords;
+    if (projectionRecords !== undefined) {
+      return this.reconcileProjectionRecords(projectionRecords, filter);
+    }
+
+    return this.reconcileAuditLog(filter);
+  }
+
+  private async reconcileProjectionRecords(
+    projectionRecords: UsageProjectionRecordsPort,
+    filter: UsageAuditReconcileFilter
+  ): Promise<UsageAuditReconcileResult> {
+    let turnEndEntriesMatched = 0;
+    let toolCallEntriesMatched = 0;
+    let usageEventsPrepared = 0;
+    let toolCallEventsPrepared = 0;
+    let missingTelemetryFallbacks = 0;
+    let projectionRecordsMatched = 0;
+
+    const batch = await projectionRecords.reconcile({
+      consumers: ["usage"],
+      ...(filter.since !== undefined ? { since: filter.since } : {}),
+      ...(filter.until !== undefined ? { until: filter.until } : {})
+    });
+
+    for (const record of batch.records) {
+      if (!isUsageProjectionRecord(record)) {
+        continue;
+      }
+      projectionRecordsMatched += 1;
+
+      if (record.projectionKind === "sdk-turn") {
+        turnEndEntriesMatched += 1;
+        const events = sdkResultToUsageEvents(record.input);
+        usageEventsPrepared += events.length;
+        missingTelemetryFallbacks += countMissingTelemetry(events);
+        this.deps.usageStore.addBatch(events);
+        continue;
+      }
+
+      toolCallEntriesMatched += 1;
+      const events = sdkToolCallsToUsageEvents(record.input);
+      toolCallEventsPrepared += events.length;
+      this.deps.usageStore.addBatch(events);
+    }
+
+    return {
+      auditEntriesScanned: 0,
+      turnEndEntriesMatched,
+      toolCallEntriesMatched,
+      usageEventsPrepared,
+      toolCallEventsPrepared,
+      missingTelemetryFallbacks,
+      projectionRecordsScanned: batch.scannedEventCount ?? batch.records.length,
+      projectionRecordsMatched
+    };
+  }
+
+  private async reconcileAuditLog(
+    filter: UsageAuditReconcileFilter
   ): Promise<UsageAuditReconcileResult> {
     let auditEntriesScanned = 0;
     let turnEndEntriesMatched = 0;
@@ -100,6 +178,16 @@ export class UsageAuditReconciler {
       missingTelemetryFallbacks
     };
   }
+}
+
+function isUsageProjectionRecord(
+  record: TelemetryProjectionRecord
+): record is TelemetryUsageProjectionRecord {
+  return (
+    record.consumer === "usage" &&
+    (record.projectionKind === "sdk-turn" ||
+      record.projectionKind === "sdk-tool-call")
+  );
 }
 
 function isSdkTurnEndPayload(payload: Readonly<Record<string, unknown>>): boolean {

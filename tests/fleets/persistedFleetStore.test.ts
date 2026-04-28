@@ -99,6 +99,7 @@ describe("SqlJsFleetStore", () => {
 
     const fleet = await reloaded.get(created.id);
     expect(fleet?.status).toBe("blocked");
+    expect(fleet?.target).toEqual({ kind: "project", starId: "star-1" });
     expect(fleet?.missionIds).toEqual(["mission-xyz"]);
     expect(fleet?.waves.find((w) => w.index === 1)?.missionIds).toEqual(["", "mission-xyz"]);
     expect(fleet?.waves.find((w) => w.index === 1)?.merged).toBe(true);

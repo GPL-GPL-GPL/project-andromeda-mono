@@ -7,6 +7,8 @@
 
 export * from "./runtime";
 export * from "./missions";
+export * from "./runs";
+export * from "./telemetry";
 export * from "./bridge";
 export * from "./fleets";
 

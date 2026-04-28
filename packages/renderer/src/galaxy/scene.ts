@@ -13,7 +13,6 @@ import {
   OctahedronGeometry,
   PerspectiveCamera,
   Raycaster,
-  RingGeometry,
   Scene,
   Vector2,
   Vector3,
@@ -39,6 +38,22 @@ import {
   type BackdropSettings
 } from "./backdropSettings";
 import { DEFAULT_DECORATION_SETTINGS, type DecorationSettings } from "./decorationSettings";
+import {
+  ActiveAgentVisualDescriptorFactory,
+  DefaultGalaxyObjectRegistry,
+  buildHomeAnchorDescriptor,
+  buildProjectPlanetDescriptor,
+  buildSelectionHaloDescriptor,
+  buildSkyboxDescriptor,
+  RoutedGalaxyObjectFactory,
+  SelectionHaloObjectFactory,
+  isSelectionHaloObjectHandle,
+  runtimeIdentityTokenPath,
+  type GalaxyObjectFactory,
+  type GalaxyObjectHandle,
+  type GalaxyVisualObjectDescriptor,
+  type SelectionHaloObjectHandle
+} from "./objects";
 import {
   calculateSkyboxPosition,
   calculateSkyboxRadius,
@@ -206,6 +221,28 @@ interface StarInstanceRecord {
   star: ProjectStar;
 }
 
+type RetainedSceneVisualObjectHandle = GalaxyObjectHandle<GalaxyVisualObjectDescriptor>;
+type SceneVisualObjectHandle = RetainedSceneVisualObjectHandle | SelectionHaloObjectHandle;
+
+class SceneVisualObjectFactory
+  implements GalaxyObjectFactory<GalaxyVisualObjectDescriptor, RetainedSceneVisualObjectHandle>
+{
+  public create(descriptor: GalaxyVisualObjectDescriptor): RetainedSceneVisualObjectHandle {
+    return { id: descriptor.id, descriptor };
+  }
+
+  public update(
+    handle: RetainedSceneVisualObjectHandle,
+    descriptor: GalaxyVisualObjectDescriptor
+  ): RetainedSceneVisualObjectHandle {
+    return { ...handle, descriptor };
+  }
+
+  public dispose(handle: RetainedSceneVisualObjectHandle): void {
+    void handle;
+  }
+}
+
 type ShipPhase =
   | { kind: "outbound"; startedAtMs: number; fromPosition: Vector3 }
   | { kind: "orbiting"; phaseOffset: number; indexAtTarget: number }
@@ -282,13 +319,6 @@ function easeInCubic(t: number): number {
   return clamped * clamped * clamped;
 }
 
-function runtimeIdentityTokenPath(runtime: WorkerRuntime): string {
-  switch (runtime) {
-    case "andromeda-agent":
-      return "runtimeIdentity.andromedaAgent";
-  }
-}
-
 export class DefaultGalaxyScene implements GalaxyScene {
   private renderer: WebGLRenderer | null = null;
   private scene: Scene | null = null;
@@ -300,6 +330,12 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private mountedAtMs: number = 0;
 
   private readonly instancedMaterialFactory: InstancedRecipeMaterialFactory;
+  private readonly activeAgentVisualDescriptorFactory: ActiveAgentVisualDescriptorFactory;
+  private readonly selectionHaloObjectFactory: SelectionHaloObjectFactory;
+  private readonly visualObjectRegistry: DefaultGalaxyObjectRegistry<
+    GalaxyVisualObjectDescriptor,
+    SceneVisualObjectHandle
+  >;
   private starInstancedMesh: InstancedMesh | null = null;
   private starInstanceMaterial: Material | null = null;
   private readonly starRecords = new Map<string, StarInstanceRecord>();
@@ -327,13 +363,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
    * missions on the same target each get their own glyph.
    */
   private readonly activeMissionShips = new Map<string, MissionShipRecord>();
-  private selectedStarHalo: {
-    starId: string;
-    shellMesh: Mesh;
-    shellMaterial: MeshBasicMaterial;
-    ringMesh: Mesh;
-    ringMaterial: MeshBasicMaterial;
-  } | null = null;
+  private selectedStarId: string | null = null;
   private controls: OrbitControls | null = null;
   private pointerDownPosition: { x: number; y: number } | null = null;
   private pointerDownHandler: ((event: PointerEvent) => void) | null = null;
@@ -350,6 +380,27 @@ export class DefaultGalaxyScene implements GalaxyScene {
     instancedMaterialFactory: InstancedRecipeMaterialFactory = new DefaultInstancedRecipeMaterialFactory()
   ) {
     this.instancedMaterialFactory = instancedMaterialFactory;
+    this.activeAgentVisualDescriptorFactory = new ActiveAgentVisualDescriptorFactory();
+    this.selectionHaloObjectFactory = new SelectionHaloObjectFactory({
+      getScene: () => this.scene,
+      getStar: (starId) => this.starRecords.get(starId)?.star,
+      getDecorationSettings: () => this.decorationSettings
+    });
+
+    const retainedObjectFactory = new SceneVisualObjectFactory();
+    this.visualObjectRegistry = new DefaultGalaxyObjectRegistry<
+      GalaxyVisualObjectDescriptor,
+      SceneVisualObjectHandle
+    >(
+      new RoutedGalaxyObjectFactory<GalaxyVisualObjectDescriptor, SceneVisualObjectHandle>({
+        "project-planet": retainedObjectFactory,
+        "home-anchor": retainedObjectFactory,
+        "active-agent-ship": retainedObjectFactory,
+        "mission-trail": retainedObjectFactory,
+        "selection-halo": this.selectionHaloObjectFactory,
+        skybox: retainedObjectFactory
+      })
+    );
   }
 
   public setDecorationSettings(settings: DecorationSettings): void {
@@ -364,6 +415,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.updateSkyboxRadius();
     this.updateSkyboxTransform();
     this.updateActiveRealms();
+    this.reconcileVisualObjectDescriptors();
   }
 
   private currentActiveRealms(): readonly string[] {
@@ -380,25 +432,64 @@ export class DefaultGalaxyScene implements GalaxyScene {
     };
   }
 
+  private reconcileVisualObjectDescriptors(): void {
+    this.visualObjectRegistry.reconcile(this.currentVisualObjectDescriptors());
+  }
+
+  private currentVisualObjectDescriptors(): readonly GalaxyVisualObjectDescriptor[] {
+    if (this.scene === null) {
+      return [];
+    }
+
+    const descriptors: GalaxyVisualObjectDescriptor[] = [];
+
+    if (this.agentHomeCore !== null) {
+      descriptors.push(buildHomeAnchorDescriptor());
+    }
+
+    if (this.skyboxMesh !== null) {
+      descriptors.push(buildSkyboxDescriptor());
+    }
+
+    if (this.starInstancedMesh !== null) {
+      for (const record of this.starRecords.values()) {
+        descriptors.push(buildProjectPlanetDescriptor(record.star));
+      }
+    }
+
+    descriptors.push(
+      ...this.activeAgentVisualDescriptorFactory.createManyDescriptors(
+        Array.from(this.activeMissionShips, ([missionId, ship]) => ({
+          missionId,
+          targetStarId: ship.targetStarId,
+          runtime: ship.runtime,
+          ...(ship.fleetRunId !== undefined ? { fleetRunId: ship.fleetRunId } : {})
+        }))
+      )
+    );
+
+    if (this.selectedStarId !== null && this.starRecords.has(this.selectedStarId)) {
+      descriptors.push(buildSelectionHaloDescriptor(this.selectedStarId));
+    }
+
+    return descriptors;
+  }
+
+  private currentSelectionHaloHandle(): SelectionHaloObjectHandle | null {
+    if (this.selectedStarId === null) {
+      return null;
+    }
+
+    const handle = this.visualObjectRegistry.get(`selection-halo:${this.selectedStarId}`);
+    return isSelectionHaloObjectHandle(handle) ? handle : null;
+  }
+
   private applyDecorationSettingsToExistingVisuals(): void {
     const settings = this.decorationSettings;
 
-    // Halo shell: re-scale the existing unit-geometry shell. Halo ring:
-    // dispose the old ring geometry and rebuild with new inner/outer radii
-    // (RingGeometry can't express independent inner+outer via uniform scale).
-    const halo = this.selectedStarHalo;
+    const halo = this.currentSelectionHaloHandle();
     if (halo !== null) {
-      const record = this.starRecords.get(halo.starId);
-      if (record !== undefined) {
-        const baseRadius = record.star.radius > 0 ? record.star.radius : 1;
-        halo.shellMesh.scale.setScalar(baseRadius * settings.haloShellMultiplier);
-        disposeGeometry(halo.ringMesh.geometry);
-        halo.ringMesh.geometry = new RingGeometry(
-          baseRadius * settings.haloRingInnerMultiplier,
-          baseRadius * settings.haloRingOuterMultiplier,
-          64
-        );
-      }
+      this.selectionHaloObjectFactory.syncToCurrentStar(halo);
     }
 
     // Ships: re-scale via mesh.scale (geometry is unit). Orbit radius and
@@ -530,6 +621,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
         activeRealms: this.currentActiveRealms(),
         lastError: null
       };
+      this.reconcileVisualObjectDescriptors();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await this.teardownInternals();
@@ -631,15 +723,10 @@ export class DefaultGalaxyScene implements GalaxyScene {
     // shell + ship meshes were built against the old radius, so resize them
     // against current radius using the active decoration multipliers.
     this.applyDecorationSettingsToExistingVisuals();
+    this.reconcileVisualObjectDescriptors();
 
-    // If a star was selected before it had been materialized (dormant ->
-    // selected lifecycle change between renders), instate the halo now
-    // that the record exists.
-    if (this.selectedStarHalo === null) {
-      // intentional: selectedStarId is internal, not exposed; a re-call to
-      // setSelectedStarId from the App on lifecycle change is the public
-      // contract. No dormant-star halo upgrade here.
-    }
+    // No dormant-star halo upgrade here: setSelectedStarId remains the
+    // public contract for selecting a newly materialized star.
   }
 
   public setActiveMissions(missions: readonly ActiveMissionDescriptor[]): void {
@@ -713,6 +800,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       scene.add(ship.record.trailLine);
       this.activeMissionShips.set(mission.missionId, ship.record);
     }
+    this.reconcileVisualObjectDescriptors();
   }
 
   /**
@@ -845,7 +933,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     // mid-air. Skip if it's already returning.
     const now = Date.now();
     for (const ship of this.activeMissionShips.values()) {
-      if (this.starRecords.has(ship.targetStarId)) {
+      if (this.getStarRecordForTarget(ship.targetStarId) !== undefined) {
         continue;
       }
       if (ship.phase.kind === "returning") {
@@ -1215,11 +1303,16 @@ export class DefaultGalaxyScene implements GalaxyScene {
   }
 
   private disposeShipsThatHaveReturnedHome(): void {
+    let disposedAny = false;
     for (const [missionId, ship] of this.activeMissionShips) {
       if (ship.readyToDespawn) {
         this.disposeMissionShip(ship);
         this.activeMissionShips.delete(missionId);
+        disposedAny = true;
       }
+    }
+    if (disposedAny) {
+      this.reconcileVisualObjectDescriptors();
     }
   }
 
@@ -1229,114 +1322,55 @@ export class DefaultGalaxyScene implements GalaxyScene {
   // advanceSelectionHalo runs each frame. Disposes via teardownInternals.
 
   public setSelectedStarId(starId: string | null): void {
-    const scene = this.scene;
-    if (scene === null) {
+    if (this.scene === null) {
       return;
     }
-    const current = this.selectedStarHalo;
-    if (current !== null && current.starId === starId) {
+    if (this.selectedStarId === starId) {
       return;
-    }
-    if (current !== null) {
-      this.disposeSelectionHalo(current);
-      this.selectedStarHalo = null;
     }
     if (starId === null) {
+      this.selectedStarId = null;
+      this.reconcileVisualObjectDescriptors();
       return;
     }
     const record = this.starRecords.get(starId);
     if (record === undefined) {
-      // Star not materialized yet (likely dormant). Stay cleared; the next
-      // setStars call will pull this up via repositionSelectionHalo (which
-      // also covers create-on-arrival).
+      // Star not materialized yet (likely dormant). Stay cleared; a later
+      // public setSelectedStarId call can select it once the star exists.
+      this.selectedStarId = null;
+      this.reconcileVisualObjectDescriptors();
       return;
     }
-    const halo = this.createSelectionHalo(record.star);
-    scene.add(halo.shellMesh);
-    scene.add(halo.ringMesh);
-    this.selectedStarHalo = { starId, ...halo };
-  }
-
-  private createSelectionHalo(star: ProjectStar): {
-    shellMesh: Mesh;
-    shellMaterial: MeshBasicMaterial;
-    ringMesh: Mesh;
-    ringMaterial: MeshBasicMaterial;
-  } {
-    const baseRadius = star.radius > 0 ? star.radius : 1;
-    const settings = this.decorationSettings;
-
-    // Layer 1: soft outer atmosphere shell. Unit geometry + scale so the
-    // adjuster can resize the shell live without rebuilding geometry.
-    const shellGeometry = new IcosahedronGeometry(1, 2);
-    const shellMaterial = new MeshBasicMaterial({
-      color: new Color(readDesignTokenValue("mechanicalWorlds.selectedProjectAtmosphere")),
-      transparent: true,
-      opacity: 0.32,
-      depthWrite: false,
-      side: 1 // BackSide
-    });
-    const shellMesh = new Mesh(shellGeometry, shellMaterial);
-    shellMesh.scale.setScalar(baseRadius * settings.haloShellMultiplier);
-    shellMesh.position.set(star.position.x, star.position.y, star.position.z);
-
-    // Layer 2: bold flat ring driven by missionRoutes.activePath. RingGeometry
-    // bakes inner/outer radii into vertex data, so this rebuilds on settings
-    // change inside applyDecorationSettingsToExistingVisuals.
-    const ringInner = baseRadius * settings.haloRingInnerMultiplier;
-    const ringOuter = baseRadius * settings.haloRingOuterMultiplier;
-    const ringGeometry = new RingGeometry(ringInner, ringOuter, 64);
-    const ringMaterial = new MeshBasicMaterial({
-      color: new Color(readDesignTokenValue("missionRoutes.activePath")),
-      transparent: true,
-      opacity: 0.55,
-      depthWrite: false,
-      side: 2 // DoubleSide so the ring is visible from either pole.
-    });
-    const ringMesh = new Mesh(ringGeometry, ringMaterial);
-    ringMesh.position.set(star.position.x, star.position.y, star.position.z);
-
-    return { shellMesh, shellMaterial, ringMesh, ringMaterial };
-  }
-
-  private disposeSelectionHalo(halo: NonNullable<typeof this.selectedStarHalo>): void {
-    halo.shellMesh.removeFromParent();
-    disposeGeometry(halo.shellMesh.geometry);
-    disposeMaterial(halo.shellMaterial);
-    halo.ringMesh.removeFromParent();
-    disposeGeometry(halo.ringMesh.geometry);
-    disposeMaterial(halo.ringMaterial);
+    this.selectedStarId = record.star.catalogEntry.id;
+    this.reconcileVisualObjectDescriptors();
   }
 
   private repositionSelectionHalo(): void {
-    const halo = this.selectedStarHalo;
-    if (halo === null) {
+    const selectedStarId = this.selectedStarId;
+    if (selectedStarId === null) {
       return;
     }
-    const record = this.starRecords.get(halo.starId);
+    const record = this.starRecords.get(selectedStarId);
     if (record === undefined) {
       // Star removed — drop the halo.
-      this.disposeSelectionHalo(halo);
-      this.selectedStarHalo = null;
+      this.selectedStarId = null;
+      this.reconcileVisualObjectDescriptors();
       return;
     }
-    halo.shellMesh.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
-    halo.ringMesh.position.set(record.star.position.x, record.star.position.y, record.star.position.z);
+
+    const halo = this.currentSelectionHaloHandle();
+    if (halo !== null) {
+      this.selectionHaloObjectFactory.syncToCurrentStar(halo);
+    }
   }
 
   private advanceSelectionHalo(): void {
-    const halo = this.selectedStarHalo;
+    const halo = this.currentSelectionHaloHandle();
     if (halo === null) {
       return;
     }
     const elapsedSeconds = Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
-    // Shell: slow opacity breath between 0.25 and 0.42 + slow Y spin.
-    halo.shellMaterial.opacity = 0.335 + Math.sin(elapsedSeconds * 1.2) * 0.085;
-    halo.shellMesh.rotation.y = elapsedSeconds * 0.06;
-    // Ring: matches the (former) active-mission ring rotation + breath
-    // pattern so the selection visual feels lively without going frantic.
-    halo.ringMesh.rotation.z = elapsedSeconds * 0.6;
-    halo.ringMesh.scale.setScalar(1 + Math.sin(elapsedSeconds * 2.4) * 0.06);
+    this.selectionHaloObjectFactory.advance(halo, elapsedSeconds);
   }
 
   public getState(): GalaxySceneState {
@@ -1786,6 +1820,8 @@ export class DefaultGalaxyScene implements GalaxyScene {
       this.resizeObserver = null;
     }
 
+    this.visualObjectRegistry.disposeAll();
+
     if (this.starInstancedMesh !== null) {
       const mesh = this.starInstancedMesh;
       this.starInstancedMesh = null;
@@ -1819,10 +1855,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     }
     this.activeMissionShips.clear();
 
-    if (this.selectedStarHalo !== null) {
-      this.disposeSelectionHalo(this.selectedStarHalo);
-      this.selectedStarHalo = null;
-    }
+    this.selectedStarId = null;
 
     if (this.mountedCanvas !== null) {
       if (this.pointerDownHandler !== null) {

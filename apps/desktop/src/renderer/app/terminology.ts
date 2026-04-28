@@ -152,8 +152,13 @@ export const ANDROMEDA_TERMS = {
   },
   "tab:missions": {
     category: "tab",
-    title: "Missions",
-    body: "Spawn an agent against the current target, watch live status, see history. Each mission gets an isolated git worktree."
+    title: "Missions compatibility",
+    body: "Legacy compatibility view for spawning an agent against the current target and reviewing mission history. New operational oversight starts in Runs."
+  },
+  "tab:operations": {
+    category: "tab",
+    title: "Operations",
+    body: "Unified run workspace for one-agent missions and multi-lane fleet runs. Opens on Runs by default; Missions and Fleets remain as compatibility views."
   },
   "tab:observatory": {
     category: "tab",
@@ -162,8 +167,13 @@ export const ANDROMEDA_TERMS = {
   },
   "tab:fleets": {
     category: "tab",
-    title: "Fleets",
-    body: "Multi-mission parallel runs from a fleet-spec. Click the central home planet to open the Fleet Orchestrator — describe what you want built, the compiler emits a parallel plan, the runner deploys it. Each lane spawns one Mission; waves gate and merge atomic per-wave."
+    title: "Fleets compatibility",
+    body: "Legacy compatibility view for multi-mission parallel runs from a fleet spec. Execution-run oversight is now centered in Runs."
+  },
+  "tab:runs": {
+    category: "tab",
+    title: "Runs",
+    body: "Default execution-run governance view for inspecting run topology, node state, and the correlated audit stream across single missions and fleet waves."
   }
 } as const satisfies Readonly<Record<string, AndromedaTerm>>;
 
