@@ -133,6 +133,38 @@ function makeExecutionRunApi(
       channel: executionRunIpcChannels.abortRun,
       data: { run: { ...run, status: "aborted" as const }, abortedNodeIds: [node.id] }
     })),
+    revealWorktree: vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.revealWorktree,
+      data: { executionRunId: run.id, executionNodeId: node.id, revealedPath: node.worktreePath ?? "" }
+    })),
+    mergeWorktree: vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.mergeWorktree,
+      data: {
+        executionRunId: run.id,
+        executionNodeId: node.id,
+        worktreeKey: "execution-run-run-1--node-node-1",
+        projectRepoPath: "C:/work/project-one",
+        projectBranch: "main",
+        missionBranch: "andromeda/mission/execution-run-run-1--node-node-1",
+        mergedCommitSha: "merge-sha",
+        removedWorktree: true
+      }
+    })),
+    discardWorktree: vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.discardWorktree,
+      data: {
+        executionRunId: run.id,
+        executionNodeId: node.id,
+        worktreeKey: "execution-run-run-1--node-node-1",
+        projectRepoPath: "C:/work/project-one",
+        missionBranch: "andromeda/mission/execution-run-run-1--node-node-1",
+        removedWorktree: true,
+        removedBranch: true
+      }
+    })),
     onEvent: vi.fn(() => vi.fn()),
     ...overrides
   };
@@ -182,6 +214,9 @@ function renderDetailPanel(options: {
       onStartSelectedNode={vi.fn()}
       onCompleteSelectedNode={vi.fn()}
       onAbortSelectedNode={vi.fn()}
+      onRevealSelectedNodeWorktree={vi.fn()}
+      onMergeSelectedNodeWorktree={vi.fn()}
+      onDiscardSelectedNodeWorktree={vi.fn()}
       onFollowUpSelectedNode={vi.fn()}
       onAbortSelectedRun={vi.fn()}
       onRefreshAudit={vi.fn()}
@@ -326,6 +361,20 @@ describe("ExecutionRunsWorkspace", () => {
     expect(findButtonTag(busyHtml, "execution-runs-abort-run")).toContain("disabled");
   });
 
+  it("enables worktree controls only for nodes with allocated worktrees", () => {
+    const awaitingHtml = renderDetailPanel({ node: makeNode({ status: "awaiting" }) });
+    expect(findButtonTag(awaitingHtml, "execution-runs-reveal-worktree")).not.toContain("disabled");
+    expect(findButtonTag(awaitingHtml, "execution-runs-merge-worktree")).not.toContain("disabled");
+    expect(findButtonTag(awaitingHtml, "execution-runs-discard-worktree")).not.toContain("disabled");
+
+    const noWorktreeHtml = renderDetailPanel({
+      node: makeNode({ status: "awaiting", worktreePath: null })
+    });
+    expect(findButtonTag(noWorktreeHtml, "execution-runs-reveal-worktree")).toContain("disabled");
+    expect(findButtonTag(noWorktreeHtml, "execution-runs-merge-worktree")).toContain("disabled");
+    expect(findButtonTag(noWorktreeHtml, "execution-runs-discard-worktree")).toContain("disabled");
+  });
+
   it("limits node command availability by selected node state", () => {
     expect(
       resolveExecutionNodeControlState({
@@ -334,7 +383,15 @@ describe("ExecutionRunsWorkspace", () => {
         runStatus: "running",
         selectedNode: makeNode({ status: "planned" })
       })
-    ).toEqual({ canStart: true, canFollowUp: false, canComplete: false, canAbort: false });
+    ).toEqual({
+      canStart: true,
+      canFollowUp: false,
+      canComplete: false,
+      canAbort: false,
+      canRevealWorktree: true,
+      canMergeWorktree: false,
+      canDiscardWorktree: true
+    });
 
     expect(
       resolveExecutionNodeControlState({
@@ -343,7 +400,15 @@ describe("ExecutionRunsWorkspace", () => {
         runStatus: "running",
         selectedNode: makeNode({ status: "awaiting" })
       })
-    ).toEqual({ canStart: true, canFollowUp: true, canComplete: true, canAbort: true });
+    ).toEqual({
+      canStart: true,
+      canFollowUp: true,
+      canComplete: true,
+      canAbort: true,
+      canRevealWorktree: true,
+      canMergeWorktree: true,
+      canDiscardWorktree: true
+    });
 
     expect(
       resolveExecutionNodeControlState({
@@ -352,7 +417,15 @@ describe("ExecutionRunsWorkspace", () => {
         runStatus: "running",
         selectedNode: makeNode({ status: "running" })
       })
-    ).toEqual({ canStart: false, canFollowUp: false, canComplete: true, canAbort: true });
+    ).toEqual({
+      canStart: false,
+      canFollowUp: false,
+      canComplete: true,
+      canAbort: true,
+      canRevealWorktree: true,
+      canMergeWorktree: false,
+      canDiscardWorktree: true
+    });
 
     expect(
       resolveExecutionNodeControlState({
@@ -361,7 +434,15 @@ describe("ExecutionRunsWorkspace", () => {
         runStatus: "succeeded",
         selectedNode: makeNode({ status: "awaiting" })
       })
-    ).toEqual({ canStart: false, canFollowUp: false, canComplete: false, canAbort: false });
+    ).toEqual({
+      canStart: false,
+      canFollowUp: false,
+      canComplete: false,
+      canAbort: false,
+      canRevealWorktree: false,
+      canMergeWorktree: false,
+      canDiscardWorktree: false
+    });
   });
 
   it("limits run command availability by run state", () => {

@@ -13,8 +13,10 @@ import { SqlJsMemoryGraph, SqlJsVectorStore } from "@andromeda/memory";
 import {
   AgentSessionService,
   AndromedaAgentAdapter,
+  CompositeProjectPathResolver,
   ExecutionSessionDriver,
   ExecutionRunService,
+  ExecutionRunProjectPathResolver,
   FilesystemWorktreeManager,
   FleetCompiler,
   FleetRunner,
@@ -189,16 +191,23 @@ class AndromedaElectronApplication {
 
     // ---- Mission (Phase 3) -------------------------------------------------
     const missionStore = new SqlJsMissionStore(handle.db, () => handle.persist());
-    const projectPathResolver = new MissionStoreProjectPathResolver({
+    const missionProjectPathResolver = new MissionStoreProjectPathResolver({
       missionStore,
       catalogRepository
+    });
+    const executionRunStore = new SqlJsExecutionRunStore(handle.db, () => handle.persist());
+    const executionRunProjectPathResolver = new ExecutionRunProjectPathResolver({
+      executionRunStore,
+      catalogRepository
+    });
+    const projectPathResolver = new CompositeProjectPathResolver({
+      resolvers: [executionRunProjectPathResolver, missionProjectPathResolver]
     });
     const worktreeManager = new FilesystemWorktreeManager(
       appDataPathResolver,
       projectPathResolver
     );
     const auditLog = new LedgerMissionAuditLog(eventLedger, handle.db);
-    const executionRunStore = new SqlJsExecutionRunStore(handle.db, () => handle.persist());
     const executionRunService = new ExecutionRunService({ store: executionRunStore });
     const runtimeRegistry = new InMemoryRuntimeRegistry();
     runtimeRegistry.register(new AndromedaAgentAdapter({ usageRecorder }));
@@ -209,7 +218,9 @@ class AndromedaElectronApplication {
         runs: executionRunService,
         agentSessions: new AgentSessionService({ auditLog }),
         nodeSessions: new RuntimeRegistryExecutionNodeSessionPort({ runtimeRegistry })
-      })
+      }),
+      worktreeManager,
+      worktreeMerger: worktreeManager
     }).register();
 
     const missionIpc = new MissionIpc({

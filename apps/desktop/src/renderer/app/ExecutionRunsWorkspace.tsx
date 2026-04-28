@@ -42,11 +42,18 @@ export type ExecutionRunWorkspaceApi = Pick<
   | "completeNode"
   | "abortNode"
   | "abortRun"
+  | "revealWorktree"
+  | "mergeWorktree"
+  | "discardWorktree"
   | "onEvent"
 >;
 
 type ExecutionNodeLifecycleCommandKind = "start" | "complete" | "abort";
-type ExecutionNodeCommandKind = ExecutionNodeLifecycleCommandKind | "followUp";
+type ExecutionNodeWorktreeCommandKind = "revealWorktree" | "mergeWorktree" | "discardWorktree";
+type ExecutionNodeCommandKind =
+  | ExecutionNodeLifecycleCommandKind
+  | ExecutionNodeWorktreeCommandKind
+  | "followUp";
 type ExecutionRunCommandKind = "create" | "abort";
 
 export interface CreateSingleExecutionRunDraft {
@@ -249,6 +256,58 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
         }
         setError(null);
         await refresh(detail.run.id);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+      } finally {
+        setNodeCommandInFlight(null);
+      }
+    },
+    [
+      api,
+      auditRefreshing,
+      detail,
+      loading,
+      nodeCommandInFlight,
+      refresh,
+      runCommandInFlight,
+      selectedNode
+    ]
+  );
+
+  const runSelectedNodeWorktreeCommand = useCallback(
+    async (command: ExecutionNodeWorktreeCommandKind): Promise<void> => {
+      if (
+        api === null ||
+        detail === null ||
+        selectedNode === null ||
+        selectedNode.worktreePath === null ||
+        loading ||
+        nodeCommandInFlight !== null ||
+        runCommandInFlight !== null ||
+        auditRefreshing
+      ) {
+        return;
+      }
+      const payload: ExecutionRunNodeCommandRequestPayload = {
+        executionRunId: detail.run.id,
+        executionNodeId: selectedNode.id
+      };
+      setNodeCommandInFlight(command);
+      try {
+        const response =
+          command === "revealWorktree"
+            ? await api.revealWorktree(payload)
+            : command === "mergeWorktree"
+              ? await api.mergeWorktree(payload)
+              : await api.discardWorktree(payload);
+        if (!response.ok) {
+          throw new Error(`executionRun:${command} failed: ${response.error}`);
+        }
+        setError(null);
+        if (command !== "revealWorktree") {
+          await refresh(detail.run.id);
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setError(message);
@@ -563,6 +622,15 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
           onAbortSelectedNode={() => {
             void runSelectedNodeCommand("abort");
           }}
+          onRevealSelectedNodeWorktree={() => {
+            void runSelectedNodeWorktreeCommand("revealWorktree");
+          }}
+          onMergeSelectedNodeWorktree={() => {
+            void runSelectedNodeWorktreeCommand("mergeWorktree");
+          }}
+          onDiscardSelectedNodeWorktree={() => {
+            void runSelectedNodeWorktreeCommand("discardWorktree");
+          }}
           onFollowUpSelectedNode={() => {
             void followUpSelectedNode(followUpPrompt);
           }}
@@ -596,6 +664,9 @@ interface ExecutionRunDetailPanelProps {
   readonly onStartSelectedNode: () => void;
   readonly onCompleteSelectedNode: () => void;
   readonly onAbortSelectedNode: () => void;
+  readonly onRevealSelectedNodeWorktree: () => void;
+  readonly onMergeSelectedNodeWorktree: () => void;
+  readonly onDiscardSelectedNodeWorktree: () => void;
   readonly onFollowUpSelectedNode: () => void;
   readonly onAbortSelectedRun: () => void;
   readonly onRefreshAudit: () => void;
@@ -606,6 +677,9 @@ export interface ExecutionNodeControlState {
   readonly canFollowUp: boolean;
   readonly canComplete: boolean;
   readonly canAbort: boolean;
+  readonly canRevealWorktree: boolean;
+  readonly canMergeWorktree: boolean;
+  readonly canDiscardWorktree: boolean;
 }
 
 export interface ExecutionNodeControlStateInput {
@@ -625,14 +699,32 @@ export function resolveExecutionNodeControlState(
     input.selectedNode === null ||
     isTerminalRunStatus(input.runStatus)
   ) {
-    return { canStart: false, canFollowUp: false, canComplete: false, canAbort: false };
+    return {
+      canStart: false,
+      canFollowUp: false,
+      canComplete: false,
+      canAbort: false,
+      canRevealWorktree: false,
+      canMergeWorktree: false,
+      canDiscardWorktree: false
+    };
   }
 
+  const hasWorktree = input.selectedNode.worktreePath !== null;
+  const nodeTerminal = isTerminalNodeStatus(input.selectedNode.status);
   return {
     canStart: isRunnableNodeStatus(input.selectedNode.status),
     canFollowUp: isFollowUpNodeStatus(input.selectedNode.status),
     canComplete: isCompletableNodeStatus(input.selectedNode.status),
-    canAbort: isActiveNodeStatus(input.selectedNode.status)
+    canAbort: isActiveNodeStatus(input.selectedNode.status),
+    canRevealWorktree: hasWorktree,
+    canMergeWorktree:
+      hasWorktree &&
+      (input.selectedNode.status === "awaiting" ||
+        input.selectedNode.status === "reviewing" ||
+        input.selectedNode.status === "blocked" ||
+        input.selectedNode.status === "succeeded"),
+    canDiscardWorktree: hasWorktree && !nodeTerminal
   };
 }
 
@@ -961,6 +1053,33 @@ export function ExecutionRunDetailPanel(props: ExecutionRunDetailPanelProps): Re
           </button>
           <button
             type="button"
+            data-action="execution-runs-reveal-worktree"
+            onClick={props.onRevealSelectedNodeWorktree}
+            disabled={!controls.canRevealWorktree}
+            style={buildActionButtonStyle(!controls.canRevealWorktree, "neutral")}
+          >
+            {props.nodeCommandInFlight === "revealWorktree" ? "Opening" : "Open"}
+          </button>
+          <button
+            type="button"
+            data-action="execution-runs-merge-worktree"
+            onClick={props.onMergeSelectedNodeWorktree}
+            disabled={!controls.canMergeWorktree}
+            style={buildActionButtonStyle(!controls.canMergeWorktree, "primary")}
+          >
+            {props.nodeCommandInFlight === "mergeWorktree" ? "Merging" : "Merge"}
+          </button>
+          <button
+            type="button"
+            data-action="execution-runs-discard-worktree"
+            onClick={props.onDiscardSelectedNodeWorktree}
+            disabled={!controls.canDiscardWorktree}
+            style={buildActionButtonStyle(!controls.canDiscardWorktree, "danger")}
+          >
+            {props.nodeCommandInFlight === "discardWorktree" ? "Discarding" : "Discard"}
+          </button>
+          <button
+            type="button"
             data-action="execution-runs-abort-run"
             onClick={props.onAbortSelectedRun}
             disabled={!runControls.canAbortRun}
@@ -1126,6 +1245,9 @@ function resolveWindowExecutionRunApi(): ExecutionRunWorkspaceApi | null {
     typeof api.completeNode !== "function" ||
     typeof api.abortNode !== "function" ||
     typeof api.abortRun !== "function" ||
+    typeof api.revealWorktree !== "function" ||
+    typeof api.mergeWorktree !== "function" ||
+    typeof api.discardWorktree !== "function" ||
     typeof api.onEvent !== "function"
   ) {
     return null;
@@ -1177,6 +1299,15 @@ function groupNodesByWave(nodes: readonly ExecutionRunNode[]): readonly NodeWave
 }
 
 function isTerminalRunStatus(status: ExecutionRunStatus): boolean {
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "aborted" ||
+    status === "cancelled"
+  );
+}
+
+function isTerminalNodeStatus(status: ExecutionNodeStatus): boolean {
   return (
     status === "succeeded" ||
     status === "failed" ||

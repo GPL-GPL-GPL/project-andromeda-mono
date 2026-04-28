@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { MissionStore } from "./missionStore";
-import { MissionStoreProjectPathResolver } from "./projectPathResolver";
+import {
+  CompositeProjectPathResolver,
+  ExecutionRunProjectPathResolver,
+  MissionStoreProjectPathResolver
+} from "./projectPathResolver";
+import { InMemoryExecutionRunStore } from "../runs/executionRunStore";
+import { executionRunNodeWorktreeKey } from "../runs/executionRunWorktreeIdentity";
 import type { CatalogRepository } from "@andromeda/shared/db/repository";
 import type { Mission, ProjectCatalogEntry } from "@andromeda/shared/domain/types";
 
@@ -142,5 +148,69 @@ describe("MissionStoreProjectPathResolver", () => {
 
     expect(await resolver.resolveProjectPath("nope")).toBeNull();
     await expect(resolver.resolveAbsolutePath("nope")).rejects.toThrow(/no catalog entry/);
+  });
+
+  it("resolves native ExecutionRun worktree keys via node target star", async () => {
+    const entry = fakeEntry({ id: "star-native", absolutePath: "/abs/native/project" });
+    const executionRunStore = new InMemoryExecutionRunStore();
+    const run = await executionRunStore.createRun({
+      kind: "single",
+      title: "Native run",
+      target: { kind: "project", starId: entry.id },
+      topology: {
+        kind: "single",
+        rootNodeIds: [],
+        waves: [{ index: 0, nodeIds: [], dependsOnWaveIndexes: [] }]
+      }
+    });
+    const node = await executionRunStore.createNode({
+      executionRunId: run.id,
+      kind: "mission",
+      targetStarId: entry.id,
+      prompt: "Do work",
+      runtime: "andromeda-agent",
+      role: "implementer",
+      sandboxMode: "workspace-write",
+      worktreePath: null,
+      waveIndex: 0,
+      laneId: null,
+      dependsOnNodeIds: []
+    });
+    const resolver = new ExecutionRunProjectPathResolver({
+      executionRunStore,
+      catalogRepository: new FakeCatalogRepository(new Map([[entry.id, entry]]))
+    });
+
+    const resolved = await resolver.resolveProjectPath(
+      executionRunNodeWorktreeKey(run.id, node.id)
+    );
+
+    expect(resolved).toEqual({
+      projectId: entry.id,
+      projectName: entry.name,
+      absolutePath: entry.absolutePath
+    });
+    expect(await resolver.resolveProjectPath("mission-1")).toBeNull();
+  });
+
+  it("falls through composite resolvers from native ExecutionRun to legacy mission ids", async () => {
+    const legacyEntry = fakeEntry({ id: "star-legacy", absolutePath: "/abs/legacy" });
+    const mission = fakeMission({ id: "mission-legacy", targetStarId: legacyEntry.id });
+    const nativeResolver = new ExecutionRunProjectPathResolver({
+      executionRunStore: new InMemoryExecutionRunStore(),
+      catalogRepository: new FakeCatalogRepository(new Map())
+    });
+    const legacyResolver = new MissionStoreProjectPathResolver({
+      missionStore: new FakeMissionStore(new Map([[mission.id, mission]])),
+      catalogRepository: new FakeCatalogRepository(new Map([[legacyEntry.id, legacyEntry]]))
+    });
+    const composite = new CompositeProjectPathResolver({
+      resolvers: [nativeResolver, legacyResolver]
+    });
+
+    await expect(composite.resolveProjectPath("mission-legacy")).resolves.toMatchObject({
+      projectId: legacyEntry.id,
+      absolutePath: legacyEntry.absolutePath
+    });
   });
 });
