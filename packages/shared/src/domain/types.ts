@@ -148,6 +148,10 @@ export interface Mission {
    * in the renderer's mission list.
    */
   readonly lastTurnAt: string | null;
+  // Fleet-run grouping (undefined for one-off missions).
+  readonly fleetRunId?: string;
+  readonly laneId?: string;
+  readonly waveIndex?: number;
 }
 
 export type AndromedaEventKind =
@@ -257,4 +261,42 @@ export interface RendererDiagnostics {
 export interface LayoutSeed {
   readonly seedHash: string;
   readonly version: number;
+}
+
+// ---------------------------------------------------------------------------
+// Fleet runtime (multi-mission orchestration from one fleet-spec)
+// ---------------------------------------------------------------------------
+
+export type FleetRunStatus = "pending" | "running" | "succeeded" | "failed" | "aborted";
+
+export interface FleetWaveState {
+  readonly index: number;
+  readonly laneIds: readonly string[];
+  readonly missionIds: readonly string[];
+  readonly merged: boolean;
+}
+
+export interface FleetRun {
+  readonly id: string;
+  readonly specPath: string;
+  readonly integrationBranch: string;
+  readonly baseSha: string;
+  readonly status: FleetRunStatus;
+  readonly waves: readonly FleetWaveState[];
+  readonly missionIds: readonly string[];
+  readonly createdAt: string;
+  readonly finishedAt?: string;
+}
+
+export type FleetTarget =
+  | { readonly kind: "home" }
+  | { readonly kind: "project"; readonly starId: string }
+  | { readonly kind: "newProject"; readonly name: string; readonly repoLocation: string };
+
+export interface FleetRunCreateInput {
+  readonly specPath: string;
+  readonly integrationBranch: string;
+  readonly baseSha: string;
+  readonly waves: readonly FleetWaveState[];
+  readonly target: FleetTarget;
 }
