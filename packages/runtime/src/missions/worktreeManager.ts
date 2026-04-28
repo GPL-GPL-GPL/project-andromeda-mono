@@ -1001,6 +1001,13 @@ export class FilesystemWorktreeManager
       input.worktreePath ??
       path.join(input.repoRoot, ".claude", "worktrees", `lane-${input.laneId}`);
     const branchName = `agent/lane-${input.laneId}`;
+
+    // Force-clean any stale artifacts from prior failed runs. Each fleet run
+    // wants a fresh worktree at this path on a fresh branch; the prior run
+    // may have failed before its own cleanup. These are throwaway artifacts —
+    // wiping is always safe.
+    await this.cleanStaleLaneArtifacts(input.repoRoot, worktreePath, branchName);
+
     try {
       await execFileAsync(
         "git",
@@ -1020,6 +1027,58 @@ export class FilesystemWorktreeManager
       );
     }
     return { worktreePath, branchName };
+  }
+
+  /**
+   * Best-effort removal of any prior worktree at the target path AND any
+   * existing branch with the lane's branch name. Safe to call when nothing
+   * exists (each step ignores its own errors). Keeps prepareLaneWorktree
+   * idempotent so the operator never has to manually clean state between
+   * failed and retried fleet runs.
+   */
+  private async cleanStaleLaneArtifacts(
+    repoRoot: string,
+    worktreePath: string,
+    branchName: string
+  ): Promise<void> {
+    // Step 1: detach the worktree (if any) so the branch becomes deletable.
+    try {
+      await execFileAsync(
+        "git",
+        ["worktree", "remove", "--force", worktreePath],
+        {
+          cwd: repoRoot,
+          timeout: GIT_COMMAND_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024
+        }
+      );
+    } catch {
+      // No worktree to remove, or the path didn't exist. Either is fine.
+    }
+    // Step 2: prune in case the worktree dir was removed manually but git
+    // still thinks it's registered.
+    try {
+      await execFileAsync("git", ["worktree", "prune"], {
+        cwd: repoRoot,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024
+      });
+    } catch {
+      // Prune failures are harmless here.
+    }
+    // Step 3: delete the branch (-D forces, ignores upstream + merge state).
+    try {
+      await execFileAsync("git", ["branch", "-D", branchName], {
+        cwd: repoRoot,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024
+      });
+    } catch {
+      // Branch may not exist — that's the happy path.
+    }
   }
 
   public async commitLaneOutput(input: CommitLaneOutputInput): Promise<void> {
