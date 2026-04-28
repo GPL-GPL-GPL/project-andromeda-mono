@@ -705,11 +705,15 @@ function MainShell(props: MainShellProps): ReactElement {
           }
         },
         onHomeClick: () => {
-          // Home anchor click: open the missions tab with no preselected
-          // target so the composer renders its "pick a project" mode.
+          // Home anchor click: open the Fleet Orchestrator so the user can
+          // describe what they want built and have the compiler emit a
+          // parallel plan. The missions tab remains reachable via the tab
+          // nav for inspecting individual missions (including those a
+          // fleet spawned). Composer star id is cleared so the orchestrator's
+          // own target picker drives target selection.
           if (isMountedRef.current) {
             setComposerStarId(null);
-            setActiveTab("missions");
+            setActiveTab("fleets");
           }
         },
         onStarLabelsUpdated: (labels) => {

@@ -163,7 +163,7 @@ export const ANDROMEDA_TERMS = {
   "tab:fleets": {
     category: "tab",
     title: "Fleets",
-    body: "Multi-mission parallel runs from a fleet-spec. Each lane spawns one Mission; the runner gates waves and merges atomic per-wave."
+    body: "Multi-mission parallel runs from a fleet-spec. Click the central home planet to open the Fleet Orchestrator — describe what you want built, the compiler emits a parallel plan, the runner deploys it. Each lane spawns one Mission; waves gate and merge atomic per-wave."
   }
 } as const satisfies Readonly<Record<string, AndromedaTerm>>;
 
