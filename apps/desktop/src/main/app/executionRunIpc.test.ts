@@ -10,7 +10,8 @@ import {
   type ExecutionRunWithNodes,
   type FollowUpExecutionNodeSessionCommand,
   type StartedExecutionNodeSession,
-  type StartExecutionNodeSessionCommand
+  type StartExecutionNodeSessionCommand,
+  type WorktreeMerger
 } from "@andromeda/runtime";
 import type {
   ExecutionRunCreateInput,
@@ -22,7 +23,7 @@ import {
   executionRunIpcChannels
 } from "@andromeda/shared/ipc/executionRunChannels";
 
-const { getAllWindowsMock, handleMock, handlers, sendMock } = vi.hoisted(() => {
+const { getAllWindowsMock, handleMock, handlers, openPathMock, sendMock } = vi.hoisted(() => {
   const registeredHandlers = new Map<string, (...args: unknown[]) => unknown>();
   const send = vi.fn();
   return {
@@ -31,6 +32,7 @@ const { getAllWindowsMock, handleMock, handlers, sendMock } = vi.hoisted(() => {
     handleMock: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       registeredHandlers.set(channel, handler);
     }),
+    openPathMock: vi.fn(async () => ""),
     sendMock: send
   };
 });
@@ -41,6 +43,9 @@ vi.mock("electron", () => ({
   },
   ipcMain: {
     handle: handleMock
+  },
+  shell: {
+    openPath: openPathMock
   }
 }));
 
@@ -203,11 +208,46 @@ async function collectAudit(auditLog: InMemoryMissionAuditLog): Promise<MissionA
   return entries;
 }
 
+function makeWorktreeMerger(): WorktreeMerger {
+  return {
+    summarizeDiff: vi.fn(async (missionId: string) => ({
+      missionId,
+      projectRepoPath: "C:/projects/star-1",
+      projectBranch: "main",
+      missionBranch: `andromeda/${missionId}`,
+      baseCommitSha: "base-sha",
+      headCommitSha: "head-sha",
+      insertions: 12,
+      deletions: 3,
+      changedFiles: [{ path: "src/app.ts", change: "modified" as const }],
+      pendingWorktreeFiles: [{ path: "src/new.ts", change: "added" as const }],
+      projectHasUncommittedChanges: false,
+      worktreeHasUncommittedChanges: true
+    })),
+    mergeIntoProject: vi.fn(async (missionId: string) => ({
+      missionId,
+      projectRepoPath: "C:/projects/star-1",
+      projectBranch: "main",
+      missionBranch: `andromeda/${missionId}`,
+      mergedCommitSha: "merge-sha",
+      removedWorktree: true
+    })),
+    discard: vi.fn(async (missionId: string) => ({
+      missionId,
+      projectRepoPath: "C:/projects/star-1",
+      missionBranch: `andromeda/${missionId}`,
+      removedWorktree: true,
+      removedBranch: true
+    }))
+  };
+}
+
 describe("ExecutionRunIpc", () => {
   beforeEach(() => {
     handlers.clear();
     getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
     handleMock.mockClear();
+    openPathMock.mockClear();
     sendMock.mockClear();
   });
 
@@ -773,6 +813,126 @@ describe("ExecutionRunIpc", () => {
           abortedNodeIds: [second.id]
         })
       })
+    ]);
+  });
+
+  it("runs worktree commands through the ExecutionRun IPC surface", async () => {
+    const service = new ExecutionRunService({ store: new InMemoryExecutionRunStore() });
+    const auditLog = new InMemoryMissionAuditLog();
+    const worktreeMerger = makeWorktreeMerger();
+    const created = await service.create({
+      run: {
+        ...runInput,
+        kind: "fleet",
+        legacyFleetRunId: "fleet-worktree",
+        topology: {
+          kind: "fleet",
+          rootNodeIds: [],
+          waves: [{ index: 0, nodeIds: [], dependsOnWaveIndexes: [] }]
+        }
+      },
+      nodes: [
+        {
+          ...nodeInputBase,
+          kind: "fleet-lane",
+          laneId: "lane-a",
+          legacyMissionId: "mission-a",
+          worktreePath: "C:/worktrees/mission-a"
+        },
+        {
+          ...nodeInputBase,
+          kind: "fleet-lane",
+          laneId: "lane-b",
+          legacyMissionId: "mission-b",
+          worktreePath: "C:/worktrees/mission-b"
+        }
+      ]
+    });
+    const [first, second] = created.nodes;
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    if (first === undefined || second === undefined) return;
+    await service.startNode(created.run.id, first.id);
+    await service.startNode(created.run.id, second.id);
+
+    const ipc = new ExecutionRunIpc({
+      executionRunService: service,
+      auditLog,
+      worktreeMerger,
+      idFactory: vi
+        .fn()
+        .mockReturnValueOnce("audit-merge")
+        .mockReturnValueOnce("trace-merge")
+        .mockReturnValueOnce("audit-discard")
+        .mockReturnValueOnce("trace-discard"),
+      now: () => "2026-04-28T11:00:00.000Z"
+    });
+    ipc.register();
+    const reveal = handlers.get(executionRunIpcChannels.revealWorktree);
+    const summarize = handlers.get(executionRunIpcChannels.summarizeWorktreeDiff);
+    const merge = handlers.get(executionRunIpcChannels.mergeWorktree);
+    const discard = handlers.get(executionRunIpcChannels.discardWorktree);
+    expect(reveal).toBeDefined();
+    expect(summarize).toBeDefined();
+    expect(merge).toBeDefined();
+    expect(discard).toBeDefined();
+    if (
+      reveal === undefined ||
+      summarize === undefined ||
+      merge === undefined ||
+      discard === undefined
+    ) {
+      return;
+    }
+
+    const firstCommand = { executionRunId: created.run.id, executionNodeId: first.id };
+    const secondCommand = { executionRunId: created.run.id, executionNodeId: second.id };
+
+    await expect(reveal({}, firstCommand)).resolves.toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.revealWorktree,
+      data: { revealedPath: "C:/worktrees/mission-a" }
+    });
+    expect(openPathMock).toHaveBeenCalledWith("C:/worktrees/mission-a");
+
+    await expect(summarize({}, firstCommand)).resolves.toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.summarizeWorktreeDiff,
+      data: {
+        legacyMissionId: "mission-a",
+        insertions: 12,
+        pendingWorktreeFiles: [{ path: "src/new.ts", change: "added" }]
+      }
+    });
+    expect(worktreeMerger.summarizeDiff).toHaveBeenCalledWith("mission-a");
+
+    await expect(merge({}, firstCommand)).resolves.toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.mergeWorktree,
+      data: {
+        legacyMissionId: "mission-a",
+        mergedCommitSha: "merge-sha",
+        removedWorktree: true
+      }
+    });
+    await expect(discard({}, secondCommand)).resolves.toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.discardWorktree,
+      data: {
+        legacyMissionId: "mission-b",
+        removedBranch: true,
+        removedWorktree: true
+      }
+    });
+    expect(worktreeMerger.mergeIntoProject).toHaveBeenCalledWith("mission-a");
+    expect(worktreeMerger.discard).toHaveBeenCalledWith("mission-b");
+
+    const state = await service.get(created.run.id);
+    expect(state?.nodes.find((node) => node.id === first.id)?.status).toBe("succeeded");
+    expect(state?.nodes.find((node) => node.id === second.id)?.status).toBe("aborted");
+    expect((await collectAudit(auditLog)).map((entry) => entry.actionKind)).toEqual([
+      "executionRun.worktree.merged",
+      "executionRun.worktree.discarded"
     ]);
   });
 

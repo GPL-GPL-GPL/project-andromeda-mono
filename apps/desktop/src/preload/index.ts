@@ -302,6 +302,22 @@ const executionRunApi: ExecutionRunPreloadApi = {
     ipcRenderer.invoke(executionRunIpcChannels.abortRun, payload) as ReturnType<
       ExecutionRunPreloadApi["abortRun"]
     >,
+  revealWorktree: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.revealWorktree, payload) as ReturnType<
+      ExecutionRunPreloadApi["revealWorktree"]
+    >,
+  summarizeWorktreeDiff: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.summarizeWorktreeDiff, payload) as ReturnType<
+      ExecutionRunPreloadApi["summarizeWorktreeDiff"]
+    >,
+  mergeWorktree: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.mergeWorktree, payload) as ReturnType<
+      ExecutionRunPreloadApi["mergeWorktree"]
+    >,
+  discardWorktree: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.discardWorktree, payload) as ReturnType<
+      ExecutionRunPreloadApi["discardWorktree"]
+    >,
   inspectAudit: (payload) =>
     ipcRenderer.invoke(executionRunIpcChannels.inspectAudit, payload) as ReturnType<
       ExecutionRunPreloadApi["inspectAudit"]

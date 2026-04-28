@@ -8,7 +8,7 @@ import type {
   ProjectCatalogEntry
 } from "@andromeda/shared/domain/types";
 
-import { FleetOrchestrator } from "./FleetOrchestrator";
+import { FleetOrchestrator, type FleetLaunchResult } from "./FleetOrchestrator";
 import { MissionDetailView } from "./MissionDetailView";
 
 const REFRESH_INTERVAL_MS = 4_000;
@@ -32,6 +32,7 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
   const [detail, setDetail] = useState<FleetWithMissions | null>(null);
   const [loadingList, setLoadingList] = useState<boolean>(apiAvailable);
   const [error, setError] = useState<string | null>(null);
+  const [nativeLaunchNotice, setNativeLaunchNotice] = useState<string | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!apiAvailable) return;
@@ -86,8 +87,15 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
   }, [refreshDetail, selectedFleetId]);
 
   const handleLaunched = useCallback(
-    (fleetRunId: string): void => {
-      setSelectedFleetId(fleetRunId);
+    (result: FleetLaunchResult): void => {
+      if (result.kind === "executionRun") {
+        setSelectedFleetId(null);
+        setNativeLaunchNotice(`ExecutionRun ${shortId(result.id)} created in Runs.`);
+        void refresh();
+        return;
+      }
+      setNativeLaunchNotice(null);
+      setSelectedFleetId(result.id);
       void refresh();
     },
     [refresh]
@@ -120,6 +128,9 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
         composerStarId={props.composerStarId}
         onLaunched={handleLaunched}
       />
+      {nativeLaunchNotice !== null ? (
+        <p style={EMPTY_HINT_STYLE}>{nativeLaunchNotice}</p>
+      ) : null}
 
       <section style={LIST_STYLE} aria-label="Fleet runs">
         <h2 style={SECTION_HEADING_STYLE}>Fleet runs</h2>
@@ -291,6 +302,10 @@ function laneStatusLabel(status: MissionStatus | undefined): string {
 function shortPath(p: string): string {
   const parts = p.split(/[/\\]/u);
   return parts.length <= 3 ? p : `.../${parts.slice(-2).join("/")}`;
+}
+
+function shortId(id: string): string {
+  return id.length <= 8 ? id : id.slice(0, 8);
 }
 
 // ---------------------------------------------------------------------------
