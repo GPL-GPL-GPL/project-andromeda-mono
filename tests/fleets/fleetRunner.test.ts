@@ -271,9 +271,14 @@ describe("FleetRunner", () => {
       ]
     });
 
-    const fleet = await runner.start({ path: path.join(repo, "docs", "spec.md") }, {
-      kind: "home"
-    });
+    // Validation gates are opt-in (V1: worktrees don't share node_modules,
+    // so npx-style gates fail spuriously). Pass runValidation: true to
+    // exercise the failure-path semantics this test was written for.
+    const fleet = await runner.start(
+      { path: path.join(repo, "docs", "spec.md") },
+      { kind: "home" },
+      { runValidation: true }
+    );
 
     expect(fleet.status).toBe("failed");
     // No waves merged.

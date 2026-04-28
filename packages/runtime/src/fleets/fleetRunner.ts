@@ -68,6 +68,16 @@ export interface FleetStartOptions {
   readonly only?: readonly string[];
   readonly integrationBranch?: string;
   readonly model?: string;
+  /**
+   * When true, run typecheck + color-check inside each lane worktree
+   * before merging the wave. V1 default is false because git worktrees
+   * don't share node_modules with the parent repo, so `npx tsc` and
+   * similar commands fail in the worktree even when the agent's output
+   * is correct. The agent's per-turn auto-commit + the integration
+   * merge step is the V1 source of truth for "did the work land."
+   * Re-enable once worktree-aware gates are in place.
+   */
+  readonly runValidation?: boolean;
 }
 
 /**
@@ -137,9 +147,16 @@ export class FleetRunner {
     const waves = planWaves(lanes);
     const targetStarId = this.resolveTarget(target);
 
+    // Capture the operator's current branch BEFORE we checkout the
+    // integration branch, so we can restore it in finally regardless of
+    // whether the run succeeds, fails, or aborts. Without this the
+    // operator gets stranded on `fleet/run-<ts>`.
+    const startingBranch = await this.captureCurrentBranch();
     const baseSha = await this.captureHead();
     const integrationBranch =
       opts.integrationBranch ?? `fleet/run-${formatRunId(new Date())}`;
+    const runValidation = opts.runValidation === true;
+
     await this.deps.worktreeManager.createIntegrationBranch({
       repoRoot: this.deps.repoRoot,
       branchName: integrationBranch,
@@ -159,15 +176,33 @@ export class FleetRunner {
       }))
     });
     let runState = await this.deps.fleetStore.transition(fleet.id, "running");
+    const runId = runState.id;
+    const log = (msg: string): void => {
+      console.log(`[fleet:${runId.slice(0, 8)}] ${msg}`);
+    };
+
+    log(
+      `start: spec=${path.basename(specPath)} ` +
+        `lanes=${lanes.length} waves=${waves.length} ` +
+        `integrationBranch=${integrationBranch} baseSha=${baseSha.slice(0, 10)} ` +
+        `target=${target.kind} runValidation=${runValidation}`
+    );
 
     const abortController = new AbortController();
-    this.activeRuns.set(runState.id, abortController);
+    this.activeRuns.set(runId, abortController);
+
+    const allOutcomes: LaneOutcome[] = [];
+    let aborted = false;
+    let runFailed = false;
 
     try {
       const onlySet = opts.only ? new Set(opts.only) : null;
       for (const wave of waves) {
         if (wave.index < (opts.resumeFromWave ?? 0)) continue;
-        if (abortController.signal.aborted) break;
+        if (abortController.signal.aborted) {
+          aborted = true;
+          break;
+        }
 
         const waveBaseSha = await this.refSha(integrationBranch);
         const lanesInWave = wave.laneIds
@@ -175,42 +210,75 @@ export class FleetRunner {
           .filter((l): l is Lane => Boolean(l))
           .filter((l) => (onlySet === null ? true : onlySet.has(l.id)));
 
+        log(
+          `wave ${wave.index}: starting (${lanesInWave.length} lane(s): ${lanesInWave.map((l) => l.id).join(", ")}) baseSha=${waveBaseSha.slice(0, 10)}`
+        );
+
         const launches = await this.launchWave(
           lanesInWave,
           lanes,
           targetStarId,
           waveBaseSha,
-          runState.id,
+          runId,
           wave.index,
           opts
         );
+        for (const launch of launches) {
+          log(
+            `wave ${wave.index}: lane ${launch.lane.id} spawned mission=${launch.mission.id.slice(0, 8)} worker=${launch.worker.id.slice(0, 8)}`
+          );
+        }
+
         const outcomes = await Promise.all(
-          launches.map((launch) => this.driveLaneToTerminal(launch))
+          launches.map((launch) => this.driveLaneToTerminal(launch, runValidation))
         );
+        for (const outcome of outcomes) {
+          log(
+            `wave ${wave.index}: lane ${outcome.launch.lane.id} terminal=${outcome.terminalStatus} success=${outcome.success} validationOk=${outcome.validationOk}` +
+              (outcome.validationStderr !== undefined
+                ? ` stderr="${outcome.validationStderr.slice(0, 120).replace(/\n/g, " ")}"`
+                : "")
+          );
+        }
+        allOutcomes.push(...outcomes);
         const allOk = outcomes.every((o) => o.success && o.validationOk);
 
         if (!allOk) {
+          log(`wave ${wave.index}: at least one lane failed — aborting run`);
+          runFailed = true;
           runState = await this.deps.fleetStore.transition(runState.id, "failed");
-          // Worktrees preserved for inspection on failure.
-          return runState;
+          break;
         }
 
-        // Merge each lane sequentially into the integration branch.
         for (const outcome of outcomes) {
-          await this.deps.worktreeManager.commitLaneOutput({
-            worktreePath: outcome.launch.worktreePath,
-            message: `lane ${outcome.launch.lane.id}: ${outcome.launch.lane.title}`,
-            excludePaths: ["team-context.md"]
-          });
-          await this.deps.worktreeManager.mergeLaneIntoIntegration({
-            repoRoot: this.deps.repoRoot,
-            laneBranch: outcome.launch.branchName,
-            integrationBranch,
-            waveIndex: wave.index,
-            laneId: outcome.launch.lane.id
-          });
+          try {
+            await this.deps.worktreeManager.commitLaneOutput({
+              worktreePath: outcome.launch.worktreePath,
+              message: `lane ${outcome.launch.lane.id}: ${outcome.launch.lane.title}`,
+              excludePaths: ["team-context.md"]
+            });
+            await this.deps.worktreeManager.mergeLaneIntoIntegration({
+              repoRoot: this.deps.repoRoot,
+              laneBranch: outcome.launch.branchName,
+              integrationBranch,
+              waveIndex: wave.index,
+              laneId: outcome.launch.lane.id
+            });
+            log(
+              `wave ${wave.index}: lane ${outcome.launch.lane.id} merged into ${integrationBranch}`
+            );
+          } catch (err) {
+            log(
+              `wave ${wave.index}: lane ${outcome.launch.lane.id} merge FAILED: ${(err as Error).message ?? String(err)}`
+            );
+            runFailed = true;
+            runState = await this.deps.fleetStore.transition(runState.id, "failed");
+            break;
+          }
         }
+        if (runFailed) break;
         runState = await this.deps.fleetStore.markWaveMerged(runState.id, wave.index);
+        log(`wave ${wave.index}: MERGED`);
 
         if (opts.keepWorktrees !== true) {
           for (const outcome of outcomes) {
@@ -221,9 +289,8 @@ export class FleetRunner {
                 branchName: outcome.launch.branchName
               });
             } catch (err) {
-              // Cleanup is best-effort once the lane has merged.
               console.error(
-                `FleetRunner.cleanup: lane ${outcome.launch.lane.id} cleanup failed`,
+                `[fleet:${runId.slice(0, 8)}] cleanup: lane ${outcome.launch.lane.id} cleanup failed`,
                 err
               );
             }
@@ -231,14 +298,99 @@ export class FleetRunner {
         }
       }
 
-      runState = await this.deps.fleetStore.transition(
-        runState.id,
-        abortController.signal.aborted ? "aborted" : "succeeded"
-      );
+      if (!runFailed) {
+        runState = await this.deps.fleetStore.transition(
+          runState.id,
+          aborted ? "aborted" : "succeeded"
+        );
+        log(`run finished: status=${runState.status}`);
+      }
       return runState;
+    } catch (err) {
+      log(`unexpected error: ${(err as Error).message ?? String(err)}`);
+      try {
+        runState = await this.deps.fleetStore.transition(runState.id, "failed");
+      } catch {
+        // already terminal — ignore
+      }
+      throw err;
     } finally {
-      this.activeRuns.delete(runState.id);
+      this.activeRuns.delete(runId);
+      // Restore HEAD to the operator's starting branch so they're not
+      // stranded on the integration branch after the run.
+      if (startingBranch !== null) {
+        try {
+          await execFileAsync("git", ["checkout", startingBranch], {
+            cwd: this.deps.repoRoot,
+            timeout: 30_000,
+            windowsHide: true,
+            maxBuffer: 8 * 1024 * 1024
+          });
+          log(`HEAD restored to ${startingBranch}`);
+        } catch (err) {
+          log(`HEAD restore to ${startingBranch} FAILED: ${(err as Error).message ?? String(err)}`);
+        }
+      }
+      // Persist a JSON summary alongside the spec for post-mortem.
+      try {
+        await this.persistRunSummary(runId, runState, allOutcomes);
+      } catch (err) {
+        log(`run summary persist FAILED: ${(err as Error).message ?? String(err)}`);
+      }
     }
+  }
+
+  private async captureCurrentBranch(): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["rev-parse", "--abbrev-ref", "HEAD"],
+        {
+          cwd: this.deps.repoRoot,
+          timeout: 30_000,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024
+        }
+      );
+      const ref = stdout.trim();
+      // Detached HEAD comes back as "HEAD" — useless to checkout, return null.
+      return ref === "HEAD" || ref.length === 0 ? null : ref;
+    } catch {
+      return null;
+    }
+  }
+
+  private async persistRunSummary(
+    runId: string,
+    runState: FleetRun,
+    outcomes: readonly LaneOutcome[]
+  ): Promise<void> {
+    const fleetsDir = path.join(this.deps.repoRoot, ".claude", "fleets");
+    await mkdir(fleetsDir, { recursive: true });
+    const summary = {
+      runId,
+      status: runState.status,
+      integrationBranch: runState.integrationBranch,
+      baseSha: runState.baseSha,
+      specPath: runState.specPath,
+      createdAt: runState.createdAt,
+      finishedAt: runState.finishedAt,
+      waves: runState.waves,
+      outcomes: outcomes.map((o) => ({
+        laneId: o.launch.lane.id,
+        worktreePath: o.launch.worktreePath,
+        branchName: o.launch.branchName,
+        missionId: o.launch.mission.id,
+        terminalStatus: o.terminalStatus,
+        success: o.success,
+        validationOk: o.validationOk,
+        ...(o.validationStderr !== undefined
+          ? { validationStderr: o.validationStderr }
+          : {})
+      }))
+    };
+    const summaryPath = path.join(fleetsDir, `run-${runId}.json`);
+    await writeFile(summaryPath, JSON.stringify(summary, null, 2), "utf8");
   }
 
   public async abortLane(fleetRunId: string, laneId: string): Promise<void> {
@@ -427,14 +579,17 @@ export class FleetRunner {
     };
   }
 
-  private async driveLaneToTerminal(launch: LaneLaunch): Promise<LaneOutcome> {
+  private async driveLaneToTerminal(
+    launch: LaneLaunch,
+    runValidation: boolean
+  ): Promise<LaneOutcome> {
     const terminal = await this.consumeStreamUntilTerminal(launch);
     this.activeWorkers.delete(launch.mission.id);
 
     const success = terminal === "awaiting" || terminal === "complete";
     let validationOk = true;
     let validationStderr: string | undefined;
-    if (success) {
+    if (success && runValidation) {
       const gates = await this.validate({
         worktreePath: launch.worktreePath,
         runTests: false
