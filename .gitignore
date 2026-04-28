@@ -19,3 +19,6 @@ coverage/
 # Andromeda app data (per-user, never checked in)
 app-data/
 .andromeda-cache/
+
+# Deployer worktrees and run summaries (per-user, never checked in)
+.claude/worktrees/

@@ -12,6 +12,7 @@
     "color:check": "node scripts/check-hardcoded-visuals.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "deploy-spec": "node scripts/deploy-spec.mjs",
     "build": "npm run typecheck && npm run color:check && npm run test && npm run -w @andromeda/desktop build",
     "build:installer": "npm run build && npm run -w @andromeda/desktop build:installer",
     "dev": "npm run -w @andromeda/desktop dev",
@@ -20,8 +21,12 @@
   "engines": {
     "node": ">=22"
   },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.1.0"
+  },
   "devDependencies": {
     "@types/node": "^25.6.0",
+    "tsx": "^4.20.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.5"
   }

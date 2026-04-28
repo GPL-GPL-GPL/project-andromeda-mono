@@ -10,7 +10,8 @@
     "apps/*/src/**/*.ts",
     "apps/*/src/**/*.tsx",
     "tests/**/*.ts",
-    "scripts/**/*.mjs"
+    "scripts/**/*.mjs",
+    "scripts/**/*.ts"
   ],
   "exclude": ["**/node_modules", "**/dist", "**/out", "**/build"]
 }
