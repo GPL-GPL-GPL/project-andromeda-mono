@@ -1,0 +1,643 @@
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type ReactElement
+} from "react";
+
+import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
+import type {
+  FleetTarget,
+  ProjectCatalogEntry
+} from "@andromeda/shared/domain/types";
+import type { FleetCompileLanePreview } from "@andromeda/shared/ipc/fleetChannels";
+
+type Mode = "input" | "compiling" | "preview" | "launching";
+type TargetMode = "home" | "project";
+
+interface CompileSnapshot {
+  readonly specMarkdown: string;
+  readonly specPath: string;
+  readonly lanesPreview: readonly FleetCompileLanePreview[];
+  readonly promptVersion: string;
+}
+
+export interface FleetOrchestratorProps {
+  readonly catalog: readonly ProjectCatalogEntry[];
+  readonly composerStarId: string | null;
+  readonly onLaunched: (fleetRunId: string) => void;
+}
+
+/**
+ * Three-step wizard mounted inside the fleets panel:
+ *   1. input    — prose textarea + .md upload + target picker
+ *   2. compiling — spinner while fleet:compile runs
+ *   3. preview   — wave map of compiled lanes + [Launch fleet] / [Edit]
+ *   4. launching — hand-off back to parent via onLaunched
+ *
+ * Compiler step is a transient backend call (V1). Auth is reused from the
+ * Anthropic SDK's cached `claude /login` token; no UI for it.
+ */
+export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
+  const fleetApi =
+    typeof window !== "undefined" ? window.andromeda?.fleet : undefined;
+  const apiAvailable =
+    fleetApi !== undefined &&
+    typeof fleetApi.compile === "function" &&
+    typeof fleetApi.start === "function";
+
+  const [mode, setMode] = useState<Mode>("input");
+  const [prose, setProse] = useState<string>("");
+  const [uploadedName, setUploadedName] = useState<string | null>(null);
+  const [targetMode, setTargetMode] = useState<TargetMode>("home");
+  const [targetStarId, setTargetStarId] = useState<string>(
+    props.composerStarId ?? ""
+  );
+  const [compileResult, setCompileResult] = useState<CompileSnapshot | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [showRawSpec, setShowRawSpec] = useState<boolean>(false);
+
+  const projectOptions = useMemo(
+    () =>
+      props.catalog
+        .filter((p) => p.lifecycle !== "dormant")
+        .map((p) => ({ id: p.id, label: p.name })),
+    [props.catalog]
+  );
+
+  const handleUpload = useCallback(
+    (e: ChangeEvent<HTMLInputElement>): void => {
+      const file = e.currentTarget.files?.[0];
+      if (file === undefined) return;
+      const reader = new FileReader();
+      reader.onload = (): void => {
+        const text = typeof reader.result === "string" ? reader.result : "";
+        setProse(text);
+        setUploadedName(file.name);
+      };
+      reader.onerror = (): void => {
+        setErrorBanner(`Failed to read ${file.name}: ${reader.error?.message ?? "unknown error"}`);
+      };
+      reader.readAsText(file);
+    },
+    []
+  );
+
+  const buildTarget = useCallback((): FleetTarget | null => {
+    if (targetMode === "home") return { kind: "home" };
+    if (targetStarId.trim().length === 0) {
+      setErrorBanner("Pick a project before compiling.");
+      return null;
+    }
+    return { kind: "project", starId: targetStarId };
+  }, [targetMode, targetStarId]);
+
+  const handleCompile = useCallback(async (): Promise<void> => {
+    if (!apiAvailable) {
+      setErrorBanner("Fleet IPC is not exposed by the preload bundle.");
+      return;
+    }
+    if (prose.trim().length === 0) {
+      setErrorBanner("Type a description or upload a plan markdown first.");
+      return;
+    }
+    if (buildTarget() === null) return;
+
+    setErrorBanner(null);
+    setMode("compiling");
+
+    const res = await window.andromeda.fleet.compile({ prose: prose.trim() });
+    if (!res.ok) {
+      setErrorBanner(`Compile IPC failed: ${res.error}`);
+      setMode("input");
+      return;
+    }
+    const data = res.data;
+    if (!data.ok) {
+      setErrorBanner(
+        `Compiler output did not parse: ${data.error}` +
+          (data.parseErrorLine !== undefined ? ` (line ${data.parseErrorLine})` : "")
+      );
+      setCompileResult({
+        specMarkdown: data.specMarkdown,
+        specPath: "",
+        lanesPreview: [],
+        promptVersion: data.promptVersion
+      });
+      setShowRawSpec(true);
+      setMode("preview");
+      return;
+    }
+    setCompileResult({
+      specMarkdown: data.specMarkdown,
+      specPath: data.specPath,
+      lanesPreview: data.lanesPreview,
+      promptVersion: data.promptVersion
+    });
+    setMode("preview");
+  }, [apiAvailable, prose, buildTarget]);
+
+  const handleLaunch = useCallback(async (): Promise<void> => {
+    if (!apiAvailable || compileResult === null) return;
+    const target = buildTarget();
+    if (target === null) return;
+    if (compileResult.lanesPreview.length === 0) {
+      setErrorBanner("Cannot launch: compiler output did not parse into any lanes.");
+      return;
+    }
+
+    setMode("launching");
+    setErrorBanner(null);
+    const res = await window.andromeda.fleet.start({
+      specContent: compileResult.specMarkdown,
+      target,
+      options: {}
+    });
+    if (!res.ok) {
+      setErrorBanner(`Launch failed: ${res.error}`);
+      setMode("preview");
+      return;
+    }
+    props.onLaunched(res.data.fleetRunId);
+    // Reset for the next compose cycle.
+    setProse("");
+    setUploadedName(null);
+    setCompileResult(null);
+    setShowRawSpec(false);
+    setMode("input");
+  }, [apiAvailable, compileResult, buildTarget, props]);
+
+  const handleEdit = useCallback((): void => {
+    setMode("input");
+    setShowRawSpec(false);
+  }, []);
+
+  const wavesByIndex = useMemo(() => {
+    if (compileResult === null) return [] as Array<readonly FleetCompileLanePreview[]>;
+    // Compute a simple wave layout from depends_on. Topologically group:
+    // wave[i] = lanes whose deps all sit in waves < i.
+    const lanes = compileResult.lanesPreview;
+    const remaining = new Set(lanes.map((l) => l.id));
+    const placed = new Set<string>();
+    const waves: FleetCompileLanePreview[][] = [];
+    while (remaining.size > 0) {
+      const current = lanes.filter(
+        (l) =>
+          remaining.has(l.id) && l.dependsOn.every((d) => placed.has(d))
+      );
+      if (current.length === 0) {
+        // cycle or unresolved dep — bail with whatever's left as the final wave
+        waves.push(lanes.filter((l) => remaining.has(l.id)));
+        break;
+      }
+      waves.push(current);
+      for (const l of current) {
+        remaining.delete(l.id);
+        placed.add(l.id);
+      }
+    }
+    return waves;
+  }, [compileResult]);
+
+  if (!apiAvailable) {
+    return (
+      <section style={ROOT_STYLE} aria-label="Fleet Orchestrator unavailable">
+        <h2 style={SECTION_HEADING_STYLE}>Fleet Orchestrator unavailable</h2>
+        <p style={ERROR_STYLE}>
+          window.andromeda.fleet was not exposed by the preload bundle. Restart
+          npm run dev to refresh the preload.
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <section style={ROOT_STYLE} aria-label="Fleet Orchestrator">
+      <header style={HEADER_STYLE}>
+        <h2 style={SECTION_HEADING_STYLE}>Fleet Orchestrator</h2>
+        <p style={SUBTITLE_STYLE}>
+          Describe what you want built. The compiler turns it into a parallel
+          plan; you approve, then the runner deploys it.
+        </p>
+      </header>
+
+      {errorBanner !== null ? (
+        <p style={ERROR_STYLE} role="alert" data-component="andromeda-fleet-orchestrator-error">
+          {errorBanner}
+        </p>
+      ) : null}
+
+      {(mode === "input" || mode === "compiling") ? (
+        <div style={INPUT_BLOCK_STYLE}>
+          <label style={FIELD_LABEL_STYLE}>
+            <span>Describe the project (or paste an existing plan)</span>
+            <textarea
+              value={prose}
+              onChange={(e) => setProse(e.currentTarget.value)}
+              placeholder="e.g. Build a hello-world greeter at apps/desktop/src/renderer/app/_smoke/greeter.ts that exports greet(name). Then create a consumer at _smoke/consumer.ts that imports it."
+              rows={8}
+              disabled={mode === "compiling"}
+              style={TEXTAREA_STYLE}
+              data-testid="fleet-orchestrator-prose"
+            />
+          </label>
+          <label style={FIELD_LABEL_STYLE}>
+            <span>Or upload a plan markdown</span>
+            <input
+              type="file"
+              accept=".md,.txt"
+              onChange={handleUpload}
+              disabled={mode === "compiling"}
+              style={FILE_INPUT_STYLE}
+            />
+            {uploadedName !== null ? (
+              <span style={UPLOAD_HINT_STYLE}>Loaded: {uploadedName}</span>
+            ) : null}
+          </label>
+          <div style={RADIO_ROW_STYLE} role="radiogroup" aria-label="Fleet target">
+            <label style={RADIO_LABEL_STYLE}>
+              <input
+                type="radio"
+                name="orchestrator-target"
+                value="home"
+                checked={targetMode === "home"}
+                onChange={() => setTargetMode("home")}
+                disabled={mode === "compiling"}
+              />
+              <span>Home base</span>
+            </label>
+            <label style={RADIO_LABEL_STYLE}>
+              <input
+                type="radio"
+                name="orchestrator-target"
+                value="project"
+                checked={targetMode === "project"}
+                onChange={() => setTargetMode("project")}
+                disabled={mode === "compiling"}
+              />
+              <span>Project</span>
+            </label>
+            <label style={{ ...RADIO_LABEL_STYLE, opacity: 0.5 }}>
+              <input
+                type="radio"
+                name="orchestrator-target"
+                value="newProject"
+                disabled
+                title="V2 - coming soon"
+              />
+              <span>New project</span>
+            </label>
+          </div>
+          {targetMode === "project" ? (
+            <label style={FIELD_LABEL_STYLE}>
+              <span>Pick a project</span>
+              <select
+                value={targetStarId}
+                onChange={(e) => setTargetStarId(e.currentTarget.value)}
+                style={INPUT_STYLE}
+                disabled={mode === "compiling"}
+              >
+                <option value="">Select...</option>
+                {projectOptions.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <button
+            type="button"
+            onClick={handleCompile}
+            disabled={mode === "compiling"}
+            style={BUTTON_STYLE}
+            data-testid="fleet-orchestrator-compile"
+          >
+            {mode === "compiling" ? "Compiling..." : "Compile"}
+          </button>
+        </div>
+      ) : null}
+
+      {mode === "preview" && compileResult !== null ? (
+        <div style={PREVIEW_BLOCK_STYLE} data-testid="fleet-orchestrator-preview">
+          <h3 style={SUBHEADING_STYLE}>
+            Parallel plan preview ({compileResult.lanesPreview.length} lane
+            {compileResult.lanesPreview.length === 1 ? "" : "s"} across{" "}
+            {wavesByIndex.length} wave{wavesByIndex.length === 1 ? "" : "s"})
+          </h3>
+          {wavesByIndex.length > 0 ? (
+            <ol style={WAVE_LIST_STYLE}>
+              {wavesByIndex.map((laneList, waveIdx) => (
+                <li key={waveIdx} style={WAVE_BLOCK_STYLE}>
+                  <h4 style={WAVE_HEADING_STYLE}>Wave {waveIdx}</h4>
+                  <ul style={LANE_LIST_STYLE}>
+                    {laneList.map((lane) => (
+                      <li key={lane.id} style={LANE_CARD_STYLE}>
+                        <strong>{lane.id}</strong>
+                        <span style={LANE_TITLE_STYLE}>{lane.title}</span>
+                        {lane.ownedPaths.length > 0 ? (
+                          <span style={LANE_PATHS_STYLE}>
+                            owns: {lane.ownedPaths.slice(0, 3).join(", ")}
+                            {lane.ownedPaths.length > 3 ? "..." : ""}
+                          </span>
+                        ) : null}
+                        {lane.dependsOn.length > 0 ? (
+                          <span style={LANE_DEPS_STYLE}>
+                            deps: {lane.dependsOn.join(", ")}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p style={EMPTY_HINT_STYLE}>
+              Compiler output did not parse — see raw markdown below.
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowRawSpec((v) => !v)}
+            style={LINK_BUTTON_STYLE}
+          >
+            {showRawSpec ? "Hide raw spec" : "View raw spec"}
+          </button>
+          {showRawSpec ? (
+            <pre style={RAW_SPEC_STYLE}>{compileResult.specMarkdown}</pre>
+          ) : null}
+          <div style={ACTION_ROW_STYLE}>
+            <button
+              type="button"
+              onClick={handleLaunch}
+              disabled={compileResult.lanesPreview.length === 0}
+              style={BUTTON_STYLE}
+              data-testid="fleet-orchestrator-launch"
+            >
+              Launch fleet
+            </button>
+            <button type="button" onClick={handleEdit} style={SECONDARY_BUTTON_STYLE}>
+              Edit prose &amp; re-compile
+            </button>
+          </div>
+          <p style={META_STYLE}>
+            Compiler prompt version {compileResult.promptVersion}
+            {compileResult.specPath !== "" ? ` · saved at ${compileResult.specPath}` : ""}
+          </p>
+        </div>
+      ) : null}
+
+      {mode === "launching" ? (
+        <p style={EMPTY_HINT_STYLE}>Launching fleet...</p>
+      ) : null}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Styles via design tokens
+// ---------------------------------------------------------------------------
+
+const TOKEN_TEXT_PRIMARY = readDesignTokenValue("appChrome.textPrimary");
+const TOKEN_TEXT_SECONDARY = readDesignTokenValue("appChrome.textSecondary");
+const TOKEN_PANEL_SURFACE = readDesignTokenValue("appChrome.panelSurface");
+const TOKEN_CONTROL_SURFACE = readDesignTokenValue("appChrome.controlSurface");
+const TOKEN_PANEL_BORDER = readDesignTokenValue("appChrome.panelBorder");
+const TOKEN_HAIRLINE = readDesignTokenValue("appChrome.hairline");
+const TOKEN_FOCUS_RING = readDesignTokenValue("appChrome.focusRing");
+const TOKEN_STATUS_READY_SURFACE = readDesignTokenValue("appChrome.statusReadySurface");
+const TOKEN_STATUS_READY_TEXT = readDesignTokenValue("appChrome.statusReadyText");
+const TOKEN_DENIED = readDesignTokenValue("safetyStates.denied");
+
+const ROOT_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 12,
+  padding: 12,
+  border: `1px solid ${TOKEN_PANEL_BORDER}`,
+  borderRadius: 6,
+  background: TOKEN_PANEL_SURFACE,
+  color: TOKEN_TEXT_PRIMARY,
+  minWidth: 0,
+  overflow: "hidden"
+};
+
+const HEADER_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 4
+};
+
+const SECTION_HEADING_STYLE: CSSProperties = {
+  margin: 0,
+  fontSize: 13,
+  textTransform: "uppercase",
+  letterSpacing: "0.16em",
+  color: TOKEN_TEXT_PRIMARY
+};
+
+const SUBTITLE_STYLE: CSSProperties = {
+  margin: 0,
+  fontSize: 12,
+  color: TOKEN_TEXT_SECONDARY
+};
+
+const SUBHEADING_STYLE: CSSProperties = {
+  margin: 0,
+  fontSize: 12,
+  textTransform: "uppercase",
+  letterSpacing: "0.14em",
+  color: TOKEN_TEXT_PRIMARY
+};
+
+const INPUT_BLOCK_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 10
+};
+
+const PREVIEW_BLOCK_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 10
+};
+
+const FIELD_LABEL_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 4,
+  fontSize: 12,
+  color: TOKEN_TEXT_SECONDARY
+};
+
+const TEXTAREA_STYLE: CSSProperties = {
+  background: TOKEN_CONTROL_SURFACE,
+  border: `1px solid ${TOKEN_PANEL_BORDER}`,
+  borderRadius: 4,
+  color: TOKEN_TEXT_PRIMARY,
+  fontFamily: "inherit",
+  fontSize: 12,
+  padding: "6px 8px",
+  resize: "vertical"
+};
+
+const INPUT_STYLE: CSSProperties = {
+  background: TOKEN_CONTROL_SURFACE,
+  border: `1px solid ${TOKEN_PANEL_BORDER}`,
+  borderRadius: 4,
+  color: TOKEN_TEXT_PRIMARY,
+  fontFamily: "inherit",
+  fontSize: 12,
+  padding: "6px 8px"
+};
+
+const FILE_INPUT_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_SECONDARY,
+  fontSize: 12
+};
+
+const UPLOAD_HINT_STYLE: CSSProperties = {
+  fontSize: 11,
+  color: TOKEN_STATUS_READY_TEXT
+};
+
+const RADIO_ROW_STYLE: CSSProperties = {
+  display: "flex",
+  gap: 12,
+  fontSize: 12,
+  color: TOKEN_TEXT_PRIMARY
+};
+
+const RADIO_LABEL_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 4
+};
+
+const BUTTON_STYLE: CSSProperties = {
+  background: TOKEN_STATUS_READY_SURFACE,
+  border: `1px solid ${TOKEN_FOCUS_RING}`,
+  borderRadius: 4,
+  color: TOKEN_STATUS_READY_TEXT,
+  cursor: "pointer",
+  fontFamily: "inherit",
+  fontSize: 12,
+  padding: "6px 12px"
+};
+
+const SECONDARY_BUTTON_STYLE: CSSProperties = {
+  ...BUTTON_STYLE,
+  background: TOKEN_CONTROL_SURFACE,
+  color: TOKEN_TEXT_PRIMARY,
+  border: `1px solid ${TOKEN_PANEL_BORDER}`
+};
+
+const LINK_BUTTON_STYLE: CSSProperties = {
+  background: TOKEN_PANEL_SURFACE,
+  border: `1px solid ${TOKEN_PANEL_SURFACE}`,
+  color: TOKEN_FOCUS_RING,
+  cursor: "pointer",
+  fontFamily: "inherit",
+  fontSize: 11,
+  padding: 0,
+  textDecoration: "underline",
+  alignSelf: "flex-start"
+};
+
+const ERROR_STYLE: CSSProperties = {
+  color: TOKEN_DENIED,
+  fontSize: 12,
+  margin: 0
+};
+
+const EMPTY_HINT_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_SECONDARY,
+  fontSize: 12,
+  margin: 0
+};
+
+const META_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_SECONDARY,
+  fontSize: 10,
+  margin: 0
+};
+
+const WAVE_LIST_STYLE: CSSProperties = {
+  listStyle: "none",
+  padding: 0,
+  margin: 0,
+  display: "flex",
+  flexDirection: "column",
+  gap: 8
+};
+
+const WAVE_BLOCK_STYLE: CSSProperties = {
+  border: `1px solid ${TOKEN_HAIRLINE}`,
+  borderRadius: 4,
+  padding: 8
+};
+
+const WAVE_HEADING_STYLE: CSSProperties = {
+  margin: 0,
+  marginBottom: 6,
+  fontSize: 11,
+  textTransform: "uppercase",
+  letterSpacing: "0.14em",
+  color: TOKEN_TEXT_PRIMARY
+};
+
+const LANE_LIST_STYLE: CSSProperties = {
+  listStyle: "none",
+  padding: 0,
+  margin: 0,
+  display: "flex",
+  flexDirection: "column",
+  gap: 4
+};
+
+const LANE_CARD_STYLE: CSSProperties = {
+  background: TOKEN_CONTROL_SURFACE,
+  border: `1px solid ${TOKEN_HAIRLINE}`,
+  borderRadius: 4,
+  padding: "4px 8px",
+  display: "flex",
+  flexDirection: "column",
+  gap: 2,
+  fontSize: 11
+};
+
+const LANE_TITLE_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY
+};
+
+const LANE_PATHS_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_SECONDARY,
+  fontSize: 10
+};
+
+const LANE_DEPS_STYLE: CSSProperties = {
+  color: TOKEN_FOCUS_RING,
+  fontSize: 10
+};
+
+const RAW_SPEC_STYLE: CSSProperties = {
+  background: TOKEN_CONTROL_SURFACE,
+  border: `1px solid ${TOKEN_HAIRLINE}`,
+  borderRadius: 4,
+  color: TOKEN_TEXT_PRIMARY,
+  fontFamily: "monospace",
+  fontSize: 10,
+  margin: 0,
+  maxHeight: 320,
+  overflow: "auto",
+  padding: 8,
+  whiteSpace: "pre-wrap"
+};
+
+const ACTION_ROW_STYLE: CSSProperties = {
+  display: "flex",
+  gap: 8
+};
