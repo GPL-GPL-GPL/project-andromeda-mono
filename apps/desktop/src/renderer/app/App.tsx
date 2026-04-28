@@ -841,6 +841,47 @@ function MainShell(props: MainShellProps): ReactElement {
   }, []);
 
   // Periodically refresh observatory rollups.
+  // Active-mission poll for the galaxy scene. Lives at App scope (not
+  // MissionsTab) so the scene receives ship-spawn signals regardless of
+  // which side-panel tab is currently open. Fleet-spawned missions only
+  // appear in MissionsTab as "other missions" — without this poll, the
+  // galaxy would never see them when the user is on the fleets tab.
+  useEffect(() => {
+    let active = true;
+    const ACTIVE_MISSION_POLL_MS = 3000;
+    const refreshActiveMissions = async (): Promise<void> => {
+      if (typeof window.andromeda.mission.list !== "function") return;
+      const response = await window.andromeda.mission.list({});
+      if (!active) return;
+      if (!response.ok) return;
+      const live = response.data.missions.flatMap((mission) =>
+        mission.status === "running" ||
+        mission.status === "planned" ||
+        mission.status === "awaiting"
+          ? [
+              {
+                missionId: mission.id,
+                targetStarId: mission.targetStarId,
+                runtime: mission.runtime,
+                ...(mission.fleetRunId !== undefined
+                  ? { fleetRunId: mission.fleetRunId }
+                  : {})
+              }
+            ]
+          : []
+      );
+      sceneRef.current?.setActiveMissions(live);
+    };
+    void refreshActiveMissions();
+    const handle = window.setInterval(() => {
+      void refreshActiveMissions();
+    }, ACTIVE_MISSION_POLL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(handle);
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
     const refreshUsage = async (): Promise<void> => {
@@ -1203,7 +1244,10 @@ function MainShell(props: MainShellProps): ReactElement {
                           {
                             missionId: mission.id,
                             targetStarId: mission.targetStarId,
-                            runtime: mission.runtime
+                            runtime: mission.runtime,
+                            ...(mission.fleetRunId !== undefined
+                              ? { fleetRunId: mission.fleetRunId }
+                              : {})
                           }
                         ]
                       : []

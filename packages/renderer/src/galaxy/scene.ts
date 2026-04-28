@@ -68,6 +68,15 @@ export interface ActiveMissionDescriptor {
   readonly missionId: string;
   readonly targetStarId: string;
   readonly runtime: WorkerRuntime;
+  /**
+   * When this mission is part of a Fleet run, sibling lane missions of the
+   * same fleet visually cluster together — same orbit-arc base angle so
+   * the operator can see "these N ships belong together" at a glance.
+   * Different fleets get different base angles via hash-of-fleetRunId.
+   * Undefined for one-off missions (preserves the prior orbit-spacing
+   * behavior — staggered around the full circle).
+   */
+  readonly fleetRunId?: string;
 }
 
 export interface StarLabelPosition {
@@ -205,6 +214,12 @@ type ShipPhase =
 interface MissionShipRecord {
   readonly targetStarId: string;
   readonly runtime: WorkerRuntime;
+  /**
+   * Fleet membership for visual grouping. Ships sharing a fleetRunId
+   * cluster around the same orbit-arc base angle. Undefined for one-off
+   * missions (legacy spread-around-the-circle behavior).
+   */
+  readonly fleetRunId: string | undefined;
   phase: ShipPhase;
   readonly mesh: Mesh;
   readonly material: MeshBasicMaterial;
@@ -248,6 +263,15 @@ const HOME_ANCHOR_X = 0;
 const HOME_ANCHOR_Y = 0;
 const HOME_ANCHOR_Z = 0;
 
+/**
+ * Sentinel star id used by Fleet missions targeting the agent home anchor
+ * (FleetTarget kind="home"). Mirrors ANDROMEDA_HOME_STAR_ID in
+ * packages/runtime/src/fleets/fleetRunner.ts. When a mission has this
+ * targetStarId, ships orbit the home anchor at galaxy origin instead of
+ * a real catalog star — see `getStarRecordForTarget` below.
+ */
+const ANDROMEDA_HOME_STAR_ID = "andromeda-home";
+
 function easeOutCubic(t: number): number {
   const clamped = Math.max(0, Math.min(1, t));
   return 1 - Math.pow(1 - clamped, 3);
@@ -279,6 +303,13 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private starInstancedMesh: InstancedMesh | null = null;
   private starInstanceMaterial: Material | null = null;
   private readonly starRecords = new Map<string, StarInstanceRecord>();
+  /**
+   * Synthetic StarInstanceRecord for ships targeting the andromeda-home
+   * anchor. Lazily built by `getStarRecordForTarget`. Kept separate from
+   * `starRecords` so `setStars`'s retire-stale-records pass doesn't wipe
+   * it (incoming catalog stars never include andromeda-home).
+   */
+  private homeAnchorStarRecord: StarInstanceRecord | null = null;
   private readonly retiredInstanceIndices: number[] = [];
   private starCapacity = 0;
   private starHighWaterMark = 0;
@@ -374,7 +405,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     // index step are read from settings inside advanceShipOrbit, so those
     // pick up automatically next frame without touching anything here.
     for (const ship of this.activeMissionShips.values()) {
-      const record = this.starRecords.get(ship.targetStarId);
+      const record = this.getStarRecordForTarget(ship.targetStarId);
       const baseRadius =
         record !== undefined && record.star.radius > 0 ? record.star.radius : 1;
       const shipRadius = Math.max(
@@ -664,18 +695,44 @@ export class DefaultGalaxyScene implements GalaxyScene {
         }
         continue;
       }
-      const record = this.starRecords.get(mission.targetStarId);
+      const record = this.getStarRecordForTarget(mission.targetStarId);
       if (record === undefined) {
         // Target not materialized; skip. The next setStars run won't
         // retroactively spawn — matches the dormant-skip pattern elsewhere.
         continue;
       }
-      const ship = this.createMissionShip(record.star, mission.runtime, mission.targetStarId, now);
+      const ship = this.createMissionShip(
+        record.star,
+        mission.runtime,
+        mission.targetStarId,
+        now,
+        mission.fleetRunId
+      );
       scene.add(ship.record.mesh);
       scene.add(ship.record.tetherLine);
       scene.add(ship.record.trailLine);
       this.activeMissionShips.set(mission.missionId, ship.record);
     }
+  }
+
+  /**
+   * Resolve a target star id to its StarInstanceRecord, with a special
+   * branch for the andromeda-home sentinel used by Fleet missions whose
+   * target.kind === "home". Returns a synthetic minimal record positioned
+   * at the home anchor — enough for ship placement, tether endpoints, and
+   * orbit math; not added to the public starRecords map.
+   */
+  private getStarRecordForTarget(targetStarId: string): StarInstanceRecord | undefined {
+    if (targetStarId === ANDROMEDA_HOME_STAR_ID) {
+      if (this.homeAnchorStarRecord === null) {
+        this.homeAnchorStarRecord = {
+          instanceIndex: -1,
+          star: buildHomeAnchorSyntheticStar()
+        };
+      }
+      return this.homeAnchorStarRecord;
+    }
+    return this.starRecords.get(targetStarId);
   }
 
   private countShipsForTarget(targetStarId: string): number {
@@ -692,7 +749,8 @@ export class DefaultGalaxyScene implements GalaxyScene {
     star: ProjectStar,
     runtime: WorkerRuntime,
     targetStarId: string,
-    nowMs: number
+    nowMs: number,
+    fleetRunId: string | undefined
   ): { record: MissionShipRecord } {
     const baseRadius = star.radius > 0 ? star.radius : 1;
     const settings = this.decorationSettings;
@@ -756,6 +814,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     const record: MissionShipRecord = {
       targetStarId,
       runtime,
+      fleetRunId,
       phase: {
         kind: "outbound",
         startedAtMs: nowMs,
@@ -947,7 +1006,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     if (ship.phase.kind !== "outbound") {
       return;
     }
-    const record = this.starRecords.get(ship.targetStarId);
+    const record = this.getStarRecordForTarget(ship.targetStarId);
     if (record === undefined) {
       // Target dropped mid-flight; turn the ship around.
       ship.phase = {
@@ -968,17 +1027,57 @@ export class DefaultGalaxyScene implements GalaxyScene {
       start.z + (end.z - start.z) * eased
     );
     if (t >= 1) {
+      // Fleet-aware orbit clustering: ships sharing a fleetRunId stack
+      // close together (within a small arc) at a fleet-deterministic base
+      // angle. Operators can read "which ships belong to this fleet" at
+      // a glance. One-off missions (no fleetRunId) keep the legacy
+      // spread-around-the-circle behavior.
       const indexAtTarget = this.countShipsForTarget(ship.targetStarId);
-      const phaseOffset = (indexAtTarget * Math.PI * 2) / 5;
+      let phaseOffset: number;
+      if (ship.fleetRunId !== undefined) {
+        const fleetIndex = this.countShipsForFleetCluster(
+          ship.targetStarId,
+          ship.fleetRunId
+        );
+        const FLEET_INTRA_CLUSTER_SPREAD = (Math.PI * 2) / 24; // ~15° per sibling
+        phaseOffset =
+          hashStringToAngle(ship.fleetRunId) +
+          fleetIndex * FLEET_INTRA_CLUSTER_SPREAD;
+      } else {
+        phaseOffset = (indexAtTarget * Math.PI * 2) / 5;
+      }
       ship.phase = { kind: "orbiting", indexAtTarget, phaseOffset };
     }
+  }
+
+  /**
+   * Count how many ships are already orbiting the same target AND in the
+   * same fleet (fleetRunId match). Used by the fleet-cluster orbit
+   * placement so siblings stack close to each other instead of spreading
+   * around the full circle.
+   */
+  private countShipsForFleetCluster(
+    targetStarId: string,
+    fleetRunId: string
+  ): number {
+    let count = 0;
+    for (const ship of this.activeMissionShips.values()) {
+      if (
+        ship.targetStarId === targetStarId &&
+        ship.fleetRunId === fleetRunId &&
+        ship.phase.kind === "orbiting"
+      ) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   private advanceShipOrbit(ship: MissionShipRecord, elapsedSeconds: number): void {
     if (ship.phase.kind !== "orbiting") {
       return;
     }
-    const record = this.starRecords.get(ship.targetStarId);
+    const record = this.getStarRecordForTarget(ship.targetStarId);
     if (record === undefined) {
       // Target dropped while orbiting — head home.
       ship.phase = {
@@ -1084,7 +1183,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
    * pulse feel.
    */
   private updateShipTether(ship: MissionShipRecord, elapsedSeconds: number): void {
-    const record = this.starRecords.get(ship.targetStarId);
+    const record = this.getStarRecordForTarget(ship.targetStarId);
     if (record === undefined) {
       ship.tetherLine.visible = false;
       return;
@@ -1779,4 +1878,64 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.camera = null;
     this.mountedCanvas = null;
   }
+}
+
+/**
+ * Build a minimal synthetic ProjectStar pinned at the agent home anchor.
+ * Used by the andromeda-home target branch in `getStarRecordForTarget`.
+ * Position + radius are the load-bearing fields for ship placement,
+ * tether endpoints, and orbit math; the rest are zero/empty fillers
+ * satisfying the ProjectStar shape.
+ */
+/**
+ * Deterministic 0..2π angle from a string. Used to give each fleetRunId
+ * a stable orbit-cluster base angle so the same fleet always lands at
+ * the same position around its target. Cheap FNV-1a-ish hash; not
+ * cryptographic — only needs to be stable + uniform-enough.
+ */
+function hashStringToAngle(s: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return ((h >>> 0) / 0xffffffff) * Math.PI * 2;
+}
+
+function buildHomeAnchorSyntheticStar(): ProjectStar {
+  return {
+    catalogEntry: {
+      id: ANDROMEDA_HOME_STAR_ID,
+      name: "Agent Home",
+      absolutePath: "",
+      stack: { languages: [], frameworks: [], packageManagers: [], runtimes: [] },
+      gitState: {
+        branch: null,
+        remoteUrl: null,
+        hasUncommittedChanges: false,
+        aheadBy: 0,
+        behindBy: 0
+      },
+      metrics: {
+        linesOfCode: 0,
+        fileCount: 0,
+        lastScannedAt: new Date(0).toISOString(),
+        linesByLanguage: {}
+      },
+      readmeSummary: null,
+      devActions: [],
+      localUrls: [],
+      lifecycle: "selected"
+    },
+    position: { x: HOME_ANCHOR_X, y: HOME_ANCHOR_Y, z: HOME_ANCHOR_Z },
+    radius: AGENT_HOME_RADIUS,
+    surfaceDensity: 0,
+    lodState: "standard",
+    overlays: [],
+    activeMissionIds: [],
+    activeWorkerIds: [],
+    collisionZoneIds: [],
+    memoryNodeIds: [],
+    usageLedgerIds: []
+  };
 }
