@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -252,8 +253,86 @@ export class GitInitializationError extends Error {
 const PREVIEW_DEFAULT_MAX_FILES = 200;
 const PREVIEW_IGNORE_DIRECTORIES = new Set([".git", "node_modules", ".venv", "venv", "target", ".next", "dist", "build", "out", "__pycache__"]);
 
+/**
+ * Fleet-runtime worktree primitives.
+ *
+ * Mission worktrees (allocate / release / list) are project-scoped and
+ * resolved through `ProjectPathResolver`. Fleet operations are repo-scoped:
+ * they target whatever git repo holds the fleet-spec, branch lanes off a
+ * per-wave integration HEAD, and merge with `--no-ff` for atomic-wave
+ * semantics. The methods are stateless w.r.t. fleets — every call takes
+ * `repoRoot` (or a worktree path / branch name) explicitly.
+ *
+ * Branch naming: integration branch is `fleet/run-<ts>` by convention;
+ * lane branches are `agent/lane-<laneId>`. Lane worktrees live at
+ * `<repoRoot>/.claude/worktrees/lane-<laneId>` (added to `.gitignore`).
+ */
+export interface FleetWorktreeOps {
+  createIntegrationBranch(input: CreateIntegrationBranchInput): Promise<void>;
+  prepareLaneWorktree(input: PrepareLaneWorktreeInput): Promise<PrepareLaneWorktreeResult>;
+  commitLaneOutput(input: CommitLaneOutputInput): Promise<void>;
+  mergeLaneIntoIntegration(input: MergeLaneIntoIntegrationInput): Promise<void>;
+  cleanupLaneWorktree(input: CleanupLaneWorktreeInput): Promise<void>;
+}
+
+export interface CreateIntegrationBranchInput {
+  readonly repoRoot: string;
+  readonly branchName: string;
+  readonly baseSha: string;
+}
+
+export interface PrepareLaneWorktreeInput {
+  readonly repoRoot: string;
+  readonly laneId: string;
+  readonly fromSha: string;
+  /** Override the default `.claude/worktrees/lane-<laneId>` location. */
+  readonly worktreePath?: string;
+}
+
+export interface PrepareLaneWorktreeResult {
+  readonly worktreePath: string;
+  readonly branchName: string;
+}
+
+export interface CommitLaneOutputInput {
+  readonly worktreePath: string;
+  readonly message: string;
+  readonly authorName?: string;
+  readonly authorEmail?: string;
+}
+
+export interface MergeLaneIntoIntegrationInput {
+  readonly repoRoot: string;
+  readonly laneBranch: string;
+  readonly integrationBranch: string;
+  readonly waveIndex: number;
+  readonly laneId: string;
+}
+
+export interface CleanupLaneWorktreeInput {
+  readonly repoRoot: string;
+  readonly worktreePath: string;
+  readonly branchName: string;
+}
+
+export class FleetWorktreeError extends Error {
+  public constructor(
+    public readonly stage:
+      | "create-integration-branch"
+      | "prepare-lane-worktree"
+      | "commit-lane-output"
+      | "merge-lane"
+      | "cleanup-lane-worktree",
+    message: string,
+    cause?: unknown
+  ) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "FleetWorktreeError";
+  }
+}
+
 export class FilesystemWorktreeManager
-  implements WorktreeManager, OrphanedWorktreeDetector, GitInitializer, WorktreeMerger {
+  implements WorktreeManager, OrphanedWorktreeDetector, GitInitializer, WorktreeMerger, FleetWorktreeOps {
   private readonly manifest: WorktreeManifest;
 
   public constructor(
@@ -859,6 +938,200 @@ export class FilesystemWorktreeManager
         `git ${args.join(" ")} failed in ${projectRepoPath}`,
         error
       );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // FleetWorktreeOps — fleet-runtime worktree primitives
+  // ---------------------------------------------------------------------------
+
+  public async createIntegrationBranch(
+    input: CreateIntegrationBranchInput
+  ): Promise<void> {
+    try {
+      await execFileAsync(
+        "git",
+        ["branch", "-f", input.branchName, input.baseSha],
+        {
+          cwd: input.repoRoot,
+          timeout: GIT_COMMAND_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024
+        }
+      );
+      await execFileAsync("git", ["checkout", input.branchName], {
+        cwd: input.repoRoot,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024
+      });
+    } catch (error) {
+      throw new FleetWorktreeError(
+        "create-integration-branch",
+        `git branch/checkout failed for ${input.branchName} at ${input.baseSha} in ${input.repoRoot}.`,
+        error
+      );
+    }
+  }
+
+  public async prepareLaneWorktree(
+    input: PrepareLaneWorktreeInput
+  ): Promise<PrepareLaneWorktreeResult> {
+    const worktreePath =
+      input.worktreePath ??
+      path.join(input.repoRoot, ".claude", "worktrees", `lane-${input.laneId}`);
+    const branchName = `agent/lane-${input.laneId}`;
+    try {
+      await execFileAsync(
+        "git",
+        ["worktree", "add", "-b", branchName, worktreePath, input.fromSha],
+        {
+          cwd: input.repoRoot,
+          timeout: GIT_COMMAND_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024
+        }
+      );
+    } catch (error) {
+      throw new FleetWorktreeError(
+        "prepare-lane-worktree",
+        `git worktree add failed for lane ${input.laneId} at ${worktreePath} from ${input.fromSha}.`,
+        error
+      );
+    }
+    return { worktreePath, branchName };
+  }
+
+  public async commitLaneOutput(input: CommitLaneOutputInput): Promise<void> {
+    try {
+      await execFileAsync("git", ["add", "-A"], {
+        cwd: input.worktreePath,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024
+      });
+      const commitArgs: string[] = [];
+      if (input.authorName !== undefined) {
+        commitArgs.push("-c", `user.name=${input.authorName}`);
+      }
+      if (input.authorEmail !== undefined) {
+        commitArgs.push("-c", `user.email=${input.authorEmail}`);
+      }
+      commitArgs.push("commit", "--allow-empty", "-m", input.message);
+      await execFileAsync("git", commitArgs, {
+        cwd: input.worktreePath,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024
+      });
+    } catch (error) {
+      throw new FleetWorktreeError(
+        "commit-lane-output",
+        `git add/commit failed in ${input.worktreePath}.`,
+        error
+      );
+    }
+  }
+
+  public async mergeLaneIntoIntegration(
+    input: MergeLaneIntoIntegrationInput
+  ): Promise<void> {
+    try {
+      await execFileAsync("git", ["checkout", input.integrationBranch], {
+        cwd: input.repoRoot,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024
+      });
+      await execFileAsync(
+        "git",
+        [
+          "merge",
+          "--no-ff",
+          input.laneBranch,
+          "-m",
+          `fleet: merge lane ${input.laneId} from wave ${input.waveIndex}`
+        ],
+        {
+          cwd: input.repoRoot,
+          timeout: GIT_COMMAND_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024
+        }
+      );
+    } catch (error) {
+      throw new FleetWorktreeError(
+        "merge-lane",
+        `git merge --no-ff ${input.laneBranch} -> ${input.integrationBranch} failed in ${input.repoRoot}.`,
+        error
+      );
+    }
+  }
+
+  public async cleanupLaneWorktree(
+    input: CleanupLaneWorktreeInput
+  ): Promise<void> {
+    // Windows file-lock retry: 250ms / 1s / 4s, then fall back to fs.rm + prune.
+    const delays = [250, 1000, 4000];
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      try {
+        await execFileAsync(
+          "git",
+          ["worktree", "remove", "--force", input.worktreePath],
+          {
+            cwd: input.repoRoot,
+            timeout: GIT_COMMAND_TIMEOUT_MS,
+            windowsHide: true,
+            maxBuffer: 8 * 1024 * 1024
+          }
+        );
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (attempt === delays.length) {
+          // Fall through to fs.rm fallback.
+          break;
+        }
+        await sleep(delays[attempt] ?? 250);
+      }
+    }
+    if (lastError !== null) {
+      try {
+        await rm(input.worktreePath, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 500
+        });
+        await execFileAsync("git", ["worktree", "prune"], {
+          cwd: input.repoRoot,
+          timeout: GIT_COMMAND_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024
+        });
+      } catch (rmError) {
+        throw new FleetWorktreeError(
+          "cleanup-lane-worktree",
+          `Could not remove worktree at ${input.worktreePath}; last git error: ${
+            (lastError as Error).message ?? String(lastError)
+          }; fs.rm error: ${(rmError as Error).message ?? String(rmError)}.`,
+          rmError
+        );
+      }
+    }
+    // Branch deletion is best-effort — the worktree removal already orphaned it.
+    try {
+      await execFileAsync("git", ["branch", "-D", input.branchName], {
+        cwd: input.repoRoot,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024
+      });
+    } catch {
+      // The branch may already be gone or never have been registered; not
+      // fatal for cleanup. Silenced because the caller never depends on it.
     }
   }
 }
