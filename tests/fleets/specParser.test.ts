@@ -5,7 +5,7 @@ import {
   detectPathOverlaps,
   parseSpecFile,
   SpecParseError
-} from "../../scripts/deployer/specParser.js";
+} from "../../packages/runtime/src/fleets/specParser";
 
 const REAL_SPEC = path.resolve(
   __dirname,
@@ -111,20 +111,20 @@ Hard dep on Lane 0.
 `;
 
   it("parses the synthetic 2-lane spec", async () => {
-    const { parseSpec } = await import("../../scripts/deployer/specParser.js");
+    const { parseSpec } = await import("../../packages/runtime/src/fleets/specParser");
     const lanes = parseSpec(baseGood);
     expect(lanes.map((l) => l.id)).toEqual(["0", "1"]);
     expect(lanes[1]?.dependsOn).toEqual(["0"]);
   });
 
   it("rejects unknown hard-dep lane id", async () => {
-    const { parseSpec } = await import("../../scripts/deployer/specParser.js");
+    const { parseSpec } = await import("../../packages/runtime/src/fleets/specParser");
     const bad = baseGood.replace("Hard dep on Lane 0.", "Hard dep on Lane 99.");
     expect(() => parseSpec(bad)).toThrow(SpecParseError);
   });
 
   it("rejects a lane missing the agent brief", async () => {
-    const { parseSpec } = await import("../../scripts/deployer/specParser.js");
+    const { parseSpec } = await import("../../packages/runtime/src/fleets/specParser");
     const bad = baseGood.replace(/### Agent brief\n\n> Do A\.\n/u, "");
     expect(() => parseSpec(bad)).toThrow(/Agent brief/u);
   });

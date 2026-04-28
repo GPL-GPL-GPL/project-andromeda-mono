@@ -8,5 +8,6 @@
 export * from "./runtime";
 export * from "./missions";
 export * from "./bridge";
+export * from "./fleets";
 
 export type { LocalAppDataPathResolverShape } from "./types/pathResolver";

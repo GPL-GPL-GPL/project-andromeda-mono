@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   DagCycleError,
   planWaves
-} from "../../scripts/deployer/dagPlanner.js";
-import type { Lane } from "../../scripts/deployer/types.js";
+} from "../../packages/runtime/src/fleets/dagPlanner";
+import type { Lane } from "../../packages/runtime/src/fleets/types";
 
 function makeLane(id: string, hard: readonly string[]): Lane {
   return {
