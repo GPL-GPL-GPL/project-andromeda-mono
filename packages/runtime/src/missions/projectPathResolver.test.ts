@@ -67,6 +67,9 @@ class FakeMissionStore implements MissionStore {
   public async setWorktreePath(): Promise<Mission> {
     throw new Error("not used in test");
   }
+  public onTransition(): () => void {
+    return () => {};
+  }
 }
 
 class FakeCatalogRepository implements CatalogRepository {

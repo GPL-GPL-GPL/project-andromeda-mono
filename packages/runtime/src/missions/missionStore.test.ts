@@ -76,4 +76,35 @@ describe("InMemoryMissionStore", () => {
     const onStar2 = await store.list({ targetStarId: "star-2" });
     expect(onStar2.map((m) => m.id)).toEqual([b.id]);
   });
+
+  it("onTransition fires after a successful transition with the updated mission and prior status", async () => {
+    const store = new InMemoryMissionStore();
+    const mission = await store.create(baseInput);
+    const calls: Array<{ status: string; prev: string }> = [];
+    store.onTransition((m, prev) => {
+      calls.push({ status: m.status, prev });
+    });
+
+    await store.transition(mission.id, "planned");
+    await store.transition(mission.id, "running");
+
+    expect(calls).toEqual([
+      { status: "planned", prev: "draft" },
+      { status: "running", prev: "planned" }
+    ]);
+  });
+
+  it("onTransition unsubscribe stops further notifications", async () => {
+    const store = new InMemoryMissionStore();
+    const mission = await store.create(baseInput);
+    let count = 0;
+    const unsubscribe = store.onTransition(() => { count += 1; });
+
+    await store.transition(mission.id, "planned");
+    expect(count).toBe(1);
+
+    unsubscribe();
+    await store.transition(mission.id, "running");
+    expect(count).toBe(1);
+  });
 });

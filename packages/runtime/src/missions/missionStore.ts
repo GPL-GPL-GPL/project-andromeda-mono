@@ -35,6 +35,10 @@ export interface MissionCreateInput {
   readonly worktreePath: string | null;
   readonly contextPolicyId?: string;
   readonly memoryLinkIds?: readonly string[];
+  // Fleet-run grouping (optional — undefined for one-off missions).
+  readonly fleetRunId?: string;
+  readonly laneId?: string;
+  readonly waveIndex?: number;
 }
 
 export interface MissionFilter {
@@ -42,6 +46,11 @@ export interface MissionFilter {
   readonly runtime?: WorkerRuntime;
   readonly targetStarId?: string;
 }
+
+export type MissionTransitionListener = (
+  mission: Mission,
+  prev: MissionStatus
+) => void;
 
 export interface MissionStore {
   create(input: MissionCreateInput): Promise<Mission>;
@@ -57,6 +66,17 @@ export interface MissionStore {
    * "Resolved" branch even while the worktree is live on disk.
    */
   setWorktreePath(id: string, path: string | null): Promise<Mission>;
+  /**
+   * Subscribe to successful status transitions. The listener fires after
+   * the transition is persisted, with the updated mission and the prior
+   * status. Returns an unsubscribe function. Used by FleetRunner to gate
+   * waves on lane mission lifecycle without re-consuming the SDK event
+   * stream that missionIpc already drains.
+   *
+   * Listener errors are caught and logged so one bad listener can't break
+   * sibling listeners.
+   */
+  onTransition(listener: MissionTransitionListener): () => void;
 }
 
 /**
@@ -71,6 +91,7 @@ export function isValidMissionTransition(from: MissionStatus, to: MissionStatus)
 
 export class InMemoryMissionStore implements MissionStore {
   private readonly missions = new Map<string, Mission>();
+  private readonly listeners = new Set<MissionTransitionListener>();
 
   public async create(input: MissionCreateInput): Promise<Mission> {
     const id = randomUUID();
@@ -88,7 +109,10 @@ export class InMemoryMissionStore implements MissionStore {
       eventStreamId,
       reviewBundleId: null,
       memoryLinkIds: input.memoryLinkIds ?? [],
-      lastTurnAt: null
+      lastTurnAt: null,
+      ...(input.fleetRunId !== undefined ? { fleetRunId: input.fleetRunId } : {}),
+      ...(input.laneId !== undefined ? { laneId: input.laneId } : {}),
+      ...(input.waveIndex !== undefined ? { waveIndex: input.waveIndex } : {})
     };
 
     this.missions.set(id, mission);
@@ -133,7 +157,21 @@ export class InMemoryMissionStore implements MissionStore {
 
     const updated: Mission = { ...existing, status: nextStatus };
     this.missions.set(id, updated);
+    for (const listener of this.listeners) {
+      try {
+        listener(updated, existing.status);
+      } catch (err) {
+        console.error("MissionStore.transition: listener threw", err);
+      }
+    }
     return updated;
+  }
+
+  public onTransition(listener: MissionTransitionListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   public async setWorktreePath(id: string, path: string | null): Promise<Mission> {

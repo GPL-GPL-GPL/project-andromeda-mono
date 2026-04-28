@@ -5,6 +5,8 @@
 // (later) the FleetStore + FleetRunner.
 
 export * from "./dagPlanner";
+export * from "./fleetRunner";
+export * from "./fleetStore";
 export * from "./specFormatRules";
 export * from "./specParser";
 export * from "./teamContext";

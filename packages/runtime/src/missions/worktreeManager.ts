@@ -299,6 +299,15 @@ export interface CommitLaneOutputInput {
   readonly message: string;
   readonly authorName?: string;
   readonly authorEmail?: string;
+  /**
+   * Paths (relative to worktreePath) to drop from the index before
+   * committing — used by FleetRunner to keep the per-lane
+   * `team-context.md` write artifact out of the lane branch (every
+   * sibling worktree has its own version, so committing causes merge
+   * conflicts that aren't real edits). Each path is best-effort
+   * `git reset HEAD -- <path>` after `git add -A`.
+   */
+  readonly excludePaths?: readonly string[];
 }
 
 export interface MergeLaneIntoIntegrationInput {
@@ -1010,6 +1019,18 @@ export class FilesystemWorktreeManager
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024
       });
+      for (const ex of input.excludePaths ?? []) {
+        try {
+          await execFileAsync("git", ["reset", "HEAD", "--", ex], {
+            cwd: input.worktreePath,
+            timeout: GIT_COMMAND_TIMEOUT_MS,
+            windowsHide: true,
+            maxBuffer: 8 * 1024 * 1024
+          });
+        } catch {
+          // Path may not be in the index — best effort.
+        }
+      }
       const commitArgs: string[] = [];
       if (input.authorName !== undefined) {
         commitArgs.push("-c", `user.name=${input.authorName}`);
