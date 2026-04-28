@@ -24,10 +24,13 @@ interface FleetWithMissions {
 }
 
 export function FleetsTab(props: FleetsTabProps): ReactElement {
+  const fleetApi = window.andromeda?.fleet;
+  const apiAvailable = fleetApi !== undefined && typeof fleetApi.list === "function";
+
   const [fleets, setFleets] = useState<readonly FleetRun[]>([]);
   const [selectedFleetId, setSelectedFleetId] = useState<string | null>(null);
   const [detail, setDetail] = useState<FleetWithMissions | null>(null);
-  const [loadingList, setLoadingList] = useState<boolean>(true);
+  const [loadingList, setLoadingList] = useState<boolean>(apiAvailable);
   const [error, setError] = useState<string | null>(null);
 
   // Composer state
@@ -38,6 +41,7 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
   const [launchError, setLaunchError] = useState<string | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
+    if (!apiAvailable) return;
     const res = await window.andromeda.fleet.list();
     if (res.ok) {
       setFleets(res.data.fleets);
@@ -50,6 +54,7 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
 
   const refreshDetail = useCallback(
     async (fleetRunId: string): Promise<void> => {
+      if (!apiAvailable) return;
       const res = await window.andromeda.fleet.get({ fleetRunId });
       if (res.ok) {
         const fleet = res.data.fleet;
@@ -60,10 +65,11 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
         }
       }
     },
-    []
+    [apiAvailable]
   );
 
   useEffect(() => {
+    if (!apiAvailable) return;
     void refresh();
     const handle = window.setInterval(refresh, REFRESH_INTERVAL_MS);
     const unsubscribe = window.andromeda.fleet.onEvent(() => {
@@ -76,7 +82,7 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
       window.clearInterval(handle);
       unsubscribe();
     };
-  }, [refresh, refreshDetail, selectedFleetId]);
+  }, [apiAvailable, refresh, refreshDetail, selectedFleetId]);
 
   useEffect(() => {
     if (selectedFleetId === null) {
@@ -87,6 +93,10 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
   }, [refreshDetail, selectedFleetId]);
 
   const handleLaunch = useCallback(async (): Promise<void> => {
+    if (!apiAvailable) {
+      setLaunchError("Fleet IPC is not exposed by the preload bundle.");
+      return;
+    }
     if (specPath.trim().length === 0) {
       setLaunchError("Spec path is required.");
       return;
@@ -123,6 +133,26 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
       .filter((p) => p.lifecycle !== "dormant")
       .map((p) => ({ id: p.id, label: p.name }));
   }, [props.catalog]);
+
+  if (!apiAvailable) {
+    return (
+      <div data-component="andromeda-fleets-tab" style={ROOT_STYLE}>
+        <section style={COMPOSER_STYLE} aria-label="Fleet API unavailable">
+          <h2 style={SECTION_HEADING_STYLE}>Fleet API unavailable</h2>
+          <p style={ERROR_STYLE}>
+            window.andromeda.fleet was not exposed by the preload bundle. The
+            Electron window most likely started before this code shipped, or
+            the preload script crashed during contextBridge.exposeInMainWorld.
+          </p>
+          <p style={EMPTY_HINT_STYLE}>
+            Fix: stop npm run dev (Ctrl+C) and restart it. If that doesn&apos;t
+            help, open the main-process terminal and the renderer DevTools
+            console for the underlying error.
+          </p>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div data-component="andromeda-fleets-tab" style={ROOT_STYLE}>
