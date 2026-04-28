@@ -1,8 +1,10 @@
 # Swarm Runtime — Parallel Agent Development Spec
 
 **Date:** 2026-04-28
-**Status:** Drafted; ready for spec review.
+**Status:** Drafted + operator-reviewed (open questions resolved or escalated). Ready to spawn pending naming-collision decision.
 **Plan file (mirror):** `~/.claude/plans/andromeda-mono-swarm-runtime-2026-04-28.md`
+
+> **NAMING COLLISION FLAG (decide before spawn):** `packages/runtime/src/bridge/swarmMode.ts` already exists in the codebase as `SwarmModeOrchestrator` — a *different* concept: multi-worker collaboration on a single mission with file-ownership-based write coordination. This spec adds `SwarmRun`, `SwarmStore`, `SwarmRunner`, `SwarmsTab` — multi-mission orchestration from one swarm-spec with wave gating. **Both called "swarm" but they are not the same thing.** Recommend renaming this spec's feature to one of: `Deployment` / `DeploymentRun` (matches "spec deployer" CLI vocabulary), `MissionRun`, `Fleet`. V1 of this spec uses "swarm" naming throughout for now; if a rename is chosen, it's a single find-and-replace pass over the spec before Lane 0 spawns.
 
 ---
 
@@ -92,6 +94,25 @@ readonly laneId?: string;          // canonical lane id within the spec
 readonly waveIndex?: number;
 ```
 
+**`SwarmTarget` discriminated union (in `packages/shared/src/domain/types.ts`):**
+```ts
+export type SwarmTarget =
+  | { readonly kind: "home" }
+  | { readonly kind: "project"; readonly starId: string }
+  | { readonly kind: "newProject"; readonly name: string; readonly repoLocation: string };
+// V1 implements "home" and "project". "newProject" is declared for forward
+// compatibility; SwarmRunner rejects it with "not implemented" until V2.
+```
+
+**`MissionStore.onTransition` extension (in `packages/runtime/src/missions/missionStore.ts`):**
+```ts
+// added to the existing MissionStore interface, additively
+onTransition(listener: (mission: Mission, prev: MissionStatus) => void): () => void;
+// Returns an unsubscribe function. InMemoryMissionStore emits to all
+// listeners after a successful transition. SwarmRunner subscribes once and
+// filters by mission.swarmRunId.
+```
+
 **`SwarmIpc` channel constants (new file `packages/shared/src/ipc/swarmChannels.ts`):**
 ```ts
 export const swarmIpcChannels = {
@@ -102,7 +123,7 @@ export const swarmIpcChannels = {
   abortRun: "swarm:abortRun"
 } as const;
 ```
-Plus the corresponding `SwarmStartRequestPayload`, etc. types — same pattern as `missionChannels.ts`.
+Plus the corresponding `SwarmStartRequestPayload`, etc. types — same pattern as `missionChannels.ts`. `SwarmStartRequestPayload` includes `target: SwarmTarget`.
 
 ## Collision register
 
@@ -113,17 +134,21 @@ Multiple lanes write into `packages/runtime/src/swarms/`. Disjoint by file:
 | `packages/runtime/src/swarms/specParser.ts` (+ siblings) | L1 | L2, L4 must not edit |
 | `packages/runtime/src/swarms/swarmStore.ts` | L2 | L1, L4 must not edit |
 | `packages/runtime/src/swarms/swarmRunner.ts` | L4 | (lands in Wave 2; L1, L2 already merged) |
-| `packages/runtime/src/swarms/index.ts` (barrel) | L1 creates, L2/L4 add additive exports | additive only — never remove an export written by another lane |
+| `packages/runtime/src/swarms/index.ts` (barrel) | L1 creates, L4 adds additive exports for L2 + L4 modules | additive only — never remove an export written by another lane |
+| `packages/runtime/src/missions/missionStore.ts` | L4 (additive: adds `onTransition` method to interface + InMemoryMissionStore) | L1, L2, L3 must not edit |
+| `packages/runtime/src/missions/missionStore.test.ts` | L4 (additive: 2 new tests for `onTransition`) | additive only |
+| `packages/runtime/src/missions/worktreeManager.ts` | L3 (additive: 4 new methods) | L4 must not edit |
 
 **Shared additive files** (multiple lanes touch, additive only):
 
 - `packages/shared/src/domain/types.ts` — owned by **L0 only**. No other lane modifies. If a lane needs a new shared type, it must request a follow-up spec.
-- `packages/desktop/src/main/main.ts` (or wherever IPC handlers register) — L5 adds one line to register `swarmIpc`. No other lane touches.
+- `apps/desktop/src/main/main.ts` (or wherever IPC handlers register) — L5 adds one line to register `swarmIpc`. No other lane touches.
 - `apps/desktop/src/renderer/app/App.tsx` — L6 adds one tab entry to the nav array. No other lane touches.
 
 **Forbidden territory across all lanes:**
 - `scripts/deployer/` — only L1 may delete files here. No other lane reads from or writes to it.
 - `apps/desktop/src/renderer/app/MissionsTab.tsx` and `MissionDetailView.tsx` — these stay mission-scoped. Swarm UI is its own surface.
+- `packages/runtime/src/bridge/swarmMode.ts` and the rest of `bridge/` — pre-existing collaboration package, untouched by this spec. (See naming-collision flag at top.)
 
 ---
 
@@ -147,15 +172,16 @@ None.
 
 ### Agent brief
 
-> Add three things to `packages/shared/src/domain/types.ts`, additively only:
+> Add four things to `packages/shared/src/domain/types.ts`, additively only:
 >
 > 1. The `SwarmRunStatus`, `SwarmWaveState`, and `SwarmRun` types exactly as specified in the "Frozen contracts register" section of `docs/dev-spec-swarm-runtime-2026-04-28.md`.
 > 2. Three optional fields on the existing `Mission` interface: `swarmRunId?: string`, `laneId?: string`, `waveIndex?: number`. Place them grouped at the end of the interface with a one-line comment "// Swarm-run grouping (undefined for one-off missions)."
-> 3. A `SwarmRunCreateInput` interface used by the SwarmStore. Fields: `specPath: string`, `integrationBranch: string`, `baseSha: string`, `waves: SwarmWaveState[]`.
+> 3. A `SwarmRunCreateInput` interface used by the SwarmStore. Fields: `specPath: string`, `integrationBranch: string`, `baseSha: string`, `waves: SwarmWaveState[]`, `target: SwarmTarget`.
+> 4. The `SwarmTarget` discriminated union exactly as specified in the frozen contracts register. All three variants (`home`, `project`, `newProject`) must be declared. V1 will only implement `home` and `project`; the `newProject` variant exists for forward compatibility — runtime code rejects it with "not implemented" until V2.
 >
 > Then create `packages/shared/src/ipc/swarmChannels.ts`. Mirror the structure of the existing `packages/shared/src/ipc/missionChannels.ts` exactly: a `swarmIpcChannels` const object with the channels listed in the frozen contracts register, plus matching request/response payload types for each channel. Channels: `start`, `list`, `get`, `abortLane`, `abortRun`. Payload shapes:
 >
-> - `SwarmStartRequestPayload`: `{ specPath: string; options: SwarmStartOptions }` where `SwarmStartOptions` mirrors `DeployOptions` from `scripts/deployer/orchestrator.ts` minus `repoRoot` and `specPath` (those come from the request envelope), and minus `dryRun` (renderer doesn't need it).
+> - `SwarmStartRequestPayload`: `{ specPath: string; target: SwarmTarget; options: SwarmStartOptions }` where `SwarmStartOptions` mirrors the CLI's `DeployOptions` minus `repoRoot` and `specPath` (those come from the request envelope), and minus `dryRun` (renderer doesn't need it).
 > - `SwarmListResponsePayload`: `{ swarms: readonly SwarmRun[] }`
 > - `SwarmGetRequestPayload`: `{ swarmRunId: string }` → `SwarmGetResponsePayload`: `{ swarm: SwarmRun | null; missions: readonly Mission[] }`
 > - `SwarmAbortLaneRequestPayload`: `{ swarmRunId: string; laneId: string }` → ack
@@ -304,6 +330,8 @@ The new orchestrator. Replaces `scripts/deployer/orchestrator.ts`. Lives at `pac
 Allowed:
 - `packages/runtime/src/swarms/swarmRunner.ts` (new)
 - `packages/runtime/src/swarms/index.ts` — additive only, add re-exports for `swarmRunner` AND `swarmStore` (Lane 2's module). This is the lane that wires both into the barrel.
+- `packages/runtime/src/missions/missionStore.ts` — **additive only**, extend `MissionStore` interface with `onTransition(listener): () => void` and implement in `InMemoryMissionStore` (emit after successful transition). Do NOT modify any existing method, signature, or test.
+- `packages/runtime/src/missions/missionStore.test.ts` — additive only, add 2 new tests covering `onTransition` (subscribes/fires/unsubscribes correctly).
 - `tests/swarms/swarmRunner.test.ts` (new)
 
 Must not modify: anything else. Do not modify L1's pure-logic files, L2's swarmStore, or L3's WorktreeManager additions — consume them only.
@@ -316,6 +344,15 @@ L1 (specParser, dagPlanner, teamContext, validation), L2 (SwarmStore), L3 (Workt
 
 > Create `packages/runtime/src/swarms/swarmRunner.ts`. Replaces the CLI orchestrator. Reference `scripts/deployer/orchestrator.ts` (kept at HEAD as behavioral spec) for the wave loop semantics — your code must produce the same git result given the same spec.
 >
+> **First sub-task: extend `MissionStore` with a transition pub/sub.** Open `packages/runtime/src/missions/missionStore.ts` and add additively:
+>
+> - To the `MissionStore` interface: `onTransition(listener: (mission: Mission, prev: MissionStatus) => void): () => void;`
+> - To `InMemoryMissionStore`: a `private listeners: Set<...>` field, an `onTransition` implementation (adds to set, returns unsubscribe), and a single new line at the end of the existing `transition` method that loops `for (const fn of this.listeners) fn(updated, prev);` *after* the transition succeeds (do not emit on rejected transitions). Catch and log listener errors so one bad listener can't break others.
+>
+> Add 2 tests to `missionStore.test.ts`: (a) subscribe → trigger transition → assert listener fired with correct args; (b) call returned unsubscribe → trigger transition → assert listener did NOT fire. Do not modify or remove any existing test.
+>
+> **Now create `packages/runtime/src/swarms/swarmRunner.ts`**. Replaces the CLI orchestrator. Reference `scripts/deployer/orchestrator.ts` (kept at HEAD as behavioral spec) for the wave loop semantics — your code must produce the same git result given the same spec.
+>
 > Architecture:
 >
 > ```ts
@@ -325,7 +362,6 @@ L1 (specParser, dagPlanner, teamContext, validation), L2 (SwarmStore), L3 (Workt
 >   readonly worktreeManager: WorktreeManager;
 >   readonly runtimeRegistry: RuntimeRegistry; // existing; provides andromedaAgentAdapter
 >   readonly repoRoot: string;
->   readonly missionEvents: MissionEventBus;   // existing; emits mission status transitions
 > }
 >
 > export interface SwarmStartOptions {
@@ -340,28 +376,34 @@ L1 (specParser, dagPlanner, teamContext, validation), L2 (SwarmStore), L3 (Workt
 >
 > export class SwarmRunner {
 >   constructor(deps: SwarmRunnerDeps) { ... }
->   async start(specPath: string, opts: SwarmStartOptions): Promise<SwarmRun> { ... }
+>   async start(specPath: string, target: SwarmTarget, opts: SwarmStartOptions): Promise<SwarmRun> { ... }
 >   async abortLane(swarmRunId: string, laneId: string): Promise<void> { ... }
 >   async abortRun(swarmRunId: string): Promise<void> { ... }
 > }
 > ```
 >
+> SwarmRunner subscribes to `missionStore.onTransition` once in its constructor; the listener filters by `mission.swarmRunId` and resolves per-mission terminal-status promises that the wave loop awaits.
+>
 > `start()` flow:
 >
 > 1. Parse the spec via L1's `parseSpecFile` → `Lane[]`.
 > 2. Plan waves via L1's `planWaves` → `Wave[]`.
-> 3. Capture base SHA = `git rev-parse HEAD` in `repoRoot`.
-> 4. Create integration branch `deployer/run-<ts>` (or `opts.integrationBranch` if set) at the base SHA via L3's `createIntegrationBranch`.
-> 5. Persist a `SwarmRun` via `swarmStore.create()`. Status starts `"pending"`, transition to `"running"` immediately.
-> 6. For each wave (skipping until `resumeFromWave`):
+> 3. Resolve `targetStarId` from the `target` parameter:
+>    - `target.kind === "home"` → use the home planet's star id (look up via the existing catalog/star resolver — find how MissionsTab resolves "home" today and use the same path).
+>    - `target.kind === "project"` → use `target.starId` directly. Validate it exists in the catalog; throw if not.
+>    - `target.kind === "newProject"` → throw `Error("newProject target not implemented in V1")` immediately. The type variant exists for forward compatibility only.
+> 4. Capture base SHA = `git rev-parse HEAD` in `repoRoot`.
+> 5. Create integration branch `deployer/run-<ts>` (or `opts.integrationBranch` if set) at the base SHA via L3's `createIntegrationBranch`.
+> 6. Persist a `SwarmRun` via `swarmStore.create()`. Status starts `"pending"`, transition to `"running"` immediately.
+> 7. For each wave (skipping until `resumeFromWave`):
 >    - Resolve current integration branch HEAD as the wave's base SHA.
 >    - For each lane in the wave (chunked by `opts.maxParallel`):
 >      - Call L3's `prepareLaneWorktree(laneId, integrationBranch, waveBaseSha)`.
 >      - Write `team-context.md` via L1's `writeTeamContext`.
->      - Create a `Mission` via `missionStore.create({ targetStarId: <derive from spec>, prompt: lane.agentBrief, runtime: "andromeda-agent", role: "lane", sandboxMode: "worktree", worktreePath: <prepared>, swarmRunId, laneId, waveIndex: wave.index })`.
+>      - Create a `Mission` via `missionStore.create({ targetStarId: <resolved>, prompt: lane.agentBrief, runtime: "andromeda-agent", role: "lane", sandboxMode: "worktree", worktreePath: <prepared>, swarmRunId, laneId, waveIndex: wave.index })`.
 >      - Persist the mission ID into the SwarmRun via `swarmStore.recordMissionForLane(...)`.
->      - Hand off to `runtimeRegistry.get("andromeda-agent").start(mission)` — this is the same path one-off missions use today. **Do not call `query()` directly.**
->    - Subscribe to `missionEvents` for each spawned mission. Wait for all wave missions to reach a terminal status (`complete`, `awaiting`, `cancelled`, `blocked`). For swarm semantics, treat `awaiting` (SDK turn-end) as success — the model returned without crashing; the lane is done.
+>      - Hand off to `runtimeRegistry.get("andromeda-agent").spawn(mission)` — this is the same path one-off missions use today. **Do not call `query()` directly.**
+>    - Wait for all wave missions to reach a terminal status (`complete`, `awaiting`, `cancelled`, `blocked`) by awaiting per-mission promises that resolve from the `missionStore.onTransition` listener registered in your constructor. For swarm semantics, treat `awaiting` (SDK turn-end) as success — the model returned without crashing; the lane is done.
 >    - If any mission failed (`cancelled`/`blocked` or validation gate fail): transition SwarmRun to `"failed"`, abort run.
 >    - Otherwise: run validation gates per worktree via L1's `runValidationGates`. Any gate fail → `"failed"`, abort.
 >    - Otherwise: sequentially `mergeLaneIntoIntegration` each lane branch. Mark wave merged via `swarmStore.markWaveMerged`. If `!opts.keepWorktrees`, `cleanupLaneWorktree` each.
@@ -403,7 +445,7 @@ L0 (channels), L4 (SwarmRunner).
 >
 > Export `registerSwarmIpc(deps: { swarmRunner: SwarmRunner; swarmStore: SwarmStore; missionStore: MissionStore; mainWindow: BrowserWindow })`. Inside, register handlers for each channel in `swarmIpcChannels`:
 >
-> - `swarm:start`: validate request payload, call `swarmRunner.start(specPath, options)`, return `{ swarmRunId }`. Emit `swarm:event` updates to the renderer as the swarm progresses (mirror missionIpc's pattern of pushing event updates to `mainWindow.webContents`).
+> - `swarm:start`: validate request payload, call `swarmRunner.start(specPath, target, options)`, return `{ swarmRunId }`. If `target.kind === "newProject"`, return `MissionIpcFailure` with message `"newProject target not implemented in V1"` rather than throwing. Emit `swarm:event` updates to the renderer as the swarm progresses (mirror missionIpc's pattern of pushing event updates to `mainWindow.webContents`).
 > - `swarm:list`: `await swarmStore.list()` → return.
 > - `swarm:get`: `await swarmStore.get(id)` + look up `missionStore.list({ swarmRunId: id })` → return both.
 > - `swarm:abortLane`: call `swarmRunner.abortLane(...)` → ack.
@@ -445,7 +487,7 @@ L0 (channel constants + payload types). Soft dep on L5 — UI can be written aga
 >
 > - On mount, call `window.api.invoke(swarmIpcChannels.list)` (or whatever the existing IPC bridge exposes — match how MissionsTab calls mission IPC). Render a list of swarm runs: spec name (from `specPath`), status, wave progress (e.g. "Wave 2 / 4"), integration branch, started-at timestamp.
 > - Each row clickable → opens `SwarmDetailView` for that swarm.
-> - "Start swarm" affordance at top: file picker for spec, then `swarm:start` IPC.
+> - "Start swarm" affordance at top: file picker for spec, then a target picker with two enabled options for V1 — radio: "Home base" (default) | "Project..." (opens existing project-picker; reuse the catalog selector pattern from MissionsTab's "create mission" flow). A third radio "New project" appears DISABLED with a tooltip "V2 — coming soon." On submit, build the appropriate `SwarmTarget` and call `swarm:start` IPC.
 >
 > Create `SwarmDetailView.tsx`:
 >
@@ -488,13 +530,20 @@ V1 done when Stage C passes.
 ## Out of scope (V2 candidates)
 
 - **Galaxy swarm-mate clustering** — visual indication that ships belong to the same swarm (shared trail color, formation hint). Per-mission ships already visualize each lane individually; clustering is a polish pass.
+- **`SwarmTarget.kind === "newProject"`** — auto-create repo + git init + planet allocation as part of swarm start. Type variant is declared in V1 for forward compat; runtime + UI reject it with "not implemented" until V2.
 - **Ledger-backed SwarmStore** — InMemorySwarmStore is V1; persistence is V2.
 - **Cleanup of remaining `scripts/deployer/` files** — `orchestrator.ts`, `laneRunner.ts`, `laneLogger.ts`, `worktreeManager.ts`, `deploy-spec.mjs`, `deploy-spec.runner.ts` should be deleted in a follow-up commit once the SDK runtime is verified end-to-end.
 - **Swarm compiler** — the upstream agent that auto-generates swarm-specs from rough prose plans (covered by `~/.claude/plans/project-andromeda-swarm-compiler.md`). Lands after the runtime ships.
 
-## Open questions for operator
+## Resolved decisions (operator-reviewed 2026-04-28)
 
-1. **MissionEventBus shape:** the spec assumes a `MissionEventBus` exists that `SwarmRunner` can subscribe to for status transitions. If the current mission system pushes events differently (e.g. directly through IPC to renderer with no in-process bus), Lane 4 needs to either consume mission events through an existing surface or extend `missionStore.transition` to publish to a new in-process bus. Confirm before Lane 4 spawns.
-2. **`targetStarId` for swarm-spawned missions:** what star does a swarm lane's mission target? Options: (a) the home planet (default), (b) a synthesized "swarm" star anchored at home, (c) a user choice at swarm-start time. V1 default is (a).
-3. **Validation gates per lane vs per wave:** the CLI deployer runs `tsc --noEmit` per worktree before merging the wave. SDK runtime keeps this. Confirm `runValidationGates` invocation point is correct in Lane 4's spec — should be after the lane's mission completes but before the wave merge.
-4. **Lane cancellation semantic:** `abortLane` cancels the mission, but the wave still won't merge. Does the rest of the wave continue running and produce inspectable worktrees, or do we abort sibling lanes too? V1 default: continue siblings, abort wave merge (matches CLI behavior).
+1. **MissionEventBus → extend `MissionStore.transition` with pub/sub.** Investigation: no in-process event bus exists today. Mission events flow through `RuntimeAdapter.streamEvents()` (per-worker `AsyncIterable<AndromedaEvent>`), which `missionIpc.ts` consumes to call `missionStore.transition()`. Rather than have `SwarmRunner` re-consume the same stream, extend `MissionStore` with a transition pub/sub (`onTransition(listener: (mission: Mission, prev: MissionStatus) => void): () => void`). `InMemoryMissionStore.transition` emits to all listeners after a successful transition. SwarmRunner subscribes once, filters by `swarmRunId`. **This extension is owned by Lane 4** (added to its file boundary; see L4's section). Tiny change (~10 LOC + 2 tests).
+
+2. **`targetStarId` for swarm-spawned missions: three modes, V1 ships two.** The `SwarmStartRequestPayload` gains a `target` field shaped as a discriminated union:
+   - `{ kind: "home" }` (V1 default, no UI choice required)
+   - `{ kind: "project"; starId: string }` (V1, user picks an existing project at swarm-start time)
+   - `{ kind: "newProject"; name: string; repoLocation: string }` (V2 — auto-creates repo, initializes git, allocates a planet, then runs the swarm against it. Out of scope for V1 to keep this spec shippable. Add the type variant in L0 so the contract is forward-compatible; L5/L6 reject "newProject" with "not implemented" until V2 lands.)
+
+3. **Validation gates per-lane.** Confirmed. `runValidationGates(worktreePath)` runs after the lane's mission terminates but before that wave's merge step. CLI behavior preserved.
+
+4. **Lane abort semantic locked.** When user clicks "abort lane X" mid-swarm: cancel only X's mission. Sibling lanes in the same wave keep running to completion (their worktrees are preserved for inspection). The wave inevitably fails to merge since not every lane succeeded. Same behavior as CLI failure path. The "abort run" button on the swarm itself cancels every running mission in the swarm and transitions SwarmRun → `"aborted"`.
