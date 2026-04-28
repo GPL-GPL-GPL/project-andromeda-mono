@@ -12,6 +12,8 @@ import { SqlJsMemoryGraph, SqlJsVectorStore } from "@andromeda/memory";
 import {
   AndromedaAgentAdapter,
   FilesystemWorktreeManager,
+  FleetRunner,
+  InMemoryFleetStore,
   InMemoryMissionStore,
   InMemoryRuntimeRegistry,
   LedgerMissionAuditLog,
@@ -34,6 +36,7 @@ import {
 import { AppEnvironmentIpc } from "./app/appEnvironmentIpc";
 import { isDevelopmentMode, MainWindowFactory } from "./app/createMainWindow";
 import { installApplicationMenu } from "./app/devMenu";
+import { FleetIpc } from "./app/fleetIpc";
 import { MissionIpc } from "./app/missionIpc";
 import { UsageIpc } from "./app/usageIpc";
 import {
@@ -68,6 +71,12 @@ class AndromedaElectronApplication {
    * broadcasts (skills strip live updates).
    */
   private missionIpc: MissionIpc | null = null;
+  /**
+   * FleetIpc, like MissionIpc, needs the BrowserWindow ref injected
+   * post-window-creation so its `fleet:event` push broadcasts can reach
+   * the renderer's FleetsTab.
+   */
+  private fleetIpc: FleetIpc | null = null;
 
   public async start(): Promise<void> {
     app.setName(andromedaAppDataPolicy.rootDirectoryName);
@@ -107,12 +116,18 @@ class AndromedaElectronApplication {
     if (this.missionIpc !== null) {
       this.missionIpc.setMainWindow(mainWindow);
     }
+    if (this.fleetIpc !== null) {
+      this.fleetIpc.setMainWindow(mainWindow);
+    }
     mainWindow.on("closed", () => {
       if (this.mainWindow === mainWindow) {
         this.mainWindow = null;
       }
       if (this.missionIpc !== null) {
         this.missionIpc.setMainWindow(null);
+      }
+      if (this.fleetIpc !== null) {
+        this.fleetIpc.setMainWindow(null);
       }
     });
   }
@@ -176,6 +191,24 @@ class AndromedaElectronApplication {
     });
     missionIpc.register();
     this.missionIpc = missionIpc;
+
+    // ---- Fleet runtime (multi-mission orchestration) ----------------------
+    const fleetStore = new InMemoryFleetStore();
+    const fleetRunner = new FleetRunner({
+      missionStore,
+      fleetStore,
+      worktreeManager,
+      runtimeRegistry,
+      repoRoot: process.cwd()
+    });
+    const fleetIpc = new FleetIpc({
+      fleetRunner,
+      fleetStore,
+      missionStore,
+      mainWindow: null
+    });
+    fleetIpc.register();
+    this.fleetIpc = fleetIpc;
 
     // ---- Phase 7: crash recovery (sub-task 107) ----------------------------
     // Detect missions left in `running`/`planned` from a previous app
