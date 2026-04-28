@@ -75,11 +75,12 @@ export class FleetCompiler {
         prompt: input.prose,
         options: {
           cwd: this.deps.repoRoot,
-          systemPrompt: {
-            type: "preset",
-            preset: "claude_code",
-            append: FLEET_COMPILER_SYSTEM_PROMPT
-          },
+          // Raw string — NOT preset+append. The claude_code preset's
+          // "you are a coding agent, use tools to investigate" framing
+          // competes with the compiler's "produce structured markdown"
+          // role and pushes the model toward natural-language explanation
+          // rather than spec emission. Use only the compiler prompt.
+          systemPrompt: FLEET_COMPILER_SYSTEM_PROMPT,
           permissionMode: "default",
           allowedTools: [],
           settingSources: [],

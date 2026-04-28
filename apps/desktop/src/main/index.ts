@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { app, BrowserWindow } from "electron";
@@ -194,16 +195,21 @@ class AndromedaElectronApplication {
     this.missionIpc = missionIpc;
 
     // ---- Fleet runtime (multi-mission orchestration) ----------------------
+    // process.cwd() is unreliable in the Electron main bundle (npm workspace
+    // launch puts it at apps/desktop, not the monorepo root). Walk up from
+    // __dirname looking for .git instead — that's the actual repo root.
+    const repoRoot = findRepoRoot(__dirname) ?? process.cwd();
+    console.log(`andromedaMain: fleet repoRoot resolved to ${repoRoot}`);
     const fleetStore = new InMemoryFleetStore();
     const fleetRunner = new FleetRunner({
       missionStore,
       fleetStore,
       worktreeManager,
       runtimeRegistry,
-      repoRoot: process.cwd()
+      repoRoot
     });
     const fleetCompiler = new FleetCompiler({
-      repoRoot: process.cwd()
+      repoRoot
     });
     const fleetIpc = new FleetIpc({
       fleetRunner,
@@ -387,6 +393,25 @@ class AndromedaElectronApplication {
       path.join(home, "Documents"),
       appDataPathResolver.rootPath
     ];
+  }
+}
+
+/**
+ * Walk upward from `start` looking for a `.git` directory or file (the
+ * latter for git worktrees). Returns the path containing it, or null if
+ * we hit the filesystem root without finding one.
+ *
+ * Used to resolve the monorepo root for fleet operations — process.cwd()
+ * is unreliable in the Electron main bundle because npm workspaces launch
+ * with cwd at the workspace dir, not the root.
+ */
+function findRepoRoot(start: string): string | null {
+  let dir = path.resolve(start);
+  while (true) {
+    if (existsSync(path.join(dir, ".git"))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
   }
 }
 
