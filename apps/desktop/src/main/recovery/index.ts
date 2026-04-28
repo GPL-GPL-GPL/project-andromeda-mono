@@ -1,4 +1,8 @@
 export {
+  blockInterruptedFleetRuns,
+  type FleetCrashRecoveryDependencies
+} from "./fleetCrashRecovery";
+export {
   MissionCrashRecoveryService,
   type InterruptedMissionRecord,
   type MissionCrashRecoveryAction,

@@ -12,6 +12,7 @@ import type {
  *
  * `pending`: created but the runner has not begun executing the first wave.
  * `running`: at least one wave is in flight.
+ * `blocked`: execution is parked by an external blocker and can be inspected.
  * `succeeded`: every wave landed on the integration branch.
  * `failed`: a lane failed or a wave failed to merge; siblings may still
  * have completed but the integration is not whole.
@@ -20,8 +21,9 @@ import type {
  * Mirror of `validMissionTransitions` in `missionStore.ts`.
  */
 export const validFleetRunTransitions = {
-  pending: ["running", "aborted"],
-  running: ["succeeded", "failed", "aborted"],
+  pending: ["running", "blocked", "aborted"],
+  running: ["blocked", "succeeded", "failed", "aborted"],
+  blocked: [],
   succeeded: [],
   failed: [],
   aborted: []
@@ -95,6 +97,7 @@ export class InMemoryFleetStore implements FleetStore {
     const finishedAt =
       nextStatus === "succeeded" ||
       nextStatus === "failed" ||
+      nextStatus === "blocked" ||
       nextStatus === "aborted"
         ? new Date().toISOString()
         : existing.finishedAt;

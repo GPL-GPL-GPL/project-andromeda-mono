@@ -3,7 +3,7 @@
  * so the migration runner can execute them sequentially without parsing
  * compound statements.
  */
-export const CATALOG_DB_SCHEMA_VERSION = 1 as const;
+export const CATALOG_DB_SCHEMA_VERSION = 2 as const;
 
 export const CATALOG_DB_MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS catalog_entries (
@@ -92,6 +92,64 @@ export const CATALOG_DB_MIGRATIONS: readonly string[] = [
     lines_by_language_json TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_growth_snapshots_project_captured ON growth_snapshots (project_id, captured_at)`,
+  `CREATE TABLE IF NOT EXISTS missions (
+    id TEXT PRIMARY KEY NOT NULL,
+    target_star_id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    role TEXT NOT NULL,
+    sandbox_mode TEXT NOT NULL,
+    worktree_path TEXT,
+    status TEXT NOT NULL,
+    event_stream_id TEXT NOT NULL,
+    review_bundle_id TEXT,
+    memory_link_ids_json TEXT NOT NULL,
+    last_turn_at TEXT,
+    fleet_run_id TEXT,
+    lane_id TEXT,
+    wave_index INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_missions_status ON missions (status)`,
+  `CREATE INDEX IF NOT EXISTS idx_missions_runtime ON missions (runtime)`,
+  `CREATE INDEX IF NOT EXISTS idx_missions_target_star_id ON missions (target_star_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_missions_fleet_run_id ON missions (fleet_run_id)`,
+  `CREATE TABLE IF NOT EXISTS fleet_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    spec_path TEXT NOT NULL,
+    integration_branch TEXT NOT NULL,
+    base_sha TEXT NOT NULL,
+    status TEXT NOT NULL,
+    waves_json TEXT NOT NULL,
+    mission_ids_json TEXT NOT NULL,
+    target_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_fleet_runs_status ON fleet_runs (status)`,
+  `CREATE INDEX IF NOT EXISTS idx_fleet_runs_created_at ON fleet_runs (created_at)`,
+  `CREATE TABLE IF NOT EXISTS usage_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    mission_id TEXT,
+    project_id TEXT,
+    occurred_at TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    reasoning_tokens INTEGER NOT NULL,
+    cost_usd REAL,
+    model TEXT,
+    payload_json TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_usage_events_occurred_at ON usage_events (occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_usage_events_mission_id ON usage_events (mission_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_usage_events_project_id ON usage_events (project_id)`,
   `CREATE TABLE IF NOT EXISTS _schema_meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL,

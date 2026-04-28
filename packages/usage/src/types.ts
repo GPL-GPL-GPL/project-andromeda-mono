@@ -92,3 +92,60 @@ export interface UsageImportResult {
   readonly skipped: number;
   readonly errors: readonly UsageImportError[];
 }
+
+/**
+ * Structural shape accepted from the Claude Agent SDK result message or from
+ * the mission-audit telemetry payload projected from that result. The helpers
+ * intentionally accept both SDK snake_case and Andromeda audit camelCase keys
+ * so live writes and audit reconciliation share one conversion path.
+ */
+export interface SdkTurnUsagePayload extends Readonly<Record<string, unknown>> {
+  readonly subtype?: string;
+  readonly uuid?: string;
+  readonly resultUuid?: string;
+  readonly session_id?: string;
+  readonly sessionId?: string;
+  readonly num_turns?: number;
+  readonly numTurns?: number;
+  readonly stop_reason?: string | null;
+  readonly stopReason?: string | null;
+  readonly duration_ms?: number;
+  readonly durationMs?: number;
+  readonly duration_api_ms?: number;
+  readonly durationApiMs?: number;
+  readonly total_cost_usd?: number;
+  readonly totalCostUsd?: number;
+  readonly usage?: Readonly<Record<string, unknown>> | null;
+  readonly modelUsage?: Readonly<Record<string, Readonly<Record<string, unknown>>>> | null;
+}
+
+export type SdkUsageRecordSource = "live" | "audit-reconciliation";
+
+export interface SdkUsageConversionInput {
+  readonly missionId: string | null;
+  readonly projectId: string | null;
+  readonly workerId?: string | null;
+  readonly auditEntryId?: string | null;
+  readonly occurredAt: string;
+  readonly result: SdkTurnUsagePayload;
+  readonly source?: SdkUsageRecordSource;
+}
+
+export interface SdkToolCallUsagePayload extends Readonly<Record<string, unknown>> {
+  readonly id?: string | null;
+  readonly index?: number;
+  readonly name?: string;
+  readonly input?: unknown;
+}
+
+export interface SdkToolCallUsageConversionInput {
+  readonly missionId: string | null;
+  readonly projectId: string | null;
+  readonly workerId?: string | null;
+  readonly auditEntryId?: string | null;
+  readonly occurredAt: string;
+  readonly sessionId?: string | null;
+  readonly assistantMessageId?: string | null;
+  readonly toolCalls: readonly SdkToolCallUsagePayload[];
+  readonly source?: SdkUsageRecordSource;
+}

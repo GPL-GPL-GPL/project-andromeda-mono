@@ -27,7 +27,7 @@ import type { RuntimeRegistry } from "../runtime/runtimeRegistry";
 import { planWaves } from "./dagPlanner";
 import { parseSpecFile } from "./specParser";
 import { writeTeamContext } from "./teamContext";
-import type { Lane } from "./types";
+import type { Lane, Wave } from "./types";
 import {
   runValidationGates as defaultRunValidationGates,
   type ValidationOptions,
@@ -140,6 +140,22 @@ interface LaneOutcome {
   readonly validationStderr?: string;
 }
 
+interface PreparedFleetRun {
+  readonly specPath: string;
+  readonly lanes: readonly Lane[];
+  readonly waves: readonly Wave[];
+  readonly target: FleetTarget;
+  readonly targetStarId: string;
+  readonly startingBranch: string | null;
+  readonly baseSha: string;
+  readonly integrationBranch: string;
+  readonly runValidation: boolean;
+  readonly opts: FleetStartOptions;
+  readonly runState: FleetRun;
+  readonly abortController: AbortController;
+  readonly log: (msg: string) => void;
+}
+
 export class FleetRunner {
   private readonly deps: FleetRunnerDeps;
   private readonly validate: ValidationGatesFn;
@@ -156,6 +172,36 @@ export class FleetRunner {
     target: FleetTarget,
     opts: FleetStartOptions = {}
   ): Promise<FleetRun> {
+    const prepared = await this.prepareRun(spec, target, opts);
+    return this.executePreparedRun(prepared);
+  }
+
+  /**
+   * Initialize and persist a fleet run, then execute the wave loop in the
+   * background. The returned FleetRun is already `running`; callers can poll
+   * FleetStore or subscribe to mission transitions for completion.
+   */
+  public async startDetached(
+    spec: FleetSpecInput,
+    target: FleetTarget,
+    opts: FleetStartOptions = {}
+  ): Promise<FleetRun> {
+    const prepared = await this.prepareRun(spec, target, opts);
+    setImmediate(() => {
+      void this.executePreparedRun(prepared).catch((err: unknown) => {
+        prepared.log(
+          `background task failed: ${(err as Error).message ?? String(err)}`
+        );
+      });
+    });
+    return prepared.runState;
+  }
+
+  private async prepareRun(
+    spec: FleetSpecInput,
+    target: FleetTarget,
+    opts: FleetStartOptions
+  ): Promise<PreparedFleetRun> {
     const specPath = await this.resolveSpecPath(spec);
     const lanes = await this.parseSafe(specPath);
     const waves = planWaves(lanes);
@@ -205,6 +251,37 @@ export class FleetRunner {
     const abortController = new AbortController();
     this.activeRuns.set(runId, abortController);
 
+    return {
+      specPath,
+      lanes,
+      waves,
+      target,
+      targetStarId,
+      startingBranch,
+      baseSha,
+      integrationBranch,
+      runValidation,
+      opts,
+      runState,
+      abortController,
+      log
+    };
+  }
+
+  private async executePreparedRun(prepared: PreparedFleetRun): Promise<FleetRun> {
+    const {
+      lanes,
+      waves,
+      targetStarId,
+      startingBranch,
+      integrationBranch,
+      runValidation,
+      opts,
+      abortController,
+      log
+    } = prepared;
+    let runState = prepared.runState;
+    const runId = runState.id;
     const allOutcomes: LaneOutcome[] = [];
     let aborted = false;
     let runFailed = false;

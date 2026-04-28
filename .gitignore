@@ -20,5 +20,7 @@ coverage/
 app-data/
 .andromeda-cache/
 
-# Deployer worktrees and run summaries (per-user, never checked in)
+# Andromeda generated fleet/runtime state (per-user, never checked in)
+.claude/fleets/
+.claude/runtime/
 .claude/worktrees/

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -19,6 +19,7 @@ import {
 import type {
   AndromedaEvent,
   FilesystemRealm,
+  FleetRunStatus,
   Mission,
   RuntimeAdapter,
   RuntimeCapabilities,
@@ -102,11 +103,38 @@ Hard deps on Lane S1.
 > Read _smoke/a.txt; write _smoke/b.txt with content "b".
 `;
 
+const ONE_LANE_SPEC = `# Test fleet-spec
+
+## Lane decomposition
+
+## Lane S1 - only lane
+
+### Scope
+
+Write a marker file.
+
+### File boundary
+
+Allowed:
+- \`_smoke/a.txt\`
+
+### Dependencies
+
+None.
+
+### Agent brief
+
+> Create _smoke/a.txt with content "a".
+`;
+
 /**
  * Fake adapter that, on spawn, immediately emits a TURN_END marker so the
  * FleetRunner sees the lane as `awaiting` (treated as success).
  */
-function makeQuickFinishAdapter(opts: { onSpawn?: (mission: Mission) => Promise<void> } = {}): RuntimeAdapter {
+function makeQuickFinishAdapter(opts: {
+  onSpawn?: (mission: Mission) => Promise<void>;
+  beforeTerminalEvent?: () => Promise<void>;
+} = {}): RuntimeAdapter {
   return {
     id: "andromeda-agent",
     async detect(): Promise<RuntimeCapabilities | null> {
@@ -147,6 +175,9 @@ function makeQuickFinishAdapter(opts: { onSpawn?: (mission: Mission) => Promise<
         payload: { __andromedaTurnEnd: true }
       };
       return (async function* (): AsyncIterable<AndromedaEvent> {
+        if (opts.beforeTerminalEvent !== undefined) {
+          await opts.beforeTerminalEvent();
+        }
         yield event;
       })();
     },
@@ -177,6 +208,76 @@ function makeManager(repoRoot: string): FilesystemWorktreeManager {
   };
   return new FilesystemWorktreeManager(resolver, projectPathResolver);
 }
+
+function createDeferred(): {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (reason?: unknown) => void;
+} {
+  let resolve!: () => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function delay(ms: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timeout: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<false>((resolve) => {
+        timeout = setTimeout(() => resolve(false), ms);
+      })
+    ]);
+  } finally {
+    if (timeout !== null) {
+      clearTimeout(timeout);
+    }
+  }
+}
+
+async function waitForFleetStatus(
+  fleetStore: InMemoryFleetStore,
+  fleetRunId: string,
+  expectedStatus: FleetRunStatus
+): Promise<void> {
+  for (let i = 0; i < 100; i += 1) {
+    const fleet = await fleetStore.get(fleetRunId);
+    if (fleet?.status === expectedStatus) return;
+    if (fleet?.status === "failed" || fleet?.status === "aborted") {
+      throw new Error(`Fleet ${fleetRunId} ended with ${fleet.status}.`);
+    }
+    await delay(25);
+  }
+  const fleet = await fleetStore.get(fleetRunId);
+  throw new Error(
+    `Fleet ${fleetRunId} did not reach ${expectedStatus}; last status was ${fleet?.status ?? "missing"}.`
+  );
+}
+
+async function waitForRunSummary(repo: string, fleetRunId: string): Promise<void> {
+  const summaryPath = path.join(repo, ".claude", "fleets", `run-${fleetRunId}.json`);
+  for (let i = 0; i < 100; i += 1) {
+    try {
+      await access(summaryPath);
+      return;
+    } catch {
+      await delay(25);
+    }
+  }
+  throw new Error(`Fleet ${fleetRunId} did not persist a run summary.`);
+}
+
+const FLEET_RUNNER_TEST_TIMEOUT_MS = 30_000;
 
 describe("FleetRunner", () => {
   it("happy-path: 2-lane single-wave (no deps) merges both lanes into integration", async () => {
@@ -272,7 +373,65 @@ describe("FleetRunner", () => {
     });
     expect(log).toContain("fleet: merge lane S1 from wave 0");
     expect(log).toContain("fleet: merge lane S2 from wave 0");
-  });
+  }, FLEET_RUNNER_TEST_TIMEOUT_MS);
+
+  it("startDetached returns after run creation while lane execution continues", async () => {
+    const root = await makeTempRoot();
+    const repo = path.join(root, "repo");
+    await initializeRepoWithSpec(repo, ONE_LANE_SPEC);
+
+    const missionStore = new InMemoryMissionStore();
+    const fleetStore = new InMemoryFleetStore();
+    const worktreeManager = makeManager(repo);
+    const terminal = createDeferred();
+    const adapter = makeQuickFinishAdapter({
+      beforeTerminalEvent: () => terminal.promise
+    });
+    const runtimeRegistry = new InMemoryRuntimeRegistry();
+    runtimeRegistry.register(adapter);
+
+    const runner = new FleetRunner({
+      missionStore,
+      fleetStore,
+      worktreeManager,
+      runtimeRegistry,
+      repoRoot: repo,
+      worktreeRoot: path.join(root, "fleet-worktrees"),
+      runValidationGates: async () => [
+        { gate: "stub", ok: true, stdout: "", stderr: "" }
+      ]
+    });
+
+    const startPromise = runner.startDetached(
+      { path: path.join(repo, "docs", "spec.md") },
+      { kind: "home" }
+    );
+    let fleetRunId: string | null = null;
+
+    try {
+      const settledBeforeTerminal = await settlesWithin(startPromise, 2_000);
+
+      expect(settledBeforeTerminal).toBe(true);
+      const fleet = await startPromise;
+      fleetRunId = fleet.id;
+      expect(fleet.status).toBe("running");
+
+      const persisted = await fleetStore.get(fleet.id);
+      expect(persisted?.status).toBe("running");
+
+      terminal.resolve();
+      await waitForFleetStatus(fleetStore, fleet.id, "succeeded");
+      await waitForRunSummary(repo, fleet.id);
+    } finally {
+      terminal.resolve();
+      const fleet = await startPromise.catch(() => null);
+      const id = fleetRunId ?? fleet?.id ?? null;
+      if (id !== null) {
+        await waitForFleetStatus(fleetStore, id, "succeeded").catch(() => undefined);
+        await waitForRunSummary(repo, id).catch(() => undefined);
+      }
+    }
+  }, FLEET_RUNNER_TEST_TIMEOUT_MS);
 
   it("validation failure aborts wave merge and transitions fleet to failed", async () => {
     const root = await makeTempRoot();
@@ -323,7 +482,7 @@ describe("FleetRunner", () => {
       maxBuffer: 8 * 1024 * 1024
     });
     expect(log).not.toContain("fleet: merge lane");
-  });
+  }, FLEET_RUNNER_TEST_TIMEOUT_MS);
 
   it("accepts inline spec content (compiler path) and produces same end state", async () => {
     const root = await makeTempRoot();
@@ -384,7 +543,7 @@ describe("FleetRunner", () => {
       "utf8"
     );
     expect(written).toContain("## Lane S1");
-  });
+  }, FLEET_RUNNER_TEST_TIMEOUT_MS);
 
   it("rejects newProject target with a clear error", async () => {
     const root = await makeTempRoot();
@@ -408,5 +567,5 @@ describe("FleetRunner", () => {
         repoLocation: "/tmp/x"
       })
     ).rejects.toThrow(/newProject target not implemented/);
-  });
+  }, FLEET_RUNNER_TEST_TIMEOUT_MS);
 });

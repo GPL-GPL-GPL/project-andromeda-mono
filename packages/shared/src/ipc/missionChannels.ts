@@ -273,6 +273,18 @@ export type MissionIpcRequest =
   | {
       readonly channel: typeof missionIpcChannels.discardWorktree;
       readonly payload: MissionDiscardWorktreeRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.followUp;
+      readonly payload: MissionFollowUpRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.complete;
+      readonly payload: MissionCompleteRequestPayload;
+    }
+  | {
+      readonly channel: typeof missionIpcChannels.queryAudit;
+      readonly payload: MissionQueryAuditRequestPayload;
     };
 
 export type MissionIpcSuccess<TChannel extends MissionIpcChannel, TData> = {

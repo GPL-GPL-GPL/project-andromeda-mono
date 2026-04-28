@@ -267,7 +267,7 @@ export interface LayoutSeed {
 // Fleet runtime (multi-mission orchestration from one fleet-spec)
 // ---------------------------------------------------------------------------
 
-export type FleetRunStatus = "pending" | "running" | "succeeded" | "failed" | "aborted";
+export type FleetRunStatus = "pending" | "running" | "blocked" | "succeeded" | "failed" | "aborted";
 
 export interface FleetWaveState {
   readonly index: number;

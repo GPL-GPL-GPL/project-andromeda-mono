@@ -120,10 +120,13 @@ describe("InMemoryFleetStore", () => {
 
   it("transition table sanity", () => {
     expect(isValidFleetRunTransition("pending", "running")).toBe(true);
+    expect(isValidFleetRunTransition("pending", "blocked")).toBe(true);
     expect(isValidFleetRunTransition("pending", "aborted")).toBe(true);
     expect(isValidFleetRunTransition("pending", "succeeded")).toBe(false);
+    expect(isValidFleetRunTransition("running", "blocked")).toBe(true);
     expect(isValidFleetRunTransition("running", "succeeded")).toBe(true);
     expect(isValidFleetRunTransition("running", "failed")).toBe(true);
+    expect(isValidFleetRunTransition("blocked", "running")).toBe(false);
     expect(isValidFleetRunTransition("succeeded", "running")).toBe(false);
   });
 });

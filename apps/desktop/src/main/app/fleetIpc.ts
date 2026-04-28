@@ -152,26 +152,13 @@ export class FleetIpc {
         payload.specContent !== undefined && payload.specContent !== ""
           ? { content: payload.specContent }
           : { path: payload.specPath as string };
-      // Kick the runner; do not await the full wave loop. Resolve the IPC as
-      // soon as we have the fleetRunId so the renderer can navigate to the
-      // detail view; subsequent state arrives via fleet:event pushes + polls.
-      const startPromise = this.deps.fleetRunner.start(
+      // Resolve once the FleetRun is persisted and marked running; the wave
+      // loop continues in FleetRunner's background task.
+      const fleet = await this.deps.fleetRunner.startDetached(
         spec,
         payload.target,
         payload.options
       );
-      // Capture the fleetRunId via fleetStore.list polling — runner persists
-      // the FleetRun before its first await.
-      // Simpler: await the first persistence (which happens before any
-      // long-running step). Since runner.start awaits createIntegrationBranch
-      // and fleetStore.create early, the easiest correct thing is to await
-      // the whole start(). Lane execution is fast for the parser/spawn part;
-      // the long wait is the per-mission stream. To stay non-blocking,
-      // race against a short timeout that captures the fleetId from the
-      // most recent fleetStore.list() call.
-      // For V1 simplicity: await the full call. Renderer shows a spinner.
-      // (Background-await variant is a follow-up.)
-      const fleet = await startPromise;
       return {
         ok: true,
         channel: fleetIpcChannels.start,

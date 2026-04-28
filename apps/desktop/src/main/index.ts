@@ -15,11 +15,11 @@ import {
   FilesystemWorktreeManager,
   FleetCompiler,
   FleetRunner,
-  InMemoryFleetStore,
-  InMemoryMissionStore,
   InMemoryRuntimeRegistry,
   LedgerMissionAuditLog,
-  MissionStoreProjectPathResolver
+  MissionStoreProjectPathResolver,
+  SqlJsFleetStore,
+  SqlJsMissionStore
 } from "@andromeda/runtime";
 import {
   createActionRepository,
@@ -30,6 +30,7 @@ import {
 } from "@andromeda/shared/db";
 import { andromedaAppDataPolicy } from "@andromeda/shared/platform/appDataPolicy";
 import {
+  createSdkUsageRecorder,
   DefaultCostBudgetService,
   InMemoryUsageRollupService,
   SqliteUsageStore
@@ -41,6 +42,7 @@ import { installApplicationMenu } from "./app/devMenu";
 import { FleetIpc } from "./app/fleetIpc";
 import { MissionIpc } from "./app/missionIpc";
 import { UsageIpc } from "./app/usageIpc";
+import { UsageAuditReconciler } from "./app/usageAuditReconciler";
 import {
   bootstrapCatalogDatabase,
   bootstrapMemoryDatabase,
@@ -48,7 +50,7 @@ import {
   type MemoryDatabaseHandle
 } from "./db";
 import { LocalAppDataPathResolver } from "./platform/localAppDataPathResolver";
-import { MissionCrashRecoveryService } from "./recovery";
+import { blockInterruptedFleetRuns, MissionCrashRecoveryService } from "./recovery";
 import { RetentionSweeper } from "./retention";
 
 // WebGL2-only renderer per ADR 0002. The original WebGPU enablement switches
@@ -164,8 +166,12 @@ class AndromedaElectronApplication {
     });
     catalogIpc.register();
 
+    // ---- Usage (Phase 6) ---------------------------------------------------
+    const usageStore = new SqliteUsageStore(handle.db, () => handle.persist());
+    const usageRecorder = createSdkUsageRecorder(usageStore);
+
     // ---- Mission (Phase 3) -------------------------------------------------
-    const missionStore = new InMemoryMissionStore();
+    const missionStore = new SqlJsMissionStore(handle.db, () => handle.persist());
     const projectPathResolver = new MissionStoreProjectPathResolver({
       missionStore,
       catalogRepository
@@ -177,7 +183,7 @@ class AndromedaElectronApplication {
     const auditLog = new LedgerMissionAuditLog(eventLedger, handle.db);
 
     const runtimeRegistry = new InMemoryRuntimeRegistry();
-    runtimeRegistry.register(new AndromedaAgentAdapter());
+    runtimeRegistry.register(new AndromedaAgentAdapter({ usageRecorder }));
 
     const missionIpc = new MissionIpc({
       missionStore,
@@ -216,7 +222,7 @@ class AndromedaElectronApplication {
     console.log(
       `andromedaMain: fleet repoRoot=${repoRoot} worktreeRoot=${fleetWorktreeRoot}`
     );
-    const fleetStore = new InMemoryFleetStore();
+    const fleetStore = new SqlJsFleetStore(handle.db, () => handle.persist());
     const fleetRunner = new FleetRunner({
       missionStore,
       fleetStore,
@@ -273,8 +279,44 @@ class AndromedaElectronApplication {
       }
     }
 
-    // ---- Usage (Phase 6) ---------------------------------------------------
-    const usageStore = new SqliteUsageStore();
+    try {
+      const blockedFleetCount = await blockInterruptedFleetRuns({
+        fleetStore,
+        eventLedger,
+        persistDatabase: () => handle.persist()
+      });
+      if (blockedFleetCount > 0) {
+        console.log(
+          `andromedaMain: fleet crash-recovery blocked ${blockedFleetCount} interrupted run(s)`
+        );
+      }
+    } catch (error) {
+      console.error("andromedaMain: fleet crash recovery failed (continuing boot)", error);
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+    }
+
+    try {
+      const reconciler = new UsageAuditReconciler({
+        auditLog,
+        usageStore
+      });
+      const result = await reconciler.reconcile();
+      const preparedUsageEvents =
+        result.usageEventsPrepared + result.toolCallEventsPrepared;
+      if (preparedUsageEvents > 0) {
+        console.log(
+          `andromedaMain: usage audit reconciliation - auditEntries=${result.auditEntriesScanned} sdkTurns=${result.turnEndEntriesMatched} toolCalls=${result.toolCallEntriesMatched} usageEvents=${preparedUsageEvents} missingTelemetry=${result.missingTelemetryFallbacks}`
+        );
+      }
+    } catch (error) {
+      console.error("andromedaMain: usage audit reconciliation failed (continuing boot)", error);
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+    }
+
     const rollupService = new InMemoryUsageRollupService();
     const costBudgetService = new DefaultCostBudgetService();
     const usageIpc = new UsageIpc({

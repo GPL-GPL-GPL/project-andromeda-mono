@@ -17,14 +17,12 @@
     "@andromeda/runtime": "*",
     "@andromeda/shared": "*",
     "@andromeda/usage": "*",
-    "@react-three/fiber": "^9.6.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "react-markdown": "^9.1.0",
     "remark-gfm": "^4.0.1",
     "sql.js": "^1.14.1",
-    "three": "^0.184.0",
-    "zustand": "^5.0.12"
+    "three": "^0.184.0"
   },
   "devDependencies": {
     "@swc/core": "^1.15.30",
