@@ -17,7 +17,11 @@ import {
 } from "@andromeda/renderer";
 import { ObservatoryShell, type ObservatoryDataset } from "@andromeda/usage/views";
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
-import type { ProjectCatalogEntry, ProjectStar } from "@andromeda/shared/domain/types";
+import type {
+  ProjectCatalogEntry,
+  ProjectLifecycleState,
+  ProjectStar
+} from "@andromeda/shared/domain/types";
 
 import {
   ERROR_BANNER_ARIA_LIVE,
@@ -327,8 +331,8 @@ function buildProjectListStyle(): CSSProperties {
 function buildProjectItemStyle(selected: boolean): CSSProperties {
   return {
     display: "flex",
-    flexDirection: "column",
-    gap: "2px",
+    alignItems: "flex-start",
+    gap: "8px",
     padding: "8px 10px",
     borderRadius: "4px",
     backgroundColor: selected
@@ -337,7 +341,152 @@ function buildProjectItemStyle(selected: boolean): CSSProperties {
     border: `1px solid ${selected
       ? readDesignTokenValue("appChrome.focusRing")
       : readDesignTokenValue("appChrome.panelBorder")}`,
-    cursor: "pointer"
+    opacity: selected ? 1 : 0.74
+  };
+}
+
+function buildProjectSelectButtonStyle(selected: boolean): CSSProperties {
+  return {
+    appearance: "none",
+    flexGrow: 1,
+    minWidth: 0,
+    padding: 0,
+    borderStyle: "none",
+    backgroundColor: selected
+      ? readDesignTokenValue("appChrome.statusReadySurface")
+      : readDesignTokenValue("appChrome.controlSurface"),
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    cursor: "pointer",
+    display: "flex",
+    flexDirection: "column",
+    gap: "2px",
+    textAlign: "left",
+    fontFamily: APP_FONT_STACK
+  };
+}
+
+function buildProjectLifecycleButtonStyle(): CSSProperties {
+  return {
+    flexShrink: 0,
+    height: "24px",
+    minWidth: "72px",
+    paddingLeft: "8px",
+    paddingRight: "8px",
+    borderRadius: "4px",
+    borderColor: readDesignTokenValue("appChrome.panelBorder"),
+    borderStyle: "solid",
+    borderWidth: "1px",
+    backgroundColor: readDesignTokenValue("appChrome.panelSurface"),
+    color: readDesignTokenValue("appChrome.textSecondary"),
+    cursor: "pointer",
+    fontFamily: MONO_FONT_STACK,
+    fontSize: "0.62rem",
+    letterSpacing: "0.08em",
+    lineHeight: 1,
+    textTransform: "uppercase"
+  };
+}
+
+function buildCatalogControlRowStyle(): CSSProperties {
+  return {
+    display: "flex",
+    justifyContent: "flex-end",
+    paddingBottom: "8px"
+  };
+}
+
+function buildCatalogToggleButtonStyle(active: boolean): CSSProperties {
+  return {
+    ...buildButtonStyle(),
+    height: "28px",
+    paddingLeft: "10px",
+    paddingRight: "10px",
+    backgroundColor: active
+      ? readDesignTokenValue("appChrome.statusReadySurface")
+      : readDesignTokenValue("appChrome.controlSurface"),
+    color: active
+      ? readDesignTokenValue("appChrome.statusReadyText")
+      : readDesignTokenValue("appChrome.textSecondary"),
+    borderColor: active
+      ? readDesignTokenValue("appChrome.focusRing")
+      : readDesignTokenValue("appChrome.panelBorder"),
+    fontFamily: MONO_FONT_STACK,
+    fontSize: "0.66rem",
+    letterSpacing: "0.08em",
+    textTransform: "uppercase"
+  };
+}
+
+function buildProjectTextColumnStyle(): CSSProperties {
+  return {
+    display: "flex",
+    flexDirection: "column",
+    gap: "2px",
+    minWidth: 0,
+    width: "100%"
+  };
+}
+
+function applyProjectLifecycleToStars(
+  stars: readonly ProjectStar[],
+  projectId: string,
+  lifecycle: ProjectLifecycleState,
+  settings?: LayoutSettings
+): readonly ProjectStar[] {
+  return stars.map((star) => {
+    if (star.catalogEntry.id !== projectId) {
+      return star;
+    }
+    const entry: ProjectCatalogEntry = { ...star.catalogEntry, lifecycle };
+    return settings === undefined ? toProjectStar(entry) : toProjectStar(entry, settings);
+  });
+}
+
+export function removeProjectFromViewInStars(
+  stars: readonly ProjectStar[],
+  projectId: string,
+  settings?: LayoutSettings
+): readonly ProjectStar[] {
+  return applyProjectLifecycleToStars(stars, projectId, "dormant", settings);
+}
+
+export function restoreProjectToViewInStars(
+  stars: readonly ProjectStar[],
+  projectId: string,
+  settings?: LayoutSettings
+): readonly ProjectStar[] {
+  return applyProjectLifecycleToStars(stars, projectId, "selected", settings);
+}
+
+function projectIsActive(entry: ProjectCatalogEntry): boolean {
+  return entry.lifecycle === "selected" || entry.lifecycle === "pinned";
+}
+
+export interface CatalogProjectSections {
+  readonly activeStars: readonly ProjectStar[];
+  readonly dormantStars: readonly ProjectStar[];
+  readonly visibleStars: readonly ProjectStar[];
+}
+
+export function buildCatalogProjectSections(
+  stars: readonly ProjectStar[],
+  showDormant: boolean
+): CatalogProjectSections {
+  const activeStars: ProjectStar[] = [];
+  const dormantStars: ProjectStar[] = [];
+
+  for (const star of stars) {
+    if (projectIsActive(star.catalogEntry)) {
+      activeStars.push(star);
+    } else if (star.catalogEntry.lifecycle === "dormant") {
+      dormantStars.push(star);
+    }
+  }
+
+  return {
+    activeStars,
+    dormantStars,
+    visibleStars: showDormant ? [...activeStars, ...dormantStars] : activeStars
   };
 }
 
@@ -345,7 +494,11 @@ function buildProjectNameStyle(): CSSProperties {
   return {
     fontSize: "0.82rem",
     fontWeight: 500,
-    color: readDesignTokenValue("appChrome.textPrimary")
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    width: "100%"
   };
 }
 
@@ -521,6 +674,7 @@ function MainShell(props: MainShellProps): ReactElement {
   const [dataset, setDataset] = useState<ObservatoryDataset>(initialDataset);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SidebarTab>("catalog");
+  const [showDormantProjects, setShowDormantProjects] = useState<boolean>(false);
   const [composerStarId, setComposerStarId] = useState<string | null>(null);
   const [starLabels, setStarLabels] = useState<readonly StarLabelPosition[]>([]);
   const [layoutSettings, setLayoutSettings] = useState<LayoutSettings>(() => loadLayoutSettings());
@@ -580,6 +734,7 @@ function MainShell(props: MainShellProps): ReactElement {
         // adjuster state on reload.
         if (isMountedRef.current) {
           scene.setDecorationSettings(layoutSettingsRef.current.decorations);
+          scene.setBackdropSettings(layoutSettingsRef.current.backdrop);
         }
       })
       .catch((mountError: unknown) => {
@@ -609,6 +764,7 @@ function MainShell(props: MainShellProps): ReactElement {
   useEffect(() => {
     saveLayoutSettings(layoutSettings);
     sceneRef.current?.setDecorationSettings(layoutSettings.decorations);
+    sceneRef.current?.setBackdropSettings(layoutSettings.backdrop);
     setStars((current) =>
       current.map((star) => toProjectStar(star.catalogEntry, layoutSettings))
     );
@@ -698,10 +854,7 @@ function MainShell(props: MainShellProps): ReactElement {
         runtimeSlices: [],
         modelSlices: rollups.map((row) => ({
           model: row.dimension,
-          // The rollup payload buckets by `model` but does not echo the
-          // owning provider. Default to "local"; downstream views read
-          // model name and cost first, provider second.
-          provider: "local",
+          provider: "anthropic",
           costUsd: row.costUsd,
           tokens: row.inputTokens + row.outputTokens
         })),
@@ -731,6 +884,46 @@ function MainShell(props: MainShellProps): ReactElement {
     setErrorMessage(null);
   }, [catalogRoot]);
 
+  const handleRemoveProjectFromView = useCallback(async (projectId: string): Promise<void> => {
+    const response = await window.andromeda.catalog.setLifecycle({
+      projectId,
+      lifecycle: "dormant"
+    });
+    if (!response.ok) {
+      setErrorMessage(`Catalog lifecycle update failed: ${response.error}`);
+      return;
+    }
+    setStars((current) =>
+      removeProjectFromViewInStars(
+        current,
+        response.data.projectId,
+        layoutSettingsRef.current
+      )
+    );
+    setComposerStarId((current) => (current === response.data.projectId ? null : current));
+    setErrorMessage(null);
+  }, []);
+
+  const handleRestoreProjectToView = useCallback(async (projectId: string): Promise<void> => {
+    const response = await window.andromeda.catalog.setLifecycle({
+      projectId,
+      lifecycle: "selected"
+    });
+    if (!response.ok) {
+      setErrorMessage(`Catalog lifecycle update failed: ${response.error}`);
+      return;
+    }
+    setStars((current) =>
+      restoreProjectToViewInStars(
+        current,
+        response.data.projectId,
+        layoutSettingsRef.current
+      )
+    );
+    setComposerStarId(response.data.projectId);
+    setErrorMessage(null);
+  }, []);
+
   const banner = errorMessage !== null
     ? (
       <div
@@ -744,9 +937,9 @@ function MainShell(props: MainShellProps): ReactElement {
     )
     : null;
 
-  const selectedCount = stars.filter((star) =>
-    star.catalogEntry.lifecycle === "selected" || star.catalogEntry.lifecycle === "pinned"
-  ).length;
+  const catalogSections = buildCatalogProjectSections(stars, showDormantProjects);
+  const selectedCount = catalogSections.activeStars.length;
+  const dormantCount = catalogSections.dormantStars.length;
   const projectCount = stars.length;
   const aggregateCostFormatted = dataset.aggregateCostUsd > 0
     ? `$${dataset.aggregateCostUsd.toFixed(2)}`
@@ -785,14 +978,14 @@ function MainShell(props: MainShellProps): ReactElement {
           <button
             type="button"
             data-action="refresh-catalog"
-            aria-label="Refresh project catalog"
+            aria-label="Refresh project metadata"
             tabIndex={0}
             style={buildPrimaryButtonStyle()}
             onClick={() => {
               void handleRefresh();
             }}
           >
-            Refresh catalog
+            Refresh metadata
           </button>
         </div>
       </header>
@@ -881,61 +1074,108 @@ function MainShell(props: MainShellProps): ReactElement {
           </div>
           {activeTab === "catalog" ? (
             <div style={buildSectionBodyStyle()}>
-              {stars.length === 0
-                ? (
-                  <p style={{ ...buildProjectMetaStyle(), padding: "8px 4px" }}>
-                    No projects scanned yet. Click &quot;Refresh catalog&quot; to populate.
-                  </p>
-                )
-                : (
-                  <ul
-                    data-component="andromeda-project-list"
-                    style={{ ...buildProjectListStyle(), listStyle: "none", margin: 0, padding: 0 }}
+              {dormantCount > 0 ? (
+                <div data-component="andromeda-catalog-controls" style={buildCatalogControlRowStyle()}>
+                  <button
+                    type="button"
+                    data-action="toggle-dormant-projects"
+                    aria-pressed={showDormantProjects}
+                    style={buildCatalogToggleButtonStyle(showDormantProjects)}
+                    onClick={() => {
+                      setShowDormantProjects((current) => !current);
+                    }}
                   >
-                    {stars.map((star) => {
-                      const entry = star.catalogEntry;
-                      const isActive = entry.lifecycle === "selected" || entry.lifecycle === "pinned";
-                      const stackTokens = entry.stack.languages.slice(0, 3).join(" / ");
-                      const locFormatted = entry.metrics.linesOfCode.toLocaleString();
-                      return (
-                        <li
-                          key={entry.id}
-                          style={buildProjectItemStyle(isActive)}
-                          data-project-id={entry.id}
-                          tabIndex={0}
-                          role="button"
-                          onClick={() => {
-                            setComposerStarId(entry.id);
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
+                    {showDormantProjects ? "Hide dormant" : `Show dormant (${dormantCount})`}
+                  </button>
+                </div>
+              ) : null}
+              {stars.length === 0 ? (
+                <p style={{ ...buildProjectMetaStyle(), padding: "8px 4px" }}>
+                  No projects scanned yet. Click &quot;Refresh metadata&quot; to populate.
+                </p>
+              ) : catalogSections.visibleStars.length === 0 ? (
+                <p style={{ ...buildProjectMetaStyle(), padding: "8px 4px" }}>
+                  No active projects. Show dormant projects to restore or activate scanned projects.
+                </p>
+              ) : (
+                <ul
+                  data-component="andromeda-project-list"
+                  style={{ ...buildProjectListStyle(), listStyle: "none", margin: 0, padding: 0 }}
+                >
+                  {catalogSections.visibleStars.map((star) => {
+                    const entry = star.catalogEntry;
+                    const isActive = projectIsActive(entry);
+                    const stackTokens = entry.stack.languages.slice(0, 3).join(" / ");
+                    const locFormatted = entry.metrics.linesOfCode.toLocaleString();
+                    const projectMeta = (
+                      <>
+                        {stackTokens || "unknown stack"} / {locFormatted} LOC /{" "}
+                        <TermTooltip
+                          term={`lifecycle:${entry.lifecycle}` as const}
+                          placement="top"
+                        >
+                          <span
+                            style={{ textDecoration: "underline dotted", cursor: "help" }}
+                          >
+                            {entry.lifecycle}
+                          </span>
+                        </TermTooltip>
+                      </>
+                    );
+                    return (
+                      <li
+                        key={entry.id}
+                        style={buildProjectItemStyle(isActive)}
+                        data-project-id={entry.id}
+                        data-lifecycle={entry.lifecycle}
+                      >
+                        {isActive ? (
+                          <button
+                            type="button"
+                            data-action="select-catalog-project"
+                            aria-label={`Select ${entry.name} in the galaxy`}
+                            style={buildProjectSelectButtonStyle(true)}
+                            onClick={() => {
                               setComposerStarId(entry.id);
+                            }}
+                          >
+                            <span style={buildProjectTextColumnStyle()}>
+                              <span style={buildProjectNameStyle()}>{entry.name}</span>
+                              <span style={buildProjectMetaStyle()}>{projectMeta}</span>
+                            </span>
+                          </button>
+                        ) : (
+                          <span style={{ ...buildProjectTextColumnStyle(), flexGrow: 1 }}>
+                            <span style={buildProjectNameStyle()}>{entry.name}</span>
+                            <span style={buildProjectMetaStyle()}>{projectMeta}</span>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-action={isActive ? "remove-project-from-view" : "restore-project-to-view"}
+                          data-project-id={entry.id}
+                          aria-label={
+                            isActive
+                              ? `Remove ${entry.name} from the galaxy view`
+                              : `Restore ${entry.name} to the galaxy view`
+                          }
+                          title={isActive ? "Remove from galaxy view" : "Restore to galaxy view"}
+                          style={buildProjectLifecycleButtonStyle()}
+                          onClick={() => {
+                            if (isActive) {
+                              void handleRemoveProjectFromView(entry.id);
+                              return;
                             }
+                            void handleRestoreProjectToView(entry.id);
                           }}
                         >
-                          <span style={buildProjectNameStyle()}>{entry.name}</span>
-                          <span style={buildProjectMetaStyle()}>
-                            {stackTokens || "unknown stack"} · {locFormatted} LOC ·{" "}
-                            <TermTooltip
-                              term={`lifecycle:${entry.lifecycle}` as const}
-                              placement="top"
-                            >
-                              <span
-                                tabIndex={0}
-                                onClick={(event) => event.stopPropagation()}
-                                onKeyDown={(event) => event.stopPropagation()}
-                                style={{ textDecoration: "underline dotted", cursor: "help" }}
-                              >
-                                {entry.lifecycle}
-                              </span>
-                            </TermTooltip>
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
+                          {isActive ? "Remove" : "Restore"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
           ) : null}
           {activeTab === "missions" ? (

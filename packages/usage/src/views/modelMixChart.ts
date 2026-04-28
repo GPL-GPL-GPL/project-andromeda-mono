@@ -22,14 +22,8 @@ const horizontalPadding = 12;
 const verticalPadding = 18;
 const rowGap = 4;
 
-/**
- * Maps a `WorkerProvider` to the runtime-identity token used to color a model
- * row. `local` falls back to `apiWorker` because no `localWorker` token exists.
- */
 const providerTokenPaths: Readonly<Record<WorkerProvider, string>> = {
-  openai: "runtimeIdentity.codexWorker",
-  anthropic: "runtimeIdentity.claudeWorker",
-  local: "runtimeIdentity.apiWorker"
+  anthropic: "runtimeIdentity.andromedaAgent"
 };
 
 export interface ModelMixChart {

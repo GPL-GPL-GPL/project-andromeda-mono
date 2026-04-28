@@ -7,7 +7,7 @@ import type { MissionCreateInput } from "./missionStore";
 const baseInput: MissionCreateInput = {
   targetStarId: "star-1",
   prompt: "do the thing",
-  runtime: "codex-cli",
+  runtime: "andromeda-agent",
   role: "implementer",
   sandboxMode: "workspace-write",
   worktreePath: null
@@ -63,15 +63,15 @@ describe("InMemoryMissionStore", () => {
 
   it("filters list() by status, runtime, and target star", async () => {
     const store = new InMemoryMissionStore();
-    const a = await store.create({ ...baseInput, targetStarId: "star-1", runtime: "codex-cli" });
-    const b = await store.create({ ...baseInput, targetStarId: "star-2", runtime: "claude-code-cli" });
+    const a = await store.create({ ...baseInput, targetStarId: "star-1", runtime: "andromeda-agent" });
+    const b = await store.create({ ...baseInput, targetStarId: "star-2", runtime: "andromeda-agent" });
     await store.transition(a.id, "planned");
 
     const drafts = await store.list({ status: "draft" });
     expect(drafts.map((m) => m.id)).toEqual([b.id]);
 
-    const codex = await store.list({ runtime: "codex-cli" });
-    expect(codex.map((m) => m.id)).toEqual([a.id]);
+    const agentMissions = await store.list({ runtime: "andromeda-agent" });
+    expect(agentMissions.map((m) => m.id)).toEqual([a.id, b.id]);
 
     const onStar2 = await store.list({ targetStarId: "star-2" });
     expect(onStar2.map((m) => m.id)).toEqual([b.id]);

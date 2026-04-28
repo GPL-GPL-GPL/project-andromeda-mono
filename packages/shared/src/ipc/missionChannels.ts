@@ -205,6 +205,7 @@ export interface MissionSummarizeWorktreeDiffResponsePayload {
   readonly insertions: number;
   readonly deletions: number;
   readonly changedFiles: readonly MissionDiffSummaryFile[];
+  readonly pendingWorktreeFiles: readonly MissionDiffSummaryFile[];
   /**
    * Project's main checkout has uncommitted edits. Merge would risk
    * colliding with the user's in-flight work; the renderer disables the

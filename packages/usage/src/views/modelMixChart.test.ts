@@ -40,7 +40,7 @@ describe("ModelMixChartComponent", () => {
   it("renders one row per model and covers every input model", () => {
     const slices: readonly ModelMixSlice[] = [
       { model: "claude-sonnet-4.7", provider: "anthropic", tokens: 800, costUsd: 0.5 },
-      { model: "gpt-5", provider: "openai", tokens: 1200, costUsd: 0.7 },
+      { model: "claude-opus-4.7", provider: "anthropic", tokens: 1200, costUsd: 0.7 },
       { model: "claude-haiku-4.5", provider: "anthropic", tokens: 200, costUsd: 0.05 }
     ];
     const element = ModelMixChartComponent({ slices });
@@ -55,8 +55,8 @@ describe("ModelMixChartComponent", () => {
   it("orders slices by token total descending", () => {
     const slices: readonly ModelMixSlice[] = [
       { model: "small", provider: "anthropic", tokens: 100, costUsd: 0.01 },
-      { model: "large", provider: "openai", tokens: 5000, costUsd: 0.5 },
-      { model: "medium", provider: "openai", tokens: 1000, costUsd: 0.1 }
+      { model: "large", provider: "anthropic", tokens: 5000, costUsd: 0.5 },
+      { model: "medium", provider: "anthropic", tokens: 1000, costUsd: 0.1 }
     ];
     const ordered = orderSlicesByTokenTotal(slices);
     expect(ordered.map((slice) => slice.model)).toEqual(["large", "medium", "small"]);

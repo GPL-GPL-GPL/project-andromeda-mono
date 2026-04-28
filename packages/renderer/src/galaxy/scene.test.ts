@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ProjectStar } from "@andromeda/shared/domain/types";
 
+import { DEFAULT_BACKDROP_SETTINGS } from "./backdropSettings";
 import { DEFAULT_DECORATION_SETTINGS } from "./decorationSettings";
 import { DefaultGalaxyScene } from "./scene";
 
@@ -48,6 +49,7 @@ interface ScenePeek {
   readonly retiredInstanceIndices: number[];
   starHighWaterMark: number;
   decorationSettings: typeof DEFAULT_DECORATION_SETTINGS;
+  backdropSettings: typeof DEFAULT_BACKDROP_SETTINGS;
 }
 
 function peek(scene: DefaultGalaxyScene): ScenePeek {
@@ -130,5 +132,27 @@ describe("DefaultGalaxyScene.setDecorationSettings", () => {
     const scene = new DefaultGalaxyScene();
     const internals = peek(scene);
     expect(internals.decorationSettings).toEqual(DEFAULT_DECORATION_SETTINGS);
+  });
+});
+
+describe("DefaultGalaxyScene.setBackdropSettings", () => {
+  it("stores normalized backdrop settings on the instance", () => {
+    const scene = new DefaultGalaxyScene();
+
+    scene.setBackdropSettings({
+      ...DEFAULT_BACKDROP_SETTINGS,
+      starCount: 5000,
+      parallaxStrength: 2
+    });
+
+    const internals = peek(scene);
+    expect(internals.backdropSettings.starCount).toBe(3000);
+    expect(internals.backdropSettings.parallaxStrength).toBe(1);
+  });
+
+  it("starts with the documented backdrop defaults", () => {
+    const scene = new DefaultGalaxyScene();
+    const internals = peek(scene);
+    expect(internals.backdropSettings).toEqual(DEFAULT_BACKDROP_SETTINGS);
   });
 });

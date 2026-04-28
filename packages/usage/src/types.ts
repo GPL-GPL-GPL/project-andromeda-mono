@@ -2,35 +2,27 @@ import type { WorkerProvider, WorkerRuntime } from "@andromeda/shared/domain/typ
 
 /**
  * Discriminator for the source of a recorded usage event.
- *
- * - `claude-message`: a single Claude turn (assistant message + tool calls bundle).
- * - `claude-tool-call`: a discrete tool call observed in Claude session jsonl.
- * - `codex-step`: a single planner/executor step in Codex CLI session log.
- * - `api-request` / `api-response`: provider-API runtimes (anthropic-api, openai-api).
+ * Current events come from the Anthropic SDK-backed `andromeda-agent`
+ * runtime. The event kind names describe SDK semantics rather than old log
+ * file formats.
  */
 export type UsageEventKind =
-  | "claude-message"
-  | "claude-tool-call"
-  | "codex-step"
-  | "api-request"
-  | "api-response";
+  | "sdk-turn"
+  | "sdk-tool-call";
 
 /**
- * Recognized provenance for a batch of imported usage events. Drives importer dispatch
- * and rollup tagging (e.g. distinguishing CLI logs vs. provider exports).
+ * Recognized provenance for current usage events.
  */
-export type UsageImportSource =
-  | "claude-cli-logs"
-  | "codex-cli-logs"
-  | "openai-api-export"
-  | "anthropic-api-export";
+export type UsageImportSource = "anthropic-agent-sdk";
 
 /**
  * A single usage event captured by an importer or attributor. Append-only by contract.
  *
  * - Token fields are always non-negative integers. Cache fields are zero when the
  *   provider does not surface prompt-caching billing.
- * - `reasoningTokens` covers OpenAI o1/o3-style hidden reasoning passes; zero otherwise.
+ * - `reasoningTokens` is reserved for provider metadata that exposes hidden
+ *   reasoning tokens; current SDK events should set it to zero unless that
+ *   field is available.
  * - `costUsd` is `null` when pricing is unavailable for the model at attribution time.
  */
 export interface UsageEvent {

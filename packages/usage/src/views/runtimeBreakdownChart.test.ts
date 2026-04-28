@@ -41,10 +41,7 @@ function findRectsWithDataRuntime(node: ReactElement): readonly ReactElement[] {
 describe("RuntimeBreakdownChartComponent", () => {
   it("colors each runtime bar with its runtime-identity design token", () => {
     const slices: readonly RuntimeBreakdownSlice[] = [
-      { runtime: "codex-cli", costUsd: 0.5, tokens: 1000 },
-      { runtime: "claude-code-cli", costUsd: 0.8, tokens: 1500 },
-      { runtime: "openai-api", costUsd: 0.2, tokens: 400 },
-      { runtime: "anthropic-api", costUsd: 0.3, tokens: 600 }
+      { runtime: "andromeda-agent", costUsd: 0.8, tokens: 1500 }
     ];
     const element = RuntimeBreakdownChartComponent({ slices });
     const rects = findRectsWithDataRuntime(element);
@@ -64,10 +61,9 @@ describe("RuntimeBreakdownChartComponent", () => {
 
   it("renders one bar segment per input slice", () => {
     const slices: readonly RuntimeBreakdownSlice[] = [
-      { runtime: "codex-cli", costUsd: 1, tokens: 100 },
-      { runtime: "claude-code-cli", costUsd: 2, tokens: 200 }
+      { runtime: "andromeda-agent", costUsd: 2, tokens: 200 }
     ];
     const element = RuntimeBreakdownChartComponent({ slices });
-    expect(findRectsWithDataRuntime(element)).toHaveLength(2);
+    expect(findRectsWithDataRuntime(element)).toHaveLength(1);
   });
 });

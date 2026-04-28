@@ -31,8 +31,8 @@ export interface ObservatoryDataset {
 
 /**
  * Top-level shell input. Each chart's data shape is optional; if `dataset`
- * is provided it supplies all four; otherwise the legacy per-chart props are
- * read directly. Either route is valid.
+ * is provided it supplies all four; otherwise the per-chart props are read
+ * directly. Either route is valid.
  */
 export interface ObservatoryViewProps {
   readonly view: ObservatoryView;

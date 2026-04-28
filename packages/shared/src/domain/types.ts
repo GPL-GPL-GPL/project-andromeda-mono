@@ -92,24 +92,9 @@ export interface ProjectStar {
  *
  * **Live runtime:** `andromeda-agent` — the only runtime with a registered
  * adapter. New missions always spawn against this.
- *
- * **Deprecated identifiers:** the four legacy values below are retained as
- * type-level strings so the historical-usage importers and the observatory
- * tab can continue to attribute cost data tagged from old log files. There
- * is no live adapter for any of them; their adapter code was deleted. The
- * composer dropdown does not surface them.
  */
-export type WorkerRuntime =
-  | "andromeda-agent"
-  /** @deprecated adapter deleted; kept for historical usage records only. */
-  | "codex-cli"
-  /** @deprecated adapter deleted; kept for historical usage records only. */
-  | "claude-code-cli"
-  /** @deprecated adapter deleted; kept for historical usage records only. */
-  | "openai-api"
-  /** @deprecated adapter deleted; kept for historical usage records only. */
-  | "anthropic-api";
-export type WorkerProvider = "openai" | "anthropic" | "local";
+export type WorkerRuntime = "andromeda-agent";
+export type WorkerProvider = "anthropic";
 export type WorkerRole = "architect" | "implementer" | "reviewer" | "researcher" | "operator";
 export type WorkerStatus = "idle" | "planning" | "running" | "blocked" | "stopped" | "complete";
 

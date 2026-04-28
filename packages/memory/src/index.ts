@@ -13,8 +13,7 @@ export { SqlJsVectorStore } from "./persistedVectorStore";
 export type { EmbeddingProvider } from "./embeddingProvider";
 export {
   LocalDeterministicEmbeddingProvider,
-  LocalEmbeddingProvider,
-  OpenAIEmbeddingProvider
+  LocalEmbeddingProvider
 } from "./embeddingProvider";
 
 export type { MemoryGraph, MemoryGraphSnapshot } from "./memoryGraph";

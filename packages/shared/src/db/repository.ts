@@ -285,7 +285,7 @@ class SqlJsCatalogRepository implements CatalogRepository {
         readme_summary = excluded.readme_summary,
         dev_actions_json = excluded.dev_actions_json,
         local_urls_json = excluded.local_urls_json,
-        lifecycle = excluded.lifecycle,
+        lifecycle = catalog_entries.lifecycle,
         updated_at = excluded.updated_at`;
 
     try {
@@ -420,7 +420,7 @@ class SqlJsScanRepository implements ScanRepository {
   public async recordScanEntry(snapshot: ScanEntrySnapshot): Promise<void> {
     // Append-only invariant: scan_entries has no UPDATE path. The PRIMARY KEY
     // (scan_id, project_id) prevents accidental rewrites of an immutable
-    // historical snapshot.
+    // scan snapshot.
     runWithBindings(
       this.db,
       `INSERT INTO scan_entries (scan_id, project_id, entry_snapshot_json, snapshot_at)

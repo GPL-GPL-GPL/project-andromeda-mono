@@ -88,31 +88,31 @@ describe("DefaultMissionRouteOverlayRenderer", () => {
 });
 
 describe("DefaultWorkerOverlayRenderer", () => {
-  it("uses the codex worker token when runtime token path matches codexWorker", () => {
+  it("uses the Andromeda agent token for a running worker", () => {
     const renderer = new DefaultWorkerOverlayRenderer();
     const payload: WorkerOverlayPayload = {
-      overlay: { id: "worker-codex", kind: "worker", severity: "info" },
+      overlay: { id: "worker-agent-running", kind: "worker", severity: "info" },
       anchorPosition: { x: 1, y: 0, z: 1 },
-      runtimeColorTokenPath: "runtimeIdentity.codexWorker",
-      runtime: "codex-cli",
+      runtimeColorTokenPath: "runtimeIdentity.andromedaAgent",
+      runtime: "andromeda-agent",
       status: "running"
     };
     renderer.render(payload);
     const mesh = renderer.getGroup().children[0];
     expect(mesh).toBeInstanceOf(Mesh);
-    expectMaterialColorMatchesToken((mesh as Mesh).material as Material, "runtimeIdentity.codexWorker");
+    expectMaterialColorMatchesToken((mesh as Mesh).material as Material, "runtimeIdentity.andromedaAgent");
     // Cone geometry is selected for "running".
     expect((mesh as Mesh).geometry.type).toBe("ConeGeometry");
     renderer.dispose();
   });
 
-  it("renders an idle Claude worker with the claudeWorker token color and a sphere glyph", () => {
+  it("renders an idle Andromeda worker with the agent token color and a sphere glyph", () => {
     const renderer = new DefaultWorkerOverlayRenderer();
     const payload: WorkerOverlayPayload = {
-      overlay: { id: "worker-claude", kind: "worker", severity: "info" },
+      overlay: { id: "worker-agent-idle", kind: "worker", severity: "info" },
       anchorPosition: { x: 0, y: 0, z: 0 },
-      runtimeColorTokenPath: "runtimeIdentity.claudeWorker",
-      runtime: "claude-code-cli",
+      runtimeColorTokenPath: "runtimeIdentity.andromedaAgent",
+      runtime: "andromeda-agent",
       status: "idle"
     };
     renderer.render(payload);
@@ -120,7 +120,7 @@ describe("DefaultWorkerOverlayRenderer", () => {
     expect(mesh).toBeInstanceOf(Mesh);
     expectMaterialColorMatchesToken(
       (mesh as Mesh).material as Material,
-      "runtimeIdentity.claudeWorker"
+      "runtimeIdentity.andromedaAgent"
     );
     expect((mesh as Mesh).geometry.type).toBe("SphereGeometry");
     renderer.dispose();
@@ -307,8 +307,7 @@ describe("Overlay renderer dispose lifecycle", () => {
 
 describe("overlays barrel exports", () => {
   it("does not re-export the deleted *NotImplemented overlay shells", async () => {
-    // Round 5 Track J deleted these legacy shells once Default* implementations
-    // landed; guard against accidental reintroduction via re-export.
+    // Guard against accidental reintroduction via re-export.
     const overlaysBarrel = await import("./index");
     const exported = Object.keys(overlaysBarrel);
     expect(exported).not.toContain("MissionRouteOverlayRendererNotImplemented");

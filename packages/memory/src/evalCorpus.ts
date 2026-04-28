@@ -175,11 +175,11 @@ const reviewEntries: readonly RetrievalEvalEntry[] = [
 // ============================================================================
 const eventEntries: readonly RetrievalEvalEntry[] = [
   {
-    query: "worker spawn succeeded for codex-cli runtime on project alpha",
+    query: "worker spawn succeeded for andromeda-agent runtime on project alpha",
     expectedNodeIds: ["node-event-spawn-001"]
   },
   {
-    query: "worker spawn failed claude-code-cli missing executable",
+    query: "worker spawn failed andromeda-agent missing executable",
     expectedNodeIds: ["node-event-spawn-002"]
   },
   {

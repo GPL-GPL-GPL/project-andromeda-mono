@@ -25,7 +25,7 @@ const DEFAULT_MODEL = "claude-sonnet-4-6";
  * Sentinel telemetry payload key signaling that an SDK turn ended (the model
  * emitted `end_turn` with no further tool calls). Phase A3's missionIpc
  * watchStream branches on this to transition the mission `running -> awaiting`
- * for andromeda-agent runtimes (instead of the legacy `running -> complete`).
+ * for andromeda-agent runtimes.
  */
 export const ANDROMEDA_TURN_END_MARKER = "__andromedaTurnEnd";
 
@@ -74,8 +74,8 @@ interface AgentSessionHandle {
 /**
  * Claude Agent SDK runtime adapter.
  *
- * Replaces the previous `claude-code-cli` and `anthropic-api` adapters with an
- * in-process agent loop. Each mission gets one long-lived `SDKSession` that
+ * Provides the in-process agent loop. Each mission gets one long-lived
+ * `SDKSession` that
  * persists across turns: the initial prompt is sent at spawn, follow-ups via
  * `sendPrompt` reuse the same session, and the session only closes when the
  * caller invokes `stop(workerId)` (which Andromeda's mission UI does on
@@ -86,7 +86,7 @@ interface AgentSessionHandle {
  * gate Bash invocations via the SDK's `canUseTool` callback against the
  * allow-listed read-only command prefixes.
  *
- * Auth: the SDK reuses the user's Claude Code credential cache. `claude /login`
+ * Auth: the SDK reuses the user's Claude credential cache. `claude /login`
  * once and missions run against the user's Max subscription (no API key
  * required). The adapter does not surface a separate credential check — auth
  * failures arrive as `SDKAssistantMessageError` events on the stream.

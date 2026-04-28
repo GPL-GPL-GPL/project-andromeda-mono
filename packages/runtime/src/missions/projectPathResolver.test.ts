@@ -10,7 +10,7 @@ function fakeMission(overrides: Partial<Mission> = {}): Mission {
     id: "mission-1",
     targetStarId: "star-1",
     prompt: "do work",
-    runtime: "codex-cli",
+    runtime: "andromeda-agent",
     role: "implementer",
     sandboxMode: "workspace-write",
     worktreePath: null,

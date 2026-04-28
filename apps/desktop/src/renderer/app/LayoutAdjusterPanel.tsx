@@ -6,7 +6,12 @@ import {
 } from "react";
 
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
-import type { DecorationSettings } from "@andromeda/renderer";
+import {
+  BACKDROP_SETTING_LIMITS,
+  DEFAULT_BACKDROP_SETTINGS,
+  type BackdropSettings,
+  type DecorationSettings
+} from "@andromeda/renderer";
 
 import {
   applyRingCurve,
@@ -24,11 +29,13 @@ const MONO_FONT_STACK = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Conso
 
 const PREVIEW_LOCS: readonly number[] = [1_000, 10_000, 100_000];
 
-type SectionKey = "size" | "ringDistance" | "decorations";
+export type SectionKey = "size" | "ringDistance" | "decorations" | "backdrop";
 
 export interface LayoutAdjusterPanelProps {
   readonly settings: LayoutSettings;
   readonly onChange: (next: LayoutSettings) => void;
+  readonly initialCollapsed?: boolean;
+  readonly initialOpenSection?: SectionKey;
 }
 
 function buildContainerStyle(): CSSProperties {
@@ -360,10 +367,113 @@ function DecorationControls(props: DecorationControlsProps): ReactElement {
   );
 }
 
+interface BackdropControlsProps {
+  readonly backdrop: BackdropSettings;
+  readonly onChange: (next: BackdropSettings) => void;
+}
+
+const BACKDROP_FIELDS: ReadonlyArray<{
+  readonly key: Exclude<keyof BackdropSettings, "enabled">;
+  readonly label: string;
+  readonly step: number;
+  readonly min?: number;
+  readonly max?: number;
+}> = [
+  {
+    key: "starCount",
+    label: "stars",
+    step: 1,
+    min: BACKDROP_SETTING_LIMITS.starCount.min,
+    max: BACKDROP_SETTING_LIMITS.starCount.max
+  },
+  {
+    key: "brightness",
+    label: "brightness",
+    step: 0.01,
+    min: BACKDROP_SETTING_LIMITS.brightness.min,
+    max: BACKDROP_SETTING_LIMITS.brightness.max
+  },
+  {
+    key: "accentRatio",
+    label: "accent mix",
+    step: 0.01,
+    min: BACKDROP_SETTING_LIMITS.accentRatio.min,
+    max: BACKDROP_SETTING_LIMITS.accentRatio.max
+  },
+  {
+    key: "accentBrightness",
+    label: "accent glow",
+    step: 0.01,
+    min: BACKDROP_SETTING_LIMITS.accentBrightness.min,
+    max: BACKDROP_SETTING_LIMITS.accentBrightness.max
+  },
+  {
+    key: "distancePadding",
+    label: "distance pad",
+    step: 10,
+    min: BACKDROP_SETTING_LIMITS.distancePadding.min,
+    max: BACKDROP_SETTING_LIMITS.distancePadding.max
+  },
+  {
+    key: "depthMultiplier",
+    label: "depth",
+    step: 0.05,
+    min: BACKDROP_SETTING_LIMITS.depthMultiplier.min,
+    max: BACKDROP_SETTING_LIMITS.depthMultiplier.max
+  },
+  {
+    key: "parallaxStrength",
+    label: "parallax",
+    step: 0.01,
+    min: BACKDROP_SETTING_LIMITS.parallaxStrength.min,
+    max: BACKDROP_SETTING_LIMITS.parallaxStrength.max
+  },
+  { key: "seed", label: "seed", step: 1 }
+];
+
+function BackdropControls(props: BackdropControlsProps): ReactElement {
+  const { backdrop, onChange } = props;
+  return (
+    <>
+      <label style={buildRowStyle()}>
+        <span style={buildLabelStyle()}>enabled</span>
+        <input
+          data-control="backdrop-enabled"
+          type="checkbox"
+          checked={backdrop.enabled}
+          onChange={(event) => {
+            onChange({ ...backdrop, enabled: event.target.checked });
+          }}
+        />
+      </label>
+      {BACKDROP_FIELDS.map((field) => (
+        <div key={field.key} style={buildRowStyle()}>
+          <span style={buildLabelStyle()}>{field.label}</span>
+          <input
+            data-control={`backdrop-${field.key}`}
+            type="number"
+            step={field.step}
+            {...(field.min !== undefined ? { min: field.min } : {})}
+            {...(field.max !== undefined ? { max: field.max } : {})}
+            style={buildInputStyle()}
+            value={formatNumberInput(backdrop[field.key])}
+            onChange={(event) => {
+              onChange({
+                ...backdrop,
+                [field.key]: Number(event.target.value)
+              });
+            }}
+          />
+        </div>
+      ))}
+    </>
+  );
+}
+
 export function LayoutAdjusterPanel(props: LayoutAdjusterPanelProps): ReactElement {
   const { settings, onChange } = props;
-  const [collapsed, setCollapsed] = useState<boolean>(true);
-  const [openSection, setOpenSection] = useState<SectionKey>("size");
+  const [collapsed, setCollapsed] = useState<boolean>(props.initialCollapsed ?? true);
+  const [openSection, setOpenSection] = useState<SectionKey>(props.initialOpenSection ?? "size");
 
   const updateSize = useCallback((nextSize: AxisSettings) => {
     onChange({ ...settings, size: nextSize });
@@ -377,6 +487,10 @@ export function LayoutAdjusterPanel(props: LayoutAdjusterPanelProps): ReactEleme
     onChange({ ...settings, decorations: nextDecorations });
   }, [onChange, settings]);
 
+  const updateBackdrop = useCallback((nextBackdrop: BackdropSettings) => {
+    onChange({ ...settings, backdrop: nextBackdrop });
+  }, [onChange, settings]);
+
   const resetSize = useCallback(() => {
     onChange({ ...settings, size: DEFAULT_LAYOUT_SETTINGS.size });
   }, [onChange, settings]);
@@ -387,6 +501,10 @@ export function LayoutAdjusterPanel(props: LayoutAdjusterPanelProps): ReactEleme
 
   const resetDecorations = useCallback(() => {
     onChange({ ...settings, decorations: DEFAULT_LAYOUT_SETTINGS.decorations });
+  }, [onChange, settings]);
+
+  const resetBackdrop = useCallback(() => {
+    onChange({ ...settings, backdrop: DEFAULT_BACKDROP_SETTINGS });
   }, [onChange, settings]);
 
   if (collapsed) {
@@ -481,7 +599,7 @@ export function LayoutAdjusterPanel(props: LayoutAdjusterPanelProps): ReactEleme
         data-section="decorations"
         aria-expanded={openSection === "decorations"}
         style={buildSectionHeaderStyle(openSection === "decorations")}
-        onClick={() => setOpenSection(openSection === "decorations" ? "size" : "decorations")}
+        onClick={() => setOpenSection(openSection === "decorations" ? "backdrop" : "decorations")}
       >
         <span>decorations</span>
         <span aria-hidden="true">{openSection === "decorations" ? "−" : "+"}</span>
@@ -497,6 +615,32 @@ export function LayoutAdjusterPanel(props: LayoutAdjusterPanelProps): ReactEleme
             data-control="reset-decorations"
             style={buildResetButtonStyle()}
             onClick={resetDecorations}
+          >
+            reset
+          </button>
+        </div>
+      ) : null}
+      <button
+        type="button"
+        data-section="backdrop"
+        aria-expanded={openSection === "backdrop"}
+        style={buildSectionHeaderStyle(openSection === "backdrop")}
+        onClick={() => setOpenSection(openSection === "backdrop" ? "size" : "backdrop")}
+      >
+        <span>backdrop</span>
+        <span aria-hidden="true">{openSection === "backdrop" ? "-" : "+"}</span>
+      </button>
+      {openSection === "backdrop" ? (
+        <div style={buildSectionBodyStyle()}>
+          <BackdropControls
+            backdrop={settings.backdrop}
+            onChange={updateBackdrop}
+          />
+          <button
+            type="button"
+            data-control="reset-backdrop"
+            style={buildResetButtonStyle()}
+            onClick={resetBackdrop}
           >
             reset
           </button>

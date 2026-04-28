@@ -203,8 +203,7 @@ describe("DefaultProjectStarRealm.dispose", () => {
 
 describe("realms barrel exports", () => {
   it("does not re-export the deleted *NotImplemented realm shells", () => {
-    // Round 5 Track J deleted these legacy shells once Default* implementations
-    // landed; guard against accidental reintroduction via re-export.
+    // Guard against accidental reintroduction via re-export.
     const exported = Object.keys(realmsBarrel);
     expect(exported).not.toContain("AgentHomeRealmNotImplemented");
     expect(exported).not.toContain("ProjectStarRealmNotImplemented");

@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import type { AndromedaEvent, Mission, WorkerRole } from "@andromeda/shared/domain/types";
 
 /**
- * Collaboration patterns mined from the legacy `agent-bridge` project. Each
- * mode runs as a `CollaborationOrchestrator` implementation in this folder.
+ * Collaboration patterns run as `CollaborationOrchestrator`
+ * implementations in this folder.
  *
  * - `pair`: two workers cooperating with explicit driver/navigator roles.
  * - `adversarial-review`: proposer/critic alternation for high-rigor changes.

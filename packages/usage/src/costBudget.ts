@@ -3,9 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { UsageRollup, UsageRollupKey } from "./types";
 
 // ---------------------------------------------------------------------------
-// Legacy scaffolded surface (consumed via `index.ts`). Kept for back-compat
-// with renderer observatory wiring; the new spec-shaped service below is the
-// preferred surface for Phase 6 onwards.
+// Simple budget evaluator surface consumed by the observatory wiring.
 // ---------------------------------------------------------------------------
 
 export type CostBudgetScope = "project" | "mission" | "daily-global";
@@ -42,9 +40,8 @@ export interface CostBudgetEvaluator {
 
 export class DefaultCostBudgetEvaluator implements CostBudgetEvaluator {
   public evaluate(rollup: UsageRollup, budget: CostBudget): BudgetEvaluation {
-    // The legacy surface compares the rollup cost against whichever cap is
-    // configured. Daily cap takes precedence over monthly when both are set
-    // (renderer should pick the right rollup window before calling).
+    // Daily cap takes precedence over monthly when both are set. Renderer
+    // callers should pick the matching rollup window before calling.
     const cap = budget.dailyCapUsd ?? budget.monthlyCapUsd;
     if (cap === null || cap <= 0) {
       return { withinBudget: true, pctConsumed: 0, alertLevel: "ok" };

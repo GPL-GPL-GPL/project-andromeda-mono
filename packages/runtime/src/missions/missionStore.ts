@@ -7,8 +7,8 @@ import type { Mission, MissionStatus, WorkerRole, WorkerRuntime } from "@androme
  *
  * `running -> awaiting` is the SDK-backed parked-between-turns terminus:
  * the model emitted `end_turn` and the agent waits at the planet for a
- * follow-up. `running -> complete` is retained for legacy one-shot CLI
- * adapters (codex, openai) that auto-promote on subprocess exit.
+ * follow-up. `running -> complete` remains valid for explicit mission
+ * completion and recovery paths.
  *
  * The "ship orbits until the user explicitly says complete" guarantee for
  * SDK missions is enforced at the *adapter* layer (the SDK adapter picks

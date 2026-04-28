@@ -18,7 +18,6 @@ import type {
   Mission,
   MissionAuditEntry,
   MissionStatus,
-  WorkerRuntime,
   WorkerUnit
 } from "@andromeda/shared/domain/types";
 import {
@@ -321,7 +320,6 @@ export class MissionIpc {
       const watcher = this.watchStream(
         runningMission.id,
         worker.id,
-        runningMission.runtime,
         stream
       ).catch((error) => {
         console.error(
@@ -818,6 +816,7 @@ export class MissionIpc {
           insertions: summary.insertions,
           deletions: summary.deletions,
           changedFiles: summary.changedFiles,
+          pendingWorktreeFiles: summary.pendingWorktreeFiles,
           projectHasUncommittedChanges: summary.projectHasUncommittedChanges,
           worktreeHasUncommittedChanges: summary.worktreeHasUncommittedChanges
         }
@@ -1038,10 +1037,8 @@ export class MissionIpc {
   private async watchStream(
     missionId: string,
     workerId: string,
-    runtime: WorkerRuntime,
     stream: AsyncIterable<AndromedaEvent>
   ): Promise<void> {
-    const isAgentRuntime = runtime === "andromeda-agent";
     let sawBlocker = false;
     try {
       for await (const event of stream) {
@@ -1058,11 +1055,10 @@ export class MissionIpc {
           sawBlocker = true;
         }
 
-        // Andromeda Agent SDK runtime emits per-turn markers in its event
-        // stream so the orchestrator can transition the mission state without
-        // tearing down the long-lived session. Other runtimes' streams end
-        // on subprocess exit and rely on the post-loop transition below.
-        if (isAgentRuntime && event.payload[ANDROMEDA_TURN_END_MARKER] === true) {
+        // Andromeda Agent SDK emits per-turn markers in its event stream so
+        // the orchestrator can transition the mission state without tearing
+        // down the long-lived session.
+        if (event.payload[ANDROMEDA_TURN_END_MARKER] === true) {
           const fresh = await this.deps.missionStore.get(missionId);
           if (fresh === null) continue;
           if (event.kind === "blocker") {
@@ -1076,7 +1072,7 @@ export class MissionIpc {
         // Session-closed marker is informational; the explicit
         // mission.complete handler is responsible for the terminal
         // transition. We don't act on it here.
-        if (isAgentRuntime && event.payload[ANDROMEDA_SESSION_CLOSED_MARKER] === true) {
+        if (event.payload[ANDROMEDA_SESSION_CLOSED_MARKER] === true) {
           // No-op: handleComplete already transitioned + cleared workerId.
         }
       }
@@ -1086,7 +1082,7 @@ export class MissionIpc {
         if (fresh.status === "running" || fresh.status === "awaiting" || fresh.status === "reviewing") {
           await this.deps.missionStore.transition(missionId, "blocked");
         }
-      } else if (isAgentRuntime) {
+      } else {
         // Andromeda Agent SDK: stream end is NOT a signal to complete the
         // mission. The session may have rested between turns or the adapter
         // may have closed via explicit user action — either way, the user
@@ -1098,12 +1094,6 @@ export class MissionIpc {
           await this.deps.missionStore.transition(missionId, "awaiting");
         }
         // awaiting / reviewing / complete / cancelled / blocked all stay.
-      } else if (fresh.status === "running" || fresh.status === "awaiting" || fresh.status === "reviewing") {
-        // Legacy one-shot runtimes: stream end means subprocess exit, which
-        // means the agent is done. Auto-promote to complete so the UI
-        // clears. (No live legacy adapters today; kept for the day a
-        // future provider's one-shot adapter slots in.)
-        await this.deps.missionStore.transition(missionId, "complete");
       }
     } catch (error) {
       console.error(

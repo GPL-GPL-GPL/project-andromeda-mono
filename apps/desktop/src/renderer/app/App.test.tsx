@@ -10,10 +10,22 @@ import type {
   CatalogRefreshResponsePayload,
   CatalogSetLifecycleResponsePayload
 } from "@andromeda/shared/ipc/catalogChannels";
-import type { RendererDiagnostics } from "@andromeda/shared/domain/types";
+import type {
+  ProjectCatalogEntry,
+  ProjectLifecycleState,
+  RendererDiagnostics
+} from "@andromeda/shared/domain/types";
 
-import { renderFirstRunPhase, renderProbePhase, type ProbeState } from "./App";
+import {
+  buildCatalogProjectSections,
+  removeProjectFromViewInStars,
+  renderFirstRunPhase,
+  renderProbePhase,
+  restoreProjectToViewInStars,
+  type ProbeState
+} from "./App";
 import type { FirstRunCatalogPort } from "./firstRunState";
+import { toProjectStar } from "./toProjectStar";
 
 function noopSceneFactory(): GalaxyScene {
   return {
@@ -23,6 +35,7 @@ function noopSceneFactory(): GalaxyScene {
     setActiveMissions: () => undefined,
     setSelectedStarId: () => undefined,
     setDecorationSettings: () => undefined,
+    setBackdropSettings: () => undefined,
     focusOnStar: () => undefined,
     getState: (): GalaxySceneState => ({
       status: "uninitialized",
@@ -80,6 +93,32 @@ function findByDataComponent(root: ReactElement, value: string): ReactElement | 
     }
   }
   return null;
+}
+
+function makeEntry(id: string, lifecycle: ProjectLifecycleState): ProjectCatalogEntry {
+  return {
+    id,
+    name: id,
+    absolutePath: `/tmp/${id}`,
+    stack: { languages: ["TypeScript"], frameworks: [], packageManagers: [], runtimes: [] },
+    gitState: {
+      branch: null,
+      remoteUrl: null,
+      hasUncommittedChanges: false,
+      aheadBy: 0,
+      behindBy: 0
+    },
+    metrics: {
+      linesOfCode: 100,
+      fileCount: 4,
+      lastScannedAt: "1970-01-01T00:00:00.000Z",
+      linesByLanguage: { TypeScript: 100 }
+    },
+    readmeSummary: null,
+    devActions: [],
+    localUrls: [],
+    lifecycle
+  };
 }
 
 describe("App probe-phase router", () => {
@@ -168,6 +207,44 @@ describe("App probe-phase router", () => {
 
     // It is NOT the loading or failure shell.
     expect(findByDataComponent(tree, "andromeda-probe-loading")).toBeNull();
+  });
+});
+
+describe("catalog project view state", () => {
+  it("marks only the requested project dormant before the scene filter runs", () => {
+    const alpha = toProjectStar(makeEntry("alpha", "selected"));
+    const beta = toProjectStar(makeEntry("beta", "pinned"));
+
+    const next = removeProjectFromViewInStars([alpha, beta], "alpha");
+
+    expect(next[0]?.catalogEntry.lifecycle).toBe("dormant");
+    expect(next[0]?.catalogEntry.id).toBe("alpha");
+    expect(next[1]).toBe(beta);
+  });
+
+  it("restores a dormant project as selected", () => {
+    const alpha = toProjectStar(makeEntry("alpha", "dormant"));
+
+    const next = restoreProjectToViewInStars([alpha], "alpha");
+
+    expect(next[0]?.catalogEntry.lifecycle).toBe("selected");
+  });
+
+  it("hides dormant projects by default and appends them when shown", () => {
+    const alpha = toProjectStar(makeEntry("alpha", "selected"));
+    const beta = toProjectStar(makeEntry("beta", "dormant"));
+    const gamma = toProjectStar(makeEntry("gamma", "pinned"));
+
+    const hidden = buildCatalogProjectSections([alpha, beta, gamma], false);
+    const shown = buildCatalogProjectSections([alpha, beta, gamma], true);
+
+    expect(hidden.visibleStars.map((star) => star.catalogEntry.id)).toEqual(["alpha", "gamma"]);
+    expect(hidden.dormantStars.map((star) => star.catalogEntry.id)).toEqual(["beta"]);
+    expect(shown.visibleStars.map((star) => star.catalogEntry.id)).toEqual([
+      "alpha",
+      "gamma",
+      "beta"
+    ]);
   });
 });
 

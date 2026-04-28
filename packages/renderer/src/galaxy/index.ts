@@ -37,6 +37,13 @@ export {
 export { ThreeMaterialRecipeAdapter, type ShaderUniformValue } from "./materialAdapter";
 
 export { DEFAULT_DECORATION_SETTINGS, type DecorationSettings } from "./decorationSettings";
+export {
+  BACKDROP_SETTING_LIMITS,
+  DEFAULT_BACKDROP_SETTINGS,
+  mergeBackdropSettings,
+  normalizeBackdropSettings,
+  type BackdropSettings
+} from "./backdropSettings";
 
 export * from "./realms";
 export * from "./overlays";

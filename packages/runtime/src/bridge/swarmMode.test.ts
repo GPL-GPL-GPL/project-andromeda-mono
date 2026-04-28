@@ -28,7 +28,7 @@ class FakeWorktreeManager implements WorktreeManager {
 }
 
 class NoopAdapter implements RuntimeAdapter {
-  public readonly id: WorkerRuntime = "codex-cli";
+  public readonly id: WorkerRuntime = "andromeda-agent";
   private nextId = 0;
   public async detect(): Promise<RuntimeCapabilities | null> {
     return this.describeCapabilities();
@@ -37,7 +37,7 @@ class NoopAdapter implements RuntimeAdapter {
     return {
       id: `w-${++this.nextId}`,
       runtime: this.id,
-      provider: "local",
+      provider: "anthropic",
       role: "implementer",
       status: "running",
       currentMissionId: null,

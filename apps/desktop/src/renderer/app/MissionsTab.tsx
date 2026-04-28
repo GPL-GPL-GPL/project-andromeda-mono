@@ -54,18 +54,8 @@ const SANDBOX_MODES: readonly Mission["sandboxMode"][] = [
   "danger-full-access"
 ];
 
-/**
- * Display labels for every WorkerRuntime value, including the deprecated
- * ones. Mission rows for old missions in the audit log still render with a
- * friendly name; the composer only offers `andromeda-agent` as a spawn
- * target.
- */
 const RUNTIME_LABELS: Readonly<Record<WorkerRuntime, string>> = {
-  "andromeda-agent": "Andromeda Agent",
-  "codex-cli": "Codex CLI (legacy)",
-  "claude-code-cli": "Claude Code CLI (legacy)",
-  "openai-api": "OpenAI API (legacy)",
-  "anthropic-api": "Anthropic API (legacy)"
+  "andromeda-agent": "Andromeda Agent"
 };
 
 function buildPanelStyle(): CSSProperties {
@@ -75,7 +65,6 @@ function buildPanelStyle(): CSSProperties {
     gap: "12px"
   };
 }
-
 function buildLabelStyle(): CSSProperties {
   return {
     color: readDesignTokenValue("appChrome.textSecondary"),
@@ -1054,7 +1043,6 @@ export function MissionsTab(props: MissionsTabProps): ReactElement {
     </div>
   );
 }
-
 /**
  * Detects the worktreeManager's "is not a git repository" failure so the
  * renderer can route to the guided-init affordance instead of a dead-end
@@ -1139,6 +1127,13 @@ interface MergeDiscardPanelProps {
 
 function MergeDiscardPanel(props: MergeDiscardPanelProps): ReactElement {
   const { state, onConfirmMerge, onConfirmDiscard, onClose } = props;
+  const previewFiles =
+    state.kind === "summary"
+      ? [
+          ...state.summary.changedFiles.map((file) => ({ ...file, source: "branch" as const })),
+          ...state.summary.pendingWorktreeFiles.map((file) => ({ ...file, source: "pending" as const }))
+        ]
+      : [];
   const panelStyle: CSSProperties = {
     margin: "6px 0 0 0",
     padding: "10px 12px",
@@ -1175,7 +1170,7 @@ function MergeDiscardPanel(props: MergeDiscardPanelProps): ReactElement {
           </span>
           <span style={{ fontSize: "0.78rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
             From <code style={{ fontFamily: '"JetBrains Mono", ui-monospace, monospace' }}>{state.summary.missionBranch}</code> at <code>{state.summary.headCommitSha.slice(0, 7)}</code>{" "}
-            · {state.summary.changedFiles.length} file(s) ·{" "}
+            · {previewFiles.length} file(s) ·{" "}
             <span style={{ color: readDesignTokenValue("appChrome.statusReadyText") }}>+{state.summary.insertions}</span>{" / "}
             <span style={{ color: readDesignTokenValue("safetyStates.denied") }}>-{state.summary.deletions}</span>
           </span>
@@ -1191,7 +1186,7 @@ function MergeDiscardPanel(props: MergeDiscardPanelProps): ReactElement {
               get lost. Click <strong>Open</strong> to inspect what's pending if you want to review.
             </div>
           ) : null}
-          {state.summary.changedFiles.length > 0 ? (
+          {previewFiles.length > 0 ? (
             <ul
               style={{
                 listStyle: "none",
@@ -1208,15 +1203,25 @@ function MergeDiscardPanel(props: MergeDiscardPanelProps): ReactElement {
                 fontSize: "0.76rem"
               }}
             >
-              {state.summary.changedFiles.slice(0, 30).map((file) => (
+              {previewFiles.slice(0, 30).map((file) => (
                 <li
-                  key={file.path}
+                  key={`${file.source}:${file.path}`}
                   style={{
                     color: readDesignTokenValue("appChrome.textPrimary"),
                     paddingTop: "1px",
                     paddingBottom: "1px"
                   }}
                 >
+                  {file.source === "pending" ? (
+                    <span
+                      style={{
+                        color: readDesignTokenValue("safetyStates.approvalRequired"),
+                        marginRight: "0.45em"
+                      }}
+                    >
+                      pending
+                    </span>
+                  ) : null}
                   <span
                     style={{
                       display: "inline-block",
@@ -1236,15 +1241,15 @@ function MergeDiscardPanel(props: MergeDiscardPanelProps): ReactElement {
                   {file.path}
                 </li>
               ))}
-              {state.summary.changedFiles.length > 30 ? (
+              {previewFiles.length > 30 ? (
                 <li style={{ color: readDesignTokenValue("appChrome.textSecondary"), fontStyle: "italic" }}>
-                  ... and {state.summary.changedFiles.length - 30} more
+                  ... and {previewFiles.length - 30} more
                 </li>
               ) : null}
             </ul>
           ) : (
             <span style={{ fontSize: "0.78rem", color: readDesignTokenValue("appChrome.textSecondary") }}>
-              No file changes between project HEAD and the mission branch.
+              No file changes between project HEAD, the mission branch, or the pending worktree state.
             </span>
           )}
           <div style={{ display: "flex", gap: "8px" }}>

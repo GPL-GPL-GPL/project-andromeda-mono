@@ -41,7 +41,8 @@ export class LocalDeterministicEmbeddingProvider implements EmbeddingProvider {
         out.push(this.embedOne(text));
       } catch (error) {
         // Surface offline/hash failures with full traceback per backend logging
-        // rule. This provider does not retry — production OpenAI provider will.
+        // rule. This provider is deterministic and local, so retrying would
+        // only repeat the same failure.
         console.error(
           "LocalDeterministicEmbeddingProvider.embed failed for input",
           { textLength: text.length },
@@ -130,24 +131,3 @@ export class LocalDeterministicEmbeddingProvider implements EmbeddingProvider {
  */
 export const LocalEmbeddingProvider = LocalDeterministicEmbeddingProvider;
 export type LocalEmbeddingProvider = LocalDeterministicEmbeddingProvider;
-
-/**
- * Stubbed OpenAI provider. Round 4 will fill in `text-embedding-3-small` via
- * the OpenAI SDK with retry + offline detection. The shape mirrors the
- * production swap (returns `null` on offline failure inside the wrapping
- * caller; throws here so unintentional usage is loud).
- */
-export class OpenAIEmbeddingProvider implements EmbeddingProvider {
-  public readonly id: string = "openai-embeddings";
-
-  public async embed(_texts: readonly string[]): Promise<readonly EmbeddingVector[]> {
-    // Round 4 will:
-    //   - read the API key from secret storage
-    //   - call the embeddings endpoint with batched input
-    //   - retry on 429/5xx with exponential backoff
-    //   - return null (caller-side) when the network is unreachable
-    throw new Error(
-      "OpenAIEmbeddingProvider.embed not implemented: pending Round 4 SDK wiring"
-    );
-  }
-}

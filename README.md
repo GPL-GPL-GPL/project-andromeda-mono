@@ -14,7 +14,7 @@ andromeda-mono/
     renderer/            Phase 2 — WebGL2 galaxy renderer, realms, overlays, minimap
     runtime/             Phase 3+4 — runtime adapters, missions, sandbox, safety, audit, bridge
     memory/              Phase 5 — memory graph, embeddings, vector store, compaction
-    usage/               Phase 6 — Claude/Codex/API usage importers, observatory
+    usage/               Phase 6 - SDK usage store, rollups, observatory
   docs/
     master-plan.md       Canonical product spec (WebGL2 renderer)
     adr/                 Architecture Decision Records

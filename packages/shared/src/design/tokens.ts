@@ -225,6 +225,24 @@ export const andromedaDesignTokens = {
       role: "signal-10",
       description: "Memory graph freshness field."
     },
+    skyboxVoid: {
+      kind: "color",
+      value: "#000000",
+      role: "base-60",
+      description: "True-black skybox void behind generated backdrop stars."
+    },
+    skyboxStar: {
+      kind: "color",
+      value: "#A8B8C2",
+      role: "support-30",
+      description: "Crisp base star pixel color for the skybox texture."
+    },
+    skyboxAccentStar: {
+      kind: "color",
+      value: "#8CE7D6",
+      role: "signal-10",
+      description: "Sparse accent star pixel color for the skybox texture."
+    },
     backgroundNebula: {
       kind: "color",
       value: "#1B2430",
@@ -279,23 +297,11 @@ export const andromedaDesignTokens = {
     }
   },
   runtimeIdentity: {
-    codexWorker: {
-      kind: "color",
-      value: "#44D1BF",
-      role: "signal-10",
-      description: "Codex worker identity signal."
-    },
-    claudeWorker: {
+    andromedaAgent: {
       kind: "color",
       value: "#D7905E",
       role: "signal-10",
-      description: "Claude worker identity signal."
-    },
-    apiWorker: {
-      kind: "color",
-      value: "#7D9CE8",
-      role: "signal-10",
-      description: "API worker identity signal."
+      description: "Andromeda agent identity signal."
     }
   },
   safetyStates: {

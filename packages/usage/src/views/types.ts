@@ -24,7 +24,7 @@ export interface HeatThresholds {
 
 /**
  * Default escalation points for the star heat overlay and cost trace charts.
- * Tunable later (per-user historical percentile vs. absolute USD is an open
+ * Tunable later (per-user percentile vs. absolute USD is an open
  * question tracked in the phase doc).
  */
 export const heatThresholds: HeatThresholds = {

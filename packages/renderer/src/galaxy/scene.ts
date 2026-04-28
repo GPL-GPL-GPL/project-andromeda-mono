@@ -12,8 +12,6 @@ import {
   MeshBasicMaterial,
   OctahedronGeometry,
   PerspectiveCamera,
-  Points,
-  PointsMaterial,
   Raycaster,
   RingGeometry,
   Scene,
@@ -21,6 +19,7 @@ import {
   Vector3,
   WebGLRenderer,
   type BufferGeometry,
+  type CanvasTexture,
   type Material
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -34,7 +33,19 @@ import {
   type InstancedRecipeMaterialFactory
 } from "../materials/instancedRecipeMaterial";
 
+import {
+  DEFAULT_BACKDROP_SETTINGS,
+  normalizeBackdropSettings,
+  type BackdropSettings
+} from "./backdropSettings";
 import { DEFAULT_DECORATION_SETTINGS, type DecorationSettings } from "./decorationSettings";
+import {
+  calculateSkyboxPosition,
+  calculateSkyboxRadius,
+  backdropTextureKey,
+  createSkyboxMesh,
+  createSkyboxTexture
+} from "./skyboxBackdrop";
 
 export type GalaxySceneStatus =
   | "uninitialized"
@@ -114,6 +125,7 @@ export interface GalaxyScene {
    * current settings.
    */
   setDecorationSettings(settings: DecorationSettings): void;
+  setBackdropSettings(settings: BackdropSettings): void;
   /**
    * Smoothly orbit the camera to focus on a star. Distance from the target
    * is computed so the apparent angular size of every star (radius / distance)
@@ -141,14 +153,12 @@ const defaultCameraZ = 320;
 const STAR_INSTANCE_INITIAL_CAPACITY = 64;
 const STAR_INSTANCE_GROWTH_FACTOR = 2;
 const RETIRED_INSTANCE_SCALE = 0;
-const BACKGROUND_STAR_COUNT = 2400;
-const BACKGROUND_FAR_RADIUS = 1800;
-const BACKGROUND_NEAR_RADIUS = 600;
 const AGENT_HOME_RADIUS = 18;
 const AGENT_HOME_HALO_RADIUS = 36;
 const SCROLL_ZOOM_STEP = 18;
 const SCROLL_ZOOM_MIN_Z = 80;
 const SCROLL_ZOOM_MAX_Z = 900;
+const SKYBOX_MAX_RADIUS = defaultPerspectiveFar * 0.72;
 
 interface DisposableMaterial {
   dispose(): void;
@@ -222,9 +232,7 @@ interface MissionShipRecord {
 
 /**
  * Map a `WorkerRuntime` to the design-token path that paints its agent
- * ship. Both API runtimes (`openai-api` / `anthropic-api`) share the
- * `apiWorker` token — that's a documented existing limitation in the
- * runtimeIdentity tree (HANDOFF #9).
+ * ship.
  */
 // ---- Flight-path constants -------------------------------------------------
 // Each ship goes home -> planet (outbound) -> orbits -> planet -> home (returning).
@@ -253,13 +261,7 @@ function easeInCubic(t: number): number {
 function runtimeIdentityTokenPath(runtime: WorkerRuntime): string {
   switch (runtime) {
     case "andromeda-agent":
-    case "claude-code-cli":
-      return "runtimeIdentity.claudeWorker";
-    case "codex-cli":
-      return "runtimeIdentity.codexWorker";
-    case "openai-api":
-    case "anthropic-api":
-      return "runtimeIdentity.apiWorker";
+      return "runtimeIdentity.andromedaAgent";
   }
 }
 
@@ -281,9 +283,11 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private starCapacity = 0;
   private starHighWaterMark = 0;
 
-  private backgroundStars: Points | null = null;
-  private backgroundStarMaterial: PointsMaterial | null = null;
-  private backgroundStarGeometry: ThreeBufferGeometry | null = null;
+  private skyboxMesh: Mesh | null = null;
+  private skyboxMaterial: MeshBasicMaterial | null = null;
+  private skyboxGeometry: BufferGeometry | null = null;
+  private skyboxTexture: CanvasTexture | null = null;
+  private skyboxTextureKey: string | null = null;
   private agentHomeCore: Mesh | null = null;
   private agentHomeHalo: Mesh | null = null;
   private agentHomeGroup: Mesh[] = [];
@@ -308,6 +312,8 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private onStarLabelsUpdated: ((labels: readonly StarLabelPosition[]) => void) | null = null;
   private focusAnimation: { targetEnd: Vector3; cameraEnd: Vector3 } | null = null;
   private decorationSettings: DecorationSettings = DEFAULT_DECORATION_SETTINGS;
+  private backdropSettings: BackdropSettings = DEFAULT_BACKDROP_SETTINGS;
+  private skyboxRadius = 0;
 
   public constructor(
     instancedMaterialFactory: InstancedRecipeMaterialFactory = new DefaultInstancedRecipeMaterialFactory()
@@ -318,6 +324,29 @@ export class DefaultGalaxyScene implements GalaxyScene {
   public setDecorationSettings(settings: DecorationSettings): void {
     this.decorationSettings = settings;
     this.applyDecorationSettingsToExistingVisuals();
+  }
+
+  public setBackdropSettings(settings: BackdropSettings): void {
+    const previousSettings = this.backdropSettings;
+    this.backdropSettings = normalizeBackdropSettings(settings);
+    this.updateSkyboxTexture(previousSettings);
+    this.updateSkyboxRadius();
+    this.updateSkyboxTransform();
+    this.updateActiveRealms();
+  }
+
+  private currentActiveRealms(): readonly string[] {
+    return this.backdropSettings.enabled ? ["agent-home", "skybox-backdrop"] : ["agent-home"];
+  }
+
+  private updateActiveRealms(): void {
+    if (this.state.status !== "mounted" && this.state.status !== "ready") {
+      return;
+    }
+    this.state = {
+      ...this.state,
+      activeRealms: this.currentActiveRealms()
+    };
   }
 
   private applyDecorationSettingsToExistingVisuals(): void {
@@ -406,7 +435,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       renderer.setSize(initialWidth, initialHeight, false);
 
       const scene = new Scene();
-      const sceneBackground = new Color(readDesignTokenValue("appChrome.shellSurface"));
+      const sceneBackground = new Color(readDesignTokenValue("galaxyRealms.skyboxVoid"));
       scene.background = sceneBackground;
       this.scene = scene;
 
@@ -420,7 +449,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       camera.lookAt(0, 0, 0);
       this.camera = camera;
 
-      this.installBackgroundStarfield(scene);
+      this.installSkyboxBackdrop(scene);
       this.installAgentHome(scene);
       this.installAmbientLighting(scene);
       this.installOrbitControls(canvas, camera);
@@ -453,6 +482,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
         if (this.controls !== null) {
           this.controls.update();
         }
+        this.updateSkyboxTransform();
         this.renderFrame();
         this.publishStarLabels();
       });
@@ -466,7 +496,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
         mountedCanvasId: canvasId,
         lastFrameAt: new Date().toISOString(),
         instancedStarCount: 0,
-        activeRealms: ["agent-home", "background-starfield"],
+        activeRealms: this.currentActiveRealms(),
         lastError: null
       };
     } catch (error) {
@@ -554,6 +584,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
 
     // Push transforms into the instanced buffer.
     this.writeInstanceTransforms();
+    this.updateSkyboxRadius();
 
     this.state = {
       ...this.state,
@@ -1246,59 +1277,110 @@ export class DefaultGalaxyScene implements GalaxyScene {
     };
   }
 
-  private installBackgroundStarfield(scene: Scene): void {
-    const positions = new Float32Array(BACKGROUND_STAR_COUNT * 3);
-    const colors = new Float32Array(BACKGROUND_STAR_COUNT * 3);
-    const cool = new Color(readDesignTokenValue("galaxyRealms.backgroundNebula"));
-    const warm = new Color(readDesignTokenValue("galaxyRealms.agentHomeHalo"));
+  private installSkyboxBackdrop(scene: Scene): void {
+    const texture = createSkyboxTexture(this.backdropSettings);
+    if (texture === null) {
+      return;
+    }
+    const backdrop = createSkyboxMesh(texture);
+    scene.add(backdrop.mesh);
 
-    for (let i = 0; i < BACKGROUND_STAR_COUNT; i += 1) {
-      // Random point in a spherical shell between near and far radii (uniform-ish).
-      const u = Math.random();
-      const v = Math.random();
-      const theta = 2 * Math.PI * u;
-      const phi = Math.acos(2 * v - 1);
-      const radius = BACKGROUND_NEAR_RADIUS + Math.random() * (BACKGROUND_FAR_RADIUS - BACKGROUND_NEAR_RADIUS);
+    this.skyboxMesh = backdrop.mesh;
+    this.skyboxMaterial = backdrop.material;
+    this.skyboxGeometry = backdrop.geometry;
+    this.skyboxTexture = texture;
+    this.skyboxTextureKey = backdropTextureKey(this.backdropSettings);
+    this.updateSkyboxRadius();
+    this.updateSkyboxTransform();
+    this.applySkyboxVisibility();
+  }
 
-      const x = radius * Math.sin(phi) * Math.cos(theta);
-      const y = radius * Math.sin(phi) * Math.sin(theta);
-      const z = radius * Math.cos(phi);
-
-      const offset = i * 3;
-      positions[offset] = x;
-      positions[offset + 1] = y;
-      positions[offset + 2] = z;
-
-      // Blend between two tokenized hues so the field doesn't feel monochrome.
-      const blend = Math.random();
-      const r = cool.r + (warm.r - cool.r) * blend;
-      const g = cool.g + (warm.g - cool.g) * blend;
-      const b = cool.b + (warm.b - cool.b) * blend;
-      const intensity = 0.4 + Math.random() * 0.6;
-      colors[offset] = r * intensity;
-      colors[offset + 1] = g * intensity;
-      colors[offset + 2] = b * intensity;
+  private updateSkyboxTexture(previousSettings?: BackdropSettings): void {
+    const material = this.skyboxMaterial;
+    if (material === null) {
+      return;
+    }
+    const nextKey = backdropTextureKey(this.backdropSettings);
+    const previousKey =
+      previousSettings === undefined ? this.skyboxTextureKey : backdropTextureKey(previousSettings);
+    if (nextKey === previousKey && this.skyboxTexture !== null) {
+      this.applySkyboxVisibility();
+      return;
     }
 
-    const geometry = new ThreeBufferGeometry();
-    geometry.setAttribute("position", new BufferAttribute(positions, 3));
-    geometry.setAttribute("color", new BufferAttribute(colors, 3));
+    const texture = createSkyboxTexture(this.backdropSettings);
+    if (texture === null) {
+      this.applySkyboxVisibility();
+      return;
+    }
+    if (this.skyboxTexture !== null) {
+      this.skyboxTexture.dispose();
+    }
+    material.map = texture;
+    material.needsUpdate = true;
+    this.skyboxTexture = texture;
+    this.skyboxTextureKey = nextKey;
+    this.applySkyboxVisibility();
+  }
 
-    const material = new PointsMaterial({
-      size: 1.1,
-      sizeAttenuation: true,
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false
-    });
+  private updateSkyboxRadius(): void {
+    const mesh = this.skyboxMesh;
+    if (mesh === null) {
+      return;
+    }
+    let furthestProjectDistance = 0;
+    for (const record of this.starRecords.values()) {
+      const distance = Math.sqrt(
+        record.star.position.x * record.star.position.x +
+        record.star.position.y * record.star.position.y +
+        record.star.position.z * record.star.position.z
+      ) + Math.max(0, record.star.radius);
+      if (distance > furthestProjectDistance) {
+        furthestProjectDistance = distance;
+      }
+    }
+    this.skyboxRadius = calculateSkyboxRadius(
+      furthestProjectDistance,
+      this.backdropSettings,
+      SKYBOX_MAX_RADIUS
+    );
+    mesh.scale.setScalar(this.skyboxRadius);
+  }
 
-    const points = new Points(geometry, material);
-    scene.add(points);
+  private updateSkyboxTransform(): void {
+    const mesh = this.skyboxMesh;
+    const camera = this.camera;
+    if (mesh === null || camera === null) {
+      return;
+    }
+    mesh.position.copy(calculateSkyboxPosition(camera.position, this.backdropSettings));
+  }
 
-    this.backgroundStars = points;
-    this.backgroundStarMaterial = material;
-    this.backgroundStarGeometry = geometry;
+  private applySkyboxVisibility(): void {
+    if (this.skyboxMesh !== null) {
+      this.skyboxMesh.visible = this.backdropSettings.enabled;
+    }
+  }
+
+  private disposeSkyboxBackdrop(): void {
+    if (this.skyboxMesh !== null) {
+      this.skyboxMesh.removeFromParent();
+      this.skyboxMesh = null;
+    }
+    if (this.skyboxGeometry !== null) {
+      disposeGeometry(this.skyboxGeometry);
+      this.skyboxGeometry = null;
+    }
+    if (this.skyboxMaterial !== null) {
+      disposeMaterial(this.skyboxMaterial);
+      this.skyboxMaterial = null;
+    }
+    if (this.skyboxTexture !== null) {
+      this.skyboxTexture.dispose();
+      this.skyboxTexture = null;
+    }
+    this.skyboxTextureKey = null;
+    this.skyboxRadius = 0;
   }
 
   private installAgentHome(scene: Scene): void {
@@ -1659,18 +1741,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.onStarLabelsUpdated = null;
     this.focusAnimation = null;
 
-    if (this.backgroundStars !== null) {
-      this.backgroundStars.removeFromParent();
-      this.backgroundStars = null;
-    }
-    if (this.backgroundStarGeometry !== null) {
-      disposeGeometry(this.backgroundStarGeometry);
-      this.backgroundStarGeometry = null;
-    }
-    if (this.backgroundStarMaterial !== null) {
-      disposeMaterial(this.backgroundStarMaterial);
-      this.backgroundStarMaterial = null;
-    }
+    this.disposeSkyboxBackdrop();
     for (const realmMesh of this.agentHomeGroup) {
       realmMesh.removeFromParent();
       disposeGeometry(realmMesh.geometry);

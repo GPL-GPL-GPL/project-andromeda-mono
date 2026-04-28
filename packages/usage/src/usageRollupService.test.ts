@@ -5,8 +5,8 @@ import type { UsageEvent, UsageRollupKey } from "./types";
 
 function buildEvent(overrides: Partial<UsageEvent> & Pick<UsageEvent, "id">): UsageEvent {
   return {
-    kind: "claude-message",
-    runtime: "claude-code-cli",
+    kind: "sdk-turn",
+    runtime: "andromeda-agent",
     provider: "anthropic",
     missionId: null,
     projectId: null,
@@ -30,7 +30,6 @@ describe("InMemoryUsageRollupService.rollup — group-by keys", () => {
       id: "e1",
       missionId: "m1",
       projectId: "p1",
-      runtime: "claude-code-cli",
       provider: "anthropic",
       model: "claude-opus-4-7",
       occurredAt: "2026-04-25T08:00:00.000Z",
@@ -44,7 +43,6 @@ describe("InMemoryUsageRollupService.rollup — group-by keys", () => {
       id: "e2",
       missionId: "m1",
       projectId: "p1",
-      runtime: "claude-code-cli",
       provider: "anthropic",
       model: "claude-opus-4-7",
       occurredAt: "2026-04-25T18:00:00.000Z",
@@ -58,9 +56,9 @@ describe("InMemoryUsageRollupService.rollup — group-by keys", () => {
       id: "e3",
       missionId: "m2",
       projectId: "p2",
-      runtime: "openai-api",
-      provider: "openai",
-      model: "gpt-5",
+      runtime: "andromeda-agent",
+      provider: "anthropic",
+      model: "claude-haiku-4-5",
       occurredAt: "2026-04-26T09:30:00.000Z",
       inputTokens: 400,
       outputTokens: 100,
@@ -70,8 +68,8 @@ describe("InMemoryUsageRollupService.rollup — group-by keys", () => {
       id: "e4",
       missionId: null, // unattributed — should be skipped by default
       projectId: null,
-      runtime: "openai-api",
-      provider: "openai",
+      runtime: "andromeda-agent",
+      provider: "anthropic",
       model: null,
       occurredAt: "2026-04-26T10:00:00.000Z",
       inputTokens: 50,
@@ -114,23 +112,21 @@ describe("InMemoryUsageRollupService.rollup — group-by keys", () => {
 
   it("groups by runtime", () => {
     const result = service.rollup({ events, groupBy: "runtime" });
-    expect(result.map((r) => r.dimension)).toEqual(["claude-code-cli", "openai-api"]);
-    const cli = result.find((r) => r.dimension === "claude-code-cli");
-    const api = result.find((r) => r.dimension === "openai-api");
-    expect(cli?.eventCount).toBe(2);
-    expect(api?.eventCount).toBe(2);
-    // null cost should sum as 0 alongside the 0.5 from e3.
-    expect(api?.costUsd).toBeCloseTo(0.5, 6);
+    expect(result.map((r) => r.dimension)).toEqual(["andromeda-agent"]);
+    const runtime = result.find((r) => r.dimension === "andromeda-agent");
+    expect(runtime?.eventCount).toBe(4);
+    // null cost should sum as 0 alongside explicit event costs.
+    expect(runtime?.costUsd).toBeCloseTo(4.25, 6);
   });
 
   it("groups by provider", () => {
     const result = service.rollup({ events, groupBy: "provider" });
-    expect(result.map((r) => r.dimension)).toEqual(["anthropic", "openai"]);
+    expect(result.map((r) => r.dimension)).toEqual(["anthropic"]);
   });
 
   it("groups by model and skips null model by default", () => {
     const result = service.rollup({ events, groupBy: "model" });
-    expect(result.map((r) => r.dimension)).toEqual(["claude-opus-4-7", "gpt-5"]);
+    expect(result.map((r) => r.dimension)).toEqual(["claude-haiku-4-5", "claude-opus-4-7"]);
     expect(result.find((r) => r.dimension === "claude-opus-4-7")?.eventCount).toBe(2);
   });
 

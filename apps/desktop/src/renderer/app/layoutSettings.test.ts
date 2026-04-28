@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_DECORATION_SETTINGS } from "@andromeda/renderer";
+import { DEFAULT_BACKDROP_SETTINGS, DEFAULT_DECORATION_SETTINGS } from "@andromeda/renderer";
 
 import {
   applyRingCurve,
@@ -46,7 +46,7 @@ function makeStorage(): InMemoryStorage {
 }
 
 describe("rawCurveValue", () => {
-  it("produces approximately the same output across modes for 1k LOC at the legacy multiplier", () => {
+  it("produces approximately the same output across modes for 1k LOC at the default multiplier", () => {
     const targets = ["log10", "log2", "linear", "sqrt", "cbrt"] as const;
     const values = targets.map((mode) => rawCurveValue(1_000, mode, 0.5));
     for (const value of values) {
@@ -70,10 +70,10 @@ describe("rawCurveValue", () => {
 });
 
 describe("applySizeCurve", () => {
-  it("matches the legacy formula at default settings (continuity guarantee)", () => {
+  it("matches the original formula at default settings (continuity guarantee)", () => {
     const radius = applySizeCurve(1500, DEFAULT_LAYOUT_SETTINGS.size);
-    const legacyExpected = Math.log10(1510) * 1.6;
-    expect(radius).toBeCloseTo(legacyExpected, 5);
+    const expected = Math.log10(1510) * 1.6;
+    expect(radius).toBeCloseTo(expected, 5);
   });
 
   it("clamps below min", () => {
@@ -120,7 +120,8 @@ describe("layout settings persistence", () => {
     const tweaked: LayoutSettings = {
       size: { ...DEFAULT_LAYOUT_SETTINGS.size, mode: "linear", max: 30, multiplier: 0.005 },
       ringDistance: { ...DEFAULT_LAYOUT_SETTINGS.ringDistance, mode: "sqrt", max: 600 },
-      decorations: { ...DEFAULT_DECORATION_SETTINGS, haloShellMultiplier: 2.5 }
+      decorations: { ...DEFAULT_DECORATION_SETTINGS, haloShellMultiplier: 2.5 },
+      backdrop: { ...DEFAULT_BACKDROP_SETTINGS, starCount: 1200, parallaxStrength: 0.3 }
     };
     saveLayoutSettings(tweaked);
     const loaded = loadLayoutSettings();
@@ -133,6 +134,8 @@ describe("layout settings persistence", () => {
     expect(loaded.decorations.shipOrbitBaseMultiplier).toBe(
       DEFAULT_DECORATION_SETTINGS.shipOrbitBaseMultiplier
     );
+    expect(loaded.backdrop.starCount).toBe(1200);
+    expect(loaded.backdrop.parallaxStrength).toBe(0.3);
   });
 
   it("falls back to defaults on corrupt JSON", () => {
@@ -151,6 +154,7 @@ describe("layout settings persistence", () => {
     expect(loaded.size.multiplier).toBe(DEFAULT_LAYOUT_SETTINGS.size.multiplier);
     expect(loaded.ringDistance).toEqual(DEFAULT_LAYOUT_SETTINGS.ringDistance);
     expect(loaded.decorations).toEqual(DEFAULT_LAYOUT_SETTINGS.decorations);
+    expect(loaded.backdrop).toEqual(DEFAULT_LAYOUT_SETTINGS.backdrop);
   });
 
   it("rejects unknown curve modes during merge", () => {
@@ -160,5 +164,16 @@ describe("layout settings persistence", () => {
     );
     const loaded = loadLayoutSettings();
     expect(loaded.size.mode).toBe(DEFAULT_LAYOUT_SETTINGS.size.mode);
+  });
+
+  it("merges partial backdrop settings with defaults", () => {
+    storage.setItem(
+      "andromeda-mono.layout.v1",
+      JSON.stringify({ backdrop: { starCount: 1500, parallaxStrength: 9 } })
+    );
+    const loaded = loadLayoutSettings();
+    expect(loaded.backdrop.starCount).toBe(1500);
+    expect(loaded.backdrop.parallaxStrength).toBe(1);
+    expect(loaded.backdrop.brightness).toBe(DEFAULT_BACKDROP_SETTINGS.brightness);
   });
 });

@@ -5,8 +5,8 @@ import type { UsageEvent } from "./types";
 
 function buildEvent(overrides: Partial<UsageEvent> & Pick<UsageEvent, "id">): UsageEvent {
   return {
-    kind: "claude-message",
-    runtime: "claude-code-cli",
+    kind: "sdk-turn",
+    runtime: "andromeda-agent",
     provider: "anthropic",
     missionId: null,
     projectId: null,
@@ -27,15 +27,15 @@ describe("SqliteUsageStore.query", () => {
   it("filters by missionId, projectId, runtime, provider, and model independently", () => {
     const store = new SqliteUsageStore();
     store.addBatch([
-      buildEvent({ id: "a", missionId: "m1", projectId: "p1", runtime: "claude-code-cli", provider: "anthropic", model: "claude-opus-4-7" }),
-      buildEvent({ id: "b", missionId: "m2", projectId: "p1", runtime: "codex-cli", provider: "openai", model: "gpt-4o" }),
-      buildEvent({ id: "c", missionId: "m1", projectId: "p2", runtime: "openai-api", provider: "openai", model: "o1" })
+      buildEvent({ id: "a", missionId: "m1", projectId: "p1", model: "claude-opus-4-7" }),
+      buildEvent({ id: "b", missionId: "m2", projectId: "p1", model: "claude-sonnet-4-6" }),
+      buildEvent({ id: "c", missionId: "m1", projectId: "p2", model: "claude-haiku-4-5" })
     ]);
 
     expect(store.query({ missionId: "m1" }).map((e) => e.id)).toEqual(["a", "c"]);
     expect(store.query({ projectId: "p1" }).map((e) => e.id)).toEqual(["a", "b"]);
-    expect(store.query({ runtime: "codex-cli" }).map((e) => e.id)).toEqual(["b"]);
-    expect(store.query({ provider: "openai" }).map((e) => e.id)).toEqual(["b", "c"]);
+    expect(store.query({ runtime: "andromeda-agent" }).map((e) => e.id)).toEqual(["a", "b", "c"]);
+    expect(store.query({ provider: "anthropic" }).map((e) => e.id)).toEqual(["a", "b", "c"]);
     expect(store.query({ model: "claude-opus-4-7" }).map((e) => e.id)).toEqual(["a"]);
   });
 

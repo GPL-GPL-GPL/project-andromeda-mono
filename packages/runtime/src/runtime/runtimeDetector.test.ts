@@ -12,18 +12,11 @@ import type {
 import { ParallelRuntimeDetector } from "./runtimeDetector";
 import { InMemoryRuntimeRegistry } from "./runtimeRegistry";
 
-const cliCapabilities: RuntimeCapabilities = {
+const agentCapabilities: RuntimeCapabilities = {
   supportsStreaming: true,
   supportsWorktrees: true,
   supportsArtifactCollection: true,
-  supportsCostEstimation: true
-};
-
-const apiCapabilities: RuntimeCapabilities = {
-  supportsStreaming: true,
-  supportsWorktrees: false,
-  supportsArtifactCollection: true,
-  supportsCostEstimation: true
+  supportsCostEstimation: false
 };
 
 class StaticAdapter implements RuntimeAdapter {
@@ -73,27 +66,20 @@ class StaticAdapter implements RuntimeAdapter {
 }
 
 describe("ParallelRuntimeDetector", () => {
-  it("returns one record per registered adapter with a single ISO timestamp", async () => {
+  it("returns one record for the registered Andromeda agent adapter", async () => {
     const registry = new InMemoryRuntimeRegistry();
-    registry.register(new StaticAdapter("codex-cli", cliCapabilities));
-    registry.register(new StaticAdapter("claude-code-cli", null));
-    registry.register(new StaticAdapter("openai-api", apiCapabilities));
-    registry.register(new StaticAdapter("anthropic-api", apiCapabilities));
+    registry.register(new StaticAdapter("andromeda-agent", agentCapabilities));
 
     const detector = new ParallelRuntimeDetector();
     const records = await detector.detectAll(registry);
 
-    expect(records).toHaveLength(4);
+    expect(records).toHaveLength(1);
+    expect(records[0]?.id).toBe("andromeda-agent");
+    expect(records[0]?.capabilities).toEqual(agentCapabilities);
 
-    const ids = records.map((record) => record.id);
-    expect(ids).toEqual(["codex-cli", "claude-code-cli", "openai-api", "anthropic-api"]);
-
-    const timestamps = new Set(records.map((record) => record.detectedAt));
-    expect(timestamps.size).toBe(1);
-
-    const onlyTimestamp = records[0]?.detectedAt ?? "";
-    expect(() => new Date(onlyTimestamp).toISOString()).not.toThrow();
-    expect(new Date(onlyTimestamp).toISOString()).toBe(onlyTimestamp);
+    const detectedAt = records[0]?.detectedAt ?? "";
+    expect(() => new Date(detectedAt).toISOString()).not.toThrow();
+    expect(new Date(detectedAt).toISOString()).toBe(detectedAt);
   });
 
   it("returns an empty array when no adapters are registered", async () => {

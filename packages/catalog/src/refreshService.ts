@@ -97,7 +97,7 @@ class DefaultCatalogRefreshService implements CatalogRefreshService {
       throw error;
     }
 
-    let entries: readonly ProjectCatalogEntry[];
+    let scannedEntries: readonly ProjectCatalogEntry[];
     try {
       const scannerOptions =
         options?.excludeRealmDirectories !== undefined || options?.maxDepth !== undefined
@@ -107,7 +107,7 @@ class DefaultCatalogRefreshService implements CatalogRefreshService {
               ...(options?.maxDepth !== undefined ? { maxDepth: options.maxDepth } : {})
             }
           : undefined;
-      entries =
+      scannedEntries =
         scannerOptions !== undefined
           ? await this.dependencies.scanner.scan(root, scannerOptions)
           : await this.dependencies.scanner.scan(root);
@@ -119,12 +119,18 @@ class DefaultCatalogRefreshService implements CatalogRefreshService {
       throw error;
     }
 
-    const total = entries.length;
+    const total = scannedEntries.length;
+    const effectiveEntries: ProjectCatalogEntry[] = [];
     for (let index = 0; index < total; index += 1) {
-      const entry = entries[index] as ProjectCatalogEntry;
+      const scannedEntry = scannedEntries[index] as ProjectCatalogEntry;
       const snapshotAtIso = new Date().toISOString();
 
       try {
+        const existingEntry = await this.dependencies.catalogRepository.getById(scannedEntry.id);
+        const entry: ProjectCatalogEntry =
+          existingEntry === null
+            ? scannedEntry
+            : { ...scannedEntry, lifecycle: existingEntry.lifecycle };
         await this.dependencies.catalogRepository.upsert(entry);
         await this.dependencies.scanRepository.recordScanEntry({
           scanId,
@@ -132,20 +138,20 @@ class DefaultCatalogRefreshService implements CatalogRefreshService {
           entrySnapshot: entry,
           snapshotAt: snapshotAtIso
         });
+        effectiveEntries.push(entry);
+        yield {
+          kind: "project-scanned",
+          entry,
+          index,
+          total
+        };
       } catch (error) {
         console.error(
-          `catalogRefreshService: failed to persist entry ${entry.id} for scanId=${scanId}`,
+          `catalogRefreshService: failed to persist entry ${scannedEntry.id} for scanId=${scanId}`,
           error
         );
         throw error;
       }
-
-      yield {
-        kind: "project-scanned",
-        entry,
-        index,
-        total
-      };
     }
 
     const completedAtIso = new Date().toISOString();
@@ -172,7 +178,7 @@ class DefaultCatalogRefreshService implements CatalogRefreshService {
       durationMs,
       projectCount: total,
       completedAt: completedAtIso,
-      entries
+      entries: effectiveEntries
     };
   }
 }

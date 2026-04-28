@@ -158,7 +158,7 @@ export const ANDROMEDA_TERMS = {
   "tab:observatory": {
     category: "tab",
     title: "Observatory",
-    body: "Token usage, cost, runtime mix, and project heat across your Claude/Codex/API sessions."
+    body: "Token usage, cost, and project heat across Andromeda agent sessions."
   }
 } as const satisfies Readonly<Record<string, AndromedaTerm>>;
 

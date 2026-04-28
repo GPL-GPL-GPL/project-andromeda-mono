@@ -31,8 +31,8 @@ function buildSyntheticEvents(): readonly UsageEvent[] {
     const occurredAt = new Date(Date.UTC(2026, 3, 26, 0, 0, 0, i)).toISOString();
     events.push({
       id: `usage-${String(i).padStart(6, "0")}`,
-      kind: "claude-message",
-      runtime: "claude-code-cli",
+      kind: "sdk-turn",
+      runtime: "andromeda-agent",
       provider: "anthropic",
       missionId: `mission-${i % 17}`,
       projectId: `proj-${i % 11}`,

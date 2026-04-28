@@ -34,11 +34,10 @@ describe("ObservatoryShell", () => {
         { occurredAt: "2026-04-25T01:00:00.000Z", cumulativeCostUsd: 0.4 }
       ],
       runtimeSlices: [
-        { runtime: "codex-cli", costUsd: 0.2, tokens: 500 },
-        { runtime: "claude-code-cli", costUsd: 0.3, tokens: 700 }
+        { runtime: "andromeda-agent", costUsd: 0.5, tokens: 1200 }
       ],
       modelSlices: [
-        { model: "gpt-5", provider: "openai", tokens: 800, costUsd: 0.2 },
+        { model: "claude-opus-4.7", provider: "anthropic", tokens: 800, costUsd: 0.2 },
         { model: "claude-sonnet-4.7", provider: "anthropic", tokens: 600, costUsd: 0.1 }
       ],
       aggregateCostUsd: 5.4,

@@ -15,6 +15,7 @@ import {
   defaultSafetyPoliciesFilePath,
   type SafetyPolicySource
 } from "./safetyPolicySource";
+import { mirrorCatalogLifecycleToSelectedStars } from "./catalogLifecycleMirror";
 import type { CatalogRefreshService } from "./refreshService";
 import type {
   ActionRepository,
@@ -57,7 +58,7 @@ export interface CatalogIpcDependencies {
   readonly policySource?: SafetyPolicySource;
   /**
    * Used when `policySource` is omitted to build the default composite
-   * source. Either `policySource` or `policySourceConfig` (or the legacy
+   * source. Either `policySource` or `policySourceConfig` (or the bootstrap
    * `resolveSafetyPolicy`) must be present.
    */
   readonly policySourceConfig?: {
@@ -66,12 +67,10 @@ export interface CatalogIpcDependencies {
     readonly appDataRoot?: string;
   };
   /**
-   * Legacy hook retained for backwards compatibility with existing bootstrap
-   * code. New callers should prefer `policySource`. When provided AND
+   * Bootstrap hook for callers that already resolve policies externally.
+   * New callers should prefer `policySource`. When provided AND
    * `policySource` is absent, the IPC handler will use this function for
    * each request instead of constructing a `SafetyPolicySource`.
-   *
-   * @deprecated Wire a `policySource` instead.
    */
   readonly resolveSafetyPolicy?: (projectId: string) => SafetyPolicy;
 }
@@ -96,7 +95,7 @@ export class CatalogIpc {
     }
     if (dependencies.resolveSafetyPolicy !== undefined) {
       const resolve = dependencies.resolveSafetyPolicy;
-      // Adapter: surface the legacy callback through the SafetyPolicySource
+      // Adapter: surface the bootstrap callback through the SafetyPolicySource
       // shape so the rest of the handler does not need a special branch.
       return {
         loadDefault(): SafetyPolicy {
@@ -120,7 +119,7 @@ export class CatalogIpc {
       sources.push(new SettingsBackedSafetyPolicySource({ settings: config.settings }));
     }
     if (sources.length === 0) {
-      // No configuration AND no legacy callback — emit the built-in default
+      // No configuration and no bootstrap callback: emit the built-in default
       // for every request. This keeps the IPC layer functional in tests
       // that only wire the catalog repos.
       return {
@@ -327,18 +326,11 @@ export class CatalogIpc {
     try {
       await this.dependencies.catalogRepository.setLifecycle(payload.projectId, payload.lifecycle);
 
-      // Mirror lifecycle changes into the selected_stars realm so the renderer
-      // can derive `pinned` / `dormant` flags directly.
-      const nowIso = new Date().toISOString();
-      if (payload.lifecycle === "pinned") {
-        await this.dependencies.selectedStarRepository.select(payload.projectId, nowIso);
-        await this.dependencies.selectedStarRepository.pin(payload.projectId);
-      } else if (payload.lifecycle === "dormant") {
-        await this.dependencies.selectedStarRepository.markDormant(payload.projectId, true);
-      } else {
-        await this.dependencies.selectedStarRepository.markDormant(payload.projectId, false);
-        await this.dependencies.selectedStarRepository.unpin(payload.projectId);
-      }
+      await mirrorCatalogLifecycleToSelectedStars({
+        selectedStarRepository: this.dependencies.selectedStarRepository,
+        projectId: payload.projectId,
+        lifecycle: payload.lifecycle
+      });
 
       await this.persistQuietly("setLifecycle");
 
@@ -381,14 +373,12 @@ export class CatalogIpc {
  * layers the supplied roots on top of the built-in default so existing
  * callers continue to function unchanged.
  *
- * @deprecated Prefer `CompositeSafetyPolicySource` from
- *   `@andromeda/catalog/safetyPolicySource`.
  */
 export function createDefaultCatalogSafetyPolicy(allowedRoots: readonly string[]): SafetyPolicy {
   if (allowedRoots.length === 0) {
     return BUILT_IN_DEFAULT_SAFETY_POLICY;
   }
-  // Union the caller-supplied roots with the built-in defaults so the legacy
+  // Union the caller-supplied roots with the built-in defaults so the bootstrap
   // bootstrap path keeps working without losing the broader denied-commands
   // list and approval thresholds the new built-in default introduces.
   const merged = new Set<string>(BUILT_IN_DEFAULT_SAFETY_POLICY.allowedPaths);

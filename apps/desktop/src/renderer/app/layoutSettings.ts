@@ -1,4 +1,10 @@
-import { DEFAULT_DECORATION_SETTINGS, type DecorationSettings } from "@andromeda/renderer";
+import {
+  DEFAULT_BACKDROP_SETTINGS,
+  DEFAULT_DECORATION_SETTINGS,
+  mergeBackdropSettings,
+  type BackdropSettings,
+  type DecorationSettings
+} from "@andromeda/renderer";
 
 export type CurveMode = "linear" | "sqrt" | "cbrt" | "log2" | "log10" | "power";
 
@@ -27,6 +33,7 @@ export interface LayoutSettings {
   readonly size: AxisSettings;
   readonly ringDistance: RingAxisSettings;
   readonly decorations: DecorationSettings;
+  readonly backdrop: BackdropSettings;
 }
 
 export const DEFAULT_SIZE_AXIS: AxisSettings = {
@@ -49,12 +56,13 @@ export const DEFAULT_RING_DISTANCE_AXIS: RingAxisSettings = {
 export const DEFAULT_LAYOUT_SETTINGS: LayoutSettings = {
   size: DEFAULT_SIZE_AXIS,
   ringDistance: DEFAULT_RING_DISTANCE_AXIS,
-  decorations: DEFAULT_DECORATION_SETTINGS
+  decorations: DEFAULT_DECORATION_SETTINGS,
+  backdrop: DEFAULT_BACKDROP_SETTINGS
 };
 
 /**
  * Each curve's normalizer is tuned so a 1k-LOC project lands near the same
- * raw output (~3.0) the legacy log10 formula produced. With the default
+ * raw output (~3.0) the original log10 formula produced. With the default
  * multiplier 1.6 that lands at ~4.8, matching the pre-adjuster look. Power
  * mode is intentionally un-normalized — the user is choosing an arbitrary
  * exponent and can dial multiplier + min/max from the live preview.
@@ -102,6 +110,7 @@ interface PersistedLayoutShape {
   size?: Partial<AxisSettings>;
   ringDistance?: Partial<RingAxisSettings>;
   decorations?: Partial<DecorationSettings>;
+  backdrop?: Partial<BackdropSettings>;
 }
 
 function isCurveMode(value: unknown): value is CurveMode {
@@ -169,7 +178,8 @@ export function loadLayoutSettings(): LayoutSettings {
     return {
       size: mergeAxis(parsed.size, DEFAULT_SIZE_AXIS),
       ringDistance: mergeRingAxis(parsed.ringDistance, DEFAULT_RING_DISTANCE_AXIS),
-      decorations: mergeDecorations(parsed.decorations, DEFAULT_DECORATION_SETTINGS)
+      decorations: mergeDecorations(parsed.decorations, DEFAULT_DECORATION_SETTINGS),
+      backdrop: mergeBackdropSettings(parsed.backdrop, DEFAULT_BACKDROP_SETTINGS)
     };
   } catch {
     return DEFAULT_LAYOUT_SETTINGS;

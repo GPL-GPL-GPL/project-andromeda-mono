@@ -141,6 +141,12 @@ export interface WorktreeDiffSummary {
   readonly deletions: number;
   readonly changedFiles: readonly WorktreeDiffSummaryFile[];
   /**
+   * Files currently dirty inside the mission worktree but not yet committed
+   * to the mission branch. Merge sweeps these into a commit first, so the
+   * preview must show them distinctly from committed branch changes.
+   */
+  readonly pendingWorktreeFiles: readonly WorktreeDiffSummaryFile[];
+  /**
    * `git status --porcelain` is non-empty in the user's main project
    * checkout. Merging would risk colliding with their in-flight work, so
    * we block the Merge button when this is true.
@@ -638,10 +644,21 @@ export class FilesystemWorktreeManager
 
     // Agent's worktree status: distinct from the project's. After the
     // per-turn auto-commit, this should be empty; surfacing it lets us
-    // catch (a) commit failures from hooks/perms, (b) files modified
-    // outside the agent's tool flow.
+    // catch commit failures and files modified outside the agent's tool flow.
     const worktreeStatus = await this.runGitInProject(record.worktreePath, ["status", "--porcelain"]);
-    const worktreeHasUncommittedChanges = worktreeStatus.stdout.trim().length > 0;
+    const pendingWorktreeFiles = parsePorcelainStatus(worktreeStatus.stdout);
+    const worktreeHasUncommittedChanges = pendingWorktreeFiles.length > 0;
+    const pendingShortstat = worktreeHasUncommittedChanges
+      ? await this.runGitInProject(record.worktreePath, ["diff", "--shortstat", "HEAD"])
+      : { stdout: "", stderr: "" };
+    const pendingStats = parseShortstat(pendingShortstat.stdout);
+    const untrackedFiles = worktreeHasUncommittedChanges
+      ? await this.runGitInProject(record.worktreePath, ["ls-files", "--others", "--exclude-standard"])
+      : { stdout: "", stderr: "" };
+    const untrackedInsertions = await countUntrackedInsertions(
+      record.worktreePath,
+      untrackedFiles.stdout
+    );
 
     return {
       missionId,
@@ -650,9 +667,10 @@ export class FilesystemWorktreeManager
       missionBranch,
       baseCommitSha,
       headCommitSha,
-      insertions,
-      deletions,
+      insertions: insertions + pendingStats.insertions + untrackedInsertions,
+      deletions: deletions + pendingStats.deletions,
       changedFiles,
+      pendingWorktreeFiles,
       projectHasUncommittedChanges,
       worktreeHasUncommittedChanges
     };
@@ -866,6 +884,38 @@ function parseNameStatus(stdout: string): readonly WorktreeDiffSummaryFile[] {
       : parts[1] ?? trimmed;
     files.push({ path, change });
   }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return files;
+}
+
+function parsePorcelainStatus(stdout: string): readonly WorktreeDiffSummaryFile[] {
+  const files: WorktreeDiffSummaryFile[] = [];
+  const lines = stdout.split("\n");
+  for (const line of lines) {
+    if (line.trim().length === 0) continue;
+    const status = line.slice(0, 2);
+    const rawPath = line.slice(3).trim();
+    if (rawPath.length === 0) continue;
+    const code = status.includes("?")
+      ? "A"
+      : status.includes("D")
+        ? "D"
+        : status.includes("R")
+          ? "R"
+          : status.includes("A")
+            ? "A"
+            : "M";
+    const change: WorktreeDiffSummaryFile["change"] =
+      code === "A" ? "added" :
+      code === "D" ? "deleted" :
+      code === "R" ? "renamed" :
+      "modified";
+    const path = code === "R"
+      ? rawPath.split(" -> ").at(-1) ?? rawPath
+      : rawPath;
+    files.push({ path, change });
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return files;
 }
 
@@ -879,14 +929,35 @@ function parseShortstat(stdout: string): { insertions: number; deletions: number
   };
 }
 
+async function countUntrackedInsertions(
+  worktreePath: string,
+  stdout: string
+): Promise<number> {
+  const files = stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  let total = 0;
+  for (const file of files) {
+    try {
+      const content = await readFile(path.join(worktreePath, file), "utf8");
+      if (content.length === 0) continue;
+      const lineBreaks = content.match(/\r\n|\r|\n/gu)?.length ?? 0;
+      total += lineBreaks + (content.endsWith("\n") || content.endsWith("\r") ? 0 : 1);
+    } catch {
+      // Untracked files can disappear between status and summary. Keep the
+      // preview best-effort; the merge sweep remains authoritative.
+    }
+  }
+  return total;
+}
+
 function parseGitignorePatterns(content: string): readonly string[] {
   return content
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("#"));
 }
-
-void readFile; // imported for the future "preserve existing .gitignore" flow.
 
 interface NodeFsError extends Error {
   readonly code: string;

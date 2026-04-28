@@ -3,7 +3,7 @@
 //
 // Wrapper that clears ELECTRON_RUN_AS_NODE before invoking electron-vite,
 // so Electron's main-process require('electron') returns the API module
-// instead of the binary path string. Environments (some shells / Codex CLI)
+// instead of the binary path string. Some shells and desktop launchers
 // set ELECTRON_RUN_AS_NODE=1, which silently breaks main-process boot.
 
 import { spawn } from "node:child_process";

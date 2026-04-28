@@ -23,7 +23,7 @@ const fakeGit = (nameStatus: string, numStat: string): GitDiffExecutor => ({
 const baseInput = {
   targetStarId: "star-1",
   prompt: "do the thing",
-  runtime: "codex-cli" as const,
+  runtime: "andromeda-agent" as const,
   sandboxMode: "workspace-write" as const,
   worktreePath: "/tmp/wt-mission-1",
   role: "implementer" as const

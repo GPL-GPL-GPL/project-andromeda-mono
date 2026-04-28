@@ -61,84 +61,50 @@ class FakeAdapter implements RuntimeAdapter {
   }
 }
 
-const codexCapabilities: RuntimeCapabilities = {
+const agentCapabilities: RuntimeCapabilities = {
   supportsStreaming: true,
   supportsWorktrees: true,
   supportsArtifactCollection: true,
-  supportsCostEstimation: true
-};
-
-const apiCapabilities: RuntimeCapabilities = {
-  supportsStreaming: true,
-  supportsWorktrees: false,
-  supportsArtifactCollection: true,
-  supportsCostEstimation: true
+  supportsCostEstimation: false
 };
 
 describe("InMemoryRuntimeRegistry", () => {
-  it("registers and retrieves adapters by id", () => {
+  it("registers, retrieves, and lists the Andromeda agent adapter", () => {
     const registry = new InMemoryRuntimeRegistry();
-    const codex = new FakeAdapter("codex-cli", codexCapabilities);
-    const openai = new FakeAdapter("openai-api", apiCapabilities);
+    const adapter = new FakeAdapter("andromeda-agent", agentCapabilities);
 
-    registry.register(codex);
-    registry.register(openai);
+    registry.register(adapter);
 
-    expect(registry.get("codex-cli")).toBe(codex);
-    expect(registry.get("openai-api")).toBe(openai);
+    expect(registry.get("andromeda-agent")).toBe(adapter);
+    expect(registry.list()).toEqual([adapter]);
   });
 
-  it("rejects duplicate registration for the same id", () => {
+  it("rejects duplicate registration for the runtime id", () => {
     const registry = new InMemoryRuntimeRegistry();
-    registry.register(new FakeAdapter("codex-cli", codexCapabilities));
+    registry.register(new FakeAdapter("andromeda-agent", agentCapabilities));
 
-    expect(() => registry.register(new FakeAdapter("codex-cli", null))).toThrow(/already registered/);
+    expect(() => registry.register(new FakeAdapter("andromeda-agent", null))).toThrow(/already registered/);
   });
 
   it("throws when fetching an unregistered adapter", () => {
     const registry = new InMemoryRuntimeRegistry();
-    expect(() => registry.get("codex-cli")).toThrow(/No runtime adapter registered/);
+    expect(() => registry.get("missing-runtime" as WorkerRuntime)).toThrow(/No runtime adapter registered/);
   });
 
-  it("lists adapters in registration order", () => {
+  it("surfaces null for an unavailable runtime", async () => {
     const registry = new InMemoryRuntimeRegistry();
-    const codex = new FakeAdapter("codex-cli", codexCapabilities);
-    const claude = new FakeAdapter("claude-code-cli", codexCapabilities);
-    const openai = new FakeAdapter("openai-api", apiCapabilities);
-    const anthropic = new FakeAdapter("anthropic-api", apiCapabilities);
-
-    registry.register(codex);
-    registry.register(claude);
-    registry.register(openai);
-    registry.register(anthropic);
-
-    expect(registry.list().map((adapter) => adapter.id)).toEqual([
-      "codex-cli",
-      "claude-code-cli",
-      "openai-api",
-      "anthropic-api"
-    ]);
-  });
-
-  it("runs detection in parallel and surfaces null for unavailable runtimes", async () => {
-    const registry = new InMemoryRuntimeRegistry();
-    registry.register(new FakeAdapter("codex-cli", codexCapabilities));
-    registry.register(new FakeAdapter("claude-code-cli", null));
-    registry.register(new FakeAdapter("openai-api", apiCapabilities));
+    registry.register(new FakeAdapter("andromeda-agent", null));
 
     const entries = await registry.detectAvailable();
 
     expect(entries).toEqual([
-      { id: "codex-cli", capabilities: codexCapabilities },
-      { id: "claude-code-cli", capabilities: null },
-      { id: "openai-api", capabilities: apiCapabilities }
+      { id: "andromeda-agent", capabilities: null }
     ]);
   });
 
   it("treats a thrown detect() as unavailable rather than rejecting", async () => {
     const registry = new InMemoryRuntimeRegistry();
-    registry.register(new FakeAdapter("codex-cli", new Error("boom")));
-    registry.register(new FakeAdapter("openai-api", apiCapabilities));
+    registry.register(new FakeAdapter("andromeda-agent", new Error("boom")));
 
     const consoleSpy = vi_spy_console_error();
 
@@ -146,8 +112,7 @@ describe("InMemoryRuntimeRegistry", () => {
       const entries = await registry.detectAvailable();
 
       expect(entries).toEqual([
-        { id: "codex-cli", capabilities: null },
-        { id: "openai-api", capabilities: apiCapabilities }
+        { id: "andromeda-agent", capabilities: null }
       ]);
     } finally {
       consoleSpy.restore();

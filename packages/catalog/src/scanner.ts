@@ -156,7 +156,7 @@ class FilesystemProjectScanner implements ProjectScanner {
 
     const localUrls = await this.dependencies.localUrlDetector.detect(absolutePath, devActions);
 
-    const lifecycle: ProjectLifecycleState = "selected";
+    const lifecycle: ProjectLifecycleState = "dormant";
 
     return {
       id: this.stableProjectId(absolutePath),

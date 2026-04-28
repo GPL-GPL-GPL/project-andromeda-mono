@@ -61,7 +61,7 @@ class StubEventLedger implements EventLedger {
 }
 
 class StubAdapter implements RuntimeAdapter {
-  public readonly id = "codex-cli" as const;
+  public readonly id = "andromeda-agent" as const;
   public spawnCalls: Mission[] = [];
   public async detect(): Promise<null> {
     return null;
@@ -71,7 +71,7 @@ class StubAdapter implements RuntimeAdapter {
     return {
       id: `worker-${mission.id}`,
       runtime: mission.runtime,
-      provider: "openai",
+      provider: "anthropic",
       role: mission.role,
       status: "running",
       currentMissionId: mission.id,
@@ -148,7 +148,7 @@ describe("MissionCrashRecoveryService", () => {
     const mission = await missionStore.create({
       targetStarId: "star-1",
       prompt: "do work",
-      runtime: "codex-cli",
+      runtime: "andromeda-agent",
       role: "implementer",
       sandboxMode: "workspace-write",
       worktreePath: "/tmp/wt-1"
@@ -182,7 +182,7 @@ describe("MissionCrashRecoveryService", () => {
     const mission = await missionStore.create({
       targetStarId: "star-1",
       prompt: "do work",
-      runtime: "codex-cli",
+      runtime: "andromeda-agent",
       role: "implementer",
       sandboxMode: "workspace-write",
       worktreePath: "/tmp/wt-1"
@@ -223,7 +223,7 @@ describe("MissionCrashRecoveryService", () => {
     const mission = await missionStore.create({
       targetStarId: "star-1",
       prompt: "do work",
-      runtime: "codex-cli",
+      runtime: "andromeda-agent",
       role: "implementer",
       sandboxMode: "workspace-write",
       worktreePath: "/abs/wt/existing"

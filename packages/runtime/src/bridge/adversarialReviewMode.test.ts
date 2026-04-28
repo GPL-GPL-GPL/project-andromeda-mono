@@ -48,7 +48,7 @@ class FakeAdapter implements RuntimeAdapter {
     return {
       id,
       runtime: this.id,
-      provider: "local",
+      provider: "anthropic",
       role: "implementer",
       status: "running",
       currentMissionId: null,
@@ -93,7 +93,7 @@ class FakeAdapter implements RuntimeAdapter {
 const baseInput = {
   targetStarId: "star-1",
   prompt: "do the thing",
-  runtime: "codex-cli" as const,
+  runtime: "andromeda-agent" as const,
   sandboxMode: "workspace-write" as const,
   worktreePath: null,
   role: "implementer" as const
@@ -132,7 +132,7 @@ describe("AdversarialReviewModeOrchestrator", () => {
     for (let i = 0; i < totalTurns; i++) {
       turns.push({ events: [event({ turn: i })] });
     }
-    const adapter = new FakeAdapter("codex-cli", turns);
+    const adapter = new FakeAdapter("andromeda-agent", turns);
     const registry = new InMemoryRuntimeRegistry();
     registry.register(adapter);
 
@@ -159,7 +159,7 @@ describe("AdversarialReviewModeOrchestrator", () => {
       { events: [event({ source: "proposer-2" })] },
       { events: [event({ source: "critic-2" })] }
     ];
-    const adapter = new FakeAdapter("codex-cli", turns);
+    const adapter = new FakeAdapter("andromeda-agent", turns);
     const registry = new InMemoryRuntimeRegistry();
     registry.register(adapter);
 
@@ -196,7 +196,7 @@ describe("AdversarialReviewModeOrchestrator", () => {
       { events: [event({ note: "should-not-run" })] },
       { events: [event({ note: "should-not-run" })] }
     ];
-    const adapter = new FakeAdapter("codex-cli", turns);
+    const adapter = new FakeAdapter("andromeda-agent", turns);
     const registry = new InMemoryRuntimeRegistry();
     registry.register(adapter);
 

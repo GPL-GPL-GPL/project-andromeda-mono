@@ -35,7 +35,7 @@ function deterministicHash32(input: string): number {
  * settings live so dev iteration of the visual hierarchy is cheap.
  *
  * `settings` defaults to `DEFAULT_LAYOUT_SETTINGS` so callers without a
- * settings binding (tests, snapshots) keep observing legacy behavior.
+ * settings binding (tests, snapshots) keep observing the default behavior.
  */
 export function toProjectStar(
   entry: ProjectCatalogEntry,

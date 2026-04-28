@@ -41,7 +41,7 @@ function buildMission(overrides: Partial<Mission> = {}): Mission {
     id: "mission-1",
     targetStarId: "star-1",
     prompt: "p",
-    runtime: "codex-cli",
+    runtime: "andromeda-agent",
     role: "implementer",
     sandboxMode: "workspace-write",
     worktreePath: "/wt/path",
@@ -56,8 +56,8 @@ function buildMission(overrides: Partial<Mission> = {}): Mission {
 
 function buildUsageEvent(overrides: Partial<UsageEvent> & Pick<UsageEvent, "id">): UsageEvent {
   return {
-    kind: "claude-message",
-    runtime: "claude-code-cli",
+    kind: "sdk-turn",
+    runtime: "andromeda-agent",
     provider: "anthropic",
     missionId: null,
     projectId: null,
@@ -96,7 +96,7 @@ describe("RetentionSweeper", () => {
     const mission = await missionStore.create({
       targetStarId: "star-1",
       prompt: "p",
-      runtime: "codex-cli",
+      runtime: "andromeda-agent",
       role: "implementer",
       sandboxMode: "workspace-write",
       worktreePath: "/wt/old"
@@ -128,7 +128,7 @@ describe("RetentionSweeper", () => {
     const fresh = await missionStore.create({
       targetStarId: "star-1",
       prompt: "p",
-      runtime: "codex-cli",
+      runtime: "andromeda-agent",
       role: "implementer",
       sandboxMode: "workspace-write",
       worktreePath: "/wt/fresh"
@@ -140,7 +140,7 @@ describe("RetentionSweeper", () => {
     const active = await missionStore.create({
       targetStarId: "star-2",
       prompt: "p",
-      runtime: "codex-cli",
+      runtime: "andromeda-agent",
       role: "implementer",
       sandboxMode: "workspace-write",
       worktreePath: "/wt/active"
@@ -221,7 +221,7 @@ describe("RetentionSweeper", () => {
     const m = await missionStore.create({
       targetStarId: "star-1",
       prompt: "p",
-      runtime: "codex-cli",
+      runtime: "andromeda-agent",
       role: "implementer",
       sandboxMode: "workspace-write",
       worktreePath: "/wt/old"
@@ -271,7 +271,7 @@ describe("RetentionSweeper", () => {
     const m = await missionStore.create({
       targetStarId: "star-1",
       prompt: "p",
-      runtime: "codex-cli",
+      runtime: "andromeda-agent",
       role: "implementer",
       sandboxMode: "workspace-write",
       worktreePath: "/wt/old"

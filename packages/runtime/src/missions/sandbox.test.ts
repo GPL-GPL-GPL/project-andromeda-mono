@@ -11,7 +11,7 @@ function mission(overrides: Partial<Mission> = {}): Mission {
     id: "m-1",
     targetStarId: "star-1",
     prompt: "do work",
-    runtime: "codex-cli",
+    runtime: "andromeda-agent",
     role: "implementer",
     sandboxMode: "workspace-write",
     worktreePath: path.resolve("/tmp/work"),

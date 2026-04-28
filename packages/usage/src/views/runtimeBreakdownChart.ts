@@ -21,18 +21,8 @@ const barGap = 6;
 const horizontalPadding = 12;
 const verticalPadding = 18;
 
-/**
- * Maps a `WorkerRuntime` to the corresponding `runtimeIdentity.*` design-token
- * path. The two API runtimes share the `apiWorker` token because the existing
- * token tree groups them under a single API identity color; this is the
- * intended visual mapping.
- */
 export const runtimeIdentityTokenPaths: Readonly<Record<WorkerRuntime, string>> = {
-  "andromeda-agent": "runtimeIdentity.claudeWorker",
-  "claude-code-cli": "runtimeIdentity.claudeWorker",
-  "codex-cli": "runtimeIdentity.codexWorker",
-  "openai-api": "runtimeIdentity.apiWorker",
-  "anthropic-api": "runtimeIdentity.apiWorker"
+  "andromeda-agent": "runtimeIdentity.andromedaAgent"
 };
 
 export interface RuntimeBreakdownChart {

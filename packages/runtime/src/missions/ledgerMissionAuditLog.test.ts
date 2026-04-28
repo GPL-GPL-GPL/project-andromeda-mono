@@ -84,7 +84,7 @@ describe("LedgerMissionAuditLog", () => {
       actionKind: "worker.spawned",
       occurredAt: "2026-04-26T00:00:01.000Z",
       workerId: "w-1",
-      payload: { runtime: "codex-cli" }
+      payload: { runtime: "andromeda-agent" }
     });
 
     await log.append(a);
@@ -94,7 +94,7 @@ describe("LedgerMissionAuditLog", () => {
     expect(results.map((r) => r.id)).toEqual(["a", "b"]);
     expect(results[0]?.actionKind).toBe("mission.created");
     expect(results[1]?.actionKind).toBe("worker.spawned");
-    expect(results[1]?.payload).toEqual({ runtime: "codex-cli" });
+    expect(results[1]?.payload).toEqual({ runtime: "andromeda-agent" });
     expect(results[1]?.actor).toEqual({ kind: "system", id: null });
     expect(results[0]?.kind).toBe("spawn");
 
