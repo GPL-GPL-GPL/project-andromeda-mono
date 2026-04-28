@@ -15,7 +15,8 @@ export const fleetIpcChannels = {
   get: "andromeda:fleet:get",
   abortLane: "andromeda:fleet:abortLane",
   abortRun: "andromeda:fleet:abortRun",
-  compile: "andromeda:fleet:compile"
+  compile: "andromeda:fleet:compile",
+  parseSpec: "andromeda:fleet:parseSpec"
 } as const;
 
 export type FleetIpcChannel = (typeof fleetIpcChannels)[keyof typeof fleetIpcChannels];
@@ -90,6 +91,21 @@ export interface FleetCompileLanePreview {
   readonly ownedPaths: readonly string[];
 }
 
+export interface FleetParseSpecRequestPayload {
+  readonly specMarkdown: string;
+}
+
+export type FleetParseSpecResponsePayload =
+  | {
+      readonly ok: true;
+      readonly lanesPreview: readonly FleetCompileLanePreview[];
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly parseErrorLine?: number;
+    };
+
 // ---------------------------------------------------------------------------
 // Response payloads
 // ---------------------------------------------------------------------------
@@ -142,7 +158,8 @@ export type FleetIpcRequest =
   | { readonly channel: typeof fleetIpcChannels.get; readonly payload: FleetGetRequestPayload }
   | { readonly channel: typeof fleetIpcChannels.abortLane; readonly payload: FleetAbortLaneRequestPayload }
   | { readonly channel: typeof fleetIpcChannels.abortRun; readonly payload: FleetAbortRunRequestPayload }
-  | { readonly channel: typeof fleetIpcChannels.compile; readonly payload: FleetCompileRequestPayload };
+  | { readonly channel: typeof fleetIpcChannels.compile; readonly payload: FleetCompileRequestPayload }
+  | { readonly channel: typeof fleetIpcChannels.parseSpec; readonly payload: FleetParseSpecRequestPayload };
 
 export type FleetIpcSuccess<TChannel extends FleetIpcChannel, TData> = {
   readonly ok: true;
@@ -168,7 +185,9 @@ export type FleetIpcResponse =
   | FleetIpcSuccess<typeof fleetIpcChannels.abortRun, FleetAbortRunResponsePayload>
   | FleetIpcFailure<typeof fleetIpcChannels.abortRun>
   | FleetIpcSuccess<typeof fleetIpcChannels.compile, FleetCompileResponsePayload>
-  | FleetIpcFailure<typeof fleetIpcChannels.compile>;
+  | FleetIpcFailure<typeof fleetIpcChannels.compile>
+  | FleetIpcSuccess<typeof fleetIpcChannels.parseSpec, FleetParseSpecResponsePayload>
+  | FleetIpcFailure<typeof fleetIpcChannels.parseSpec>;
 
 // ---------------------------------------------------------------------------
 // Push event channel (main -> renderer)
@@ -220,6 +239,12 @@ export interface FleetPreloadApi {
   ): Promise<
     | FleetIpcSuccess<typeof fleetIpcChannels.compile, FleetCompileResponsePayload>
     | FleetIpcFailure<typeof fleetIpcChannels.compile>
+  >;
+  parseSpec(
+    payload: FleetParseSpecRequestPayload
+  ): Promise<
+    | FleetIpcSuccess<typeof fleetIpcChannels.parseSpec, FleetParseSpecResponsePayload>
+    | FleetIpcFailure<typeof fleetIpcChannels.parseSpec>
   >;
   /**
    * Subscribe to fleet:event push notifications. Returns an unsubscribe

@@ -6,6 +6,7 @@ import type {
   FleetStore,
   MissionStore
 } from "@andromeda/runtime";
+import { parseSpec, SpecParseError } from "@andromeda/runtime";
 import type { Mission, MissionStatus } from "@andromeda/shared/domain/types";
 import {
   fleetIpcChannels,
@@ -15,6 +16,8 @@ import {
   type FleetAbortRunResponsePayload,
   type FleetCompileRequestPayload,
   type FleetCompileResponsePayload,
+  type FleetParseSpecRequestPayload,
+  type FleetParseSpecResponsePayload,
   type FleetGetRequestPayload,
   type FleetGetResponsePayload,
   type FleetIpcChannel,
@@ -95,6 +98,10 @@ export class FleetIpc {
     ipcMain.handle(
       fleetIpcChannels.compile,
       async (_e, payload: FleetCompileRequestPayload) => this.handleCompile(payload)
+    );
+    ipcMain.handle(
+      fleetIpcChannels.parseSpec,
+      async (_e, payload: FleetParseSpecRequestPayload) => this.handleParseSpec(payload)
     );
 
     // Subscribe once to mission transitions; rebroadcast any fleet-mission
@@ -264,6 +271,41 @@ export class FleetIpc {
         channel: fleetIpcChannels.abortRun,
         error: (err as Error).message ?? String(err)
       };
+    }
+  }
+
+  private async handleParseSpec(
+    payload: FleetParseSpecRequestPayload
+  ): Promise<
+    | OkResponse<typeof fleetIpcChannels.parseSpec, FleetParseSpecResponsePayload>
+    | ErrResponse<typeof fleetIpcChannels.parseSpec>
+  > {
+    if (typeof payload.specMarkdown !== "string" || payload.specMarkdown.trim().length === 0) {
+      return {
+        ok: false,
+        channel: fleetIpcChannels.parseSpec,
+        error: "fleet:parseSpec requires non-empty specMarkdown."
+      };
+    }
+    try {
+      const lanes = parseSpec(payload.specMarkdown);
+      const data: FleetParseSpecResponsePayload = {
+        ok: true,
+        lanesPreview: lanes.map((lane) => ({
+          id: lane.id,
+          title: lane.title,
+          dependsOn: lane.dependsOn,
+          softDeps: lane.softDeps,
+          ownedPaths: lane.ownedPaths
+        }))
+      };
+      return { ok: true, channel: fleetIpcChannels.parseSpec, data };
+    } catch (err) {
+      const data: FleetParseSpecResponsePayload =
+        err instanceof SpecParseError
+          ? { ok: false, error: err.message, parseErrorLine: err.line }
+          : { ok: false, error: (err as Error).message ?? String(err) };
+      return { ok: true, channel: fleetIpcChannels.parseSpec, data };
     }
   }
 

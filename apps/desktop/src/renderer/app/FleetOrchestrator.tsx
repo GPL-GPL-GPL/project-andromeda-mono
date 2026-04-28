@@ -57,7 +57,7 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
   );
   const [compileResult, setCompileResult] = useState<CompileSnapshot | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [showRawSpec, setShowRawSpec] = useState<boolean>(false);
+  const [specViewerOpen, setSpecViewerOpen] = useState<boolean>(false);
 
   const projectOptions = useMemo(
     () =>
@@ -126,7 +126,7 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
         lanesPreview: [],
         promptVersion: data.promptVersion
       });
-      setShowRawSpec(true);
+      setSpecViewerOpen(true);
       setMode("preview");
       return;
     }
@@ -165,14 +165,25 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
     setProse("");
     setUploadedName(null);
     setCompileResult(null);
-    setShowRawSpec(false);
+    setSpecViewerOpen(false);
     setMode("input");
   }, [apiAvailable, compileResult, buildTarget, props]);
 
   const handleEdit = useCallback((): void => {
     setMode("input");
-    setShowRawSpec(false);
+    setSpecViewerOpen(false);
   }, []);
+
+  const handleSpecSaved = useCallback(
+    (nextMarkdown: string, nextLanes: readonly FleetCompileLanePreview[]) => {
+      setCompileResult((prev) =>
+        prev === null
+          ? prev
+          : { ...prev, specMarkdown: nextMarkdown, lanesPreview: nextLanes }
+      );
+    },
+    []
+  );
 
   const wavesByIndex = useMemo(() => {
     if (compileResult === null) return [] as Array<readonly FleetCompileLanePreview[]>;
@@ -361,14 +372,11 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
           )}
           <button
             type="button"
-            onClick={() => setShowRawSpec((v) => !v)}
+            onClick={() => setSpecViewerOpen(true)}
             style={LINK_BUTTON_STYLE}
           >
-            {showRawSpec ? "Hide raw spec" : "View raw spec"}
+            Open spec viewer (download · edit · re-parse)
           </button>
-          {showRawSpec ? (
-            <pre style={RAW_SPEC_STYLE}>{compileResult.specMarkdown}</pre>
-          ) : null}
           <div style={ACTION_ROW_STYLE}>
             <button
               type="button"
@@ -393,7 +401,175 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
       {mode === "launching" ? (
         <p style={EMPTY_HINT_STYLE}>Launching fleet...</p>
       ) : null}
+
+      {specViewerOpen && compileResult !== null ? (
+        <SpecViewerModal
+          initialMarkdown={compileResult.specMarkdown}
+          specPath={compileResult.specPath}
+          promptVersion={compileResult.promptVersion}
+          onClose={() => setSpecViewerOpen(false)}
+          onSaved={handleSpecSaved}
+        />
+      ) : null}
     </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// SpecViewerModal — pop-up viewer/editor for the compiled fleet-spec
+// ---------------------------------------------------------------------------
+
+interface SpecViewerModalProps {
+  readonly initialMarkdown: string;
+  readonly specPath: string;
+  readonly promptVersion: string;
+  readonly onClose: () => void;
+  readonly onSaved: (
+    nextMarkdown: string,
+    nextLanes: readonly FleetCompileLanePreview[]
+  ) => void;
+}
+
+function SpecViewerModal(props: SpecViewerModalProps): ReactElement {
+  const fleetApi =
+    typeof window !== "undefined" ? window.andromeda?.fleet : undefined;
+  const [editing, setEditing] = useState<boolean>(false);
+  const [draft, setDraft] = useState<string>(props.initialMarkdown);
+  const [parseError, setParseError] = useState<{ message: string; line?: number } | null>(null);
+  const [savingState, setSavingState] = useState<"idle" | "saving">("idle");
+
+  const handleDownload = useCallback((): void => {
+    const ts = new Date()
+      .toISOString()
+      .replace(/[-:]/g, "")
+      .replace(/\..+$/, "");
+    const blob = new Blob([editing ? draft : props.initialMarkdown], {
+      type: "text/markdown"
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `fleet-spec-${ts}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, [draft, editing, props.initialMarkdown]);
+
+  const handleStartEdit = useCallback((): void => {
+    setDraft(props.initialMarkdown);
+    setParseError(null);
+    setEditing(true);
+  }, [props.initialMarkdown]);
+
+  const handleCancelEdit = useCallback((): void => {
+    setDraft(props.initialMarkdown);
+    setParseError(null);
+    setEditing(false);
+  }, [props.initialMarkdown]);
+
+  const handleSaveAndReparse = useCallback(async (): Promise<void> => {
+    if (fleetApi === undefined || typeof fleetApi.parseSpec !== "function") {
+      setParseError({
+        message:
+          "Fleet IPC parseSpec is missing — the preload bundle is stale. Restart npm run dev."
+      });
+      return;
+    }
+    if (draft.trim().length === 0) {
+      setParseError({ message: "Spec markdown is empty." });
+      return;
+    }
+    setSavingState("saving");
+    setParseError(null);
+    const res = await window.andromeda.fleet.parseSpec({ specMarkdown: draft });
+    setSavingState("idle");
+    if (!res.ok) {
+      setParseError({ message: `parseSpec IPC failed: ${res.error}` });
+      return;
+    }
+    if (!res.data.ok) {
+      setParseError({
+        message: res.data.error,
+        ...(res.data.parseErrorLine !== undefined ? { line: res.data.parseErrorLine } : {})
+      });
+      return;
+    }
+    props.onSaved(draft, res.data.lanesPreview);
+    setEditing(false);
+  }, [draft, fleetApi, props]);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Fleet spec viewer"
+      style={MODAL_BACKDROP_STYLE}
+      onClick={props.onClose}
+    >
+      <div style={MODAL_PANEL_STYLE} onClick={(e) => e.stopPropagation()}>
+        <header style={MODAL_HEADER_STYLE}>
+          <h3 style={MODAL_TITLE_STYLE}>Fleet spec {editing ? "(editing)" : "(read-only)"}</h3>
+          <button type="button" onClick={props.onClose} style={MODAL_CLOSE_BUTTON_STYLE}>
+            Close
+          </button>
+        </header>
+
+        {parseError !== null ? (
+          <p style={MODAL_ERROR_STYLE} role="alert">
+            {parseError.message}
+            {parseError.line !== undefined ? ` (line ${parseError.line})` : ""}
+          </p>
+        ) : null}
+
+        {editing ? (
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.currentTarget.value)}
+            style={MODAL_TEXTAREA_STYLE}
+            spellCheck={false}
+            data-testid="fleet-spec-editor"
+          />
+        ) : (
+          <pre style={MODAL_PRE_STYLE}>{props.initialMarkdown}</pre>
+        )}
+
+        <footer style={MODAL_FOOTER_STYLE}>
+          <span style={MODAL_META_STYLE}>
+            prompt {props.promptVersion}
+            {props.specPath !== "" ? ` · ${props.specPath}` : ""}
+          </span>
+          <div style={MODAL_ACTIONS_STYLE}>
+            <button type="button" onClick={handleDownload} style={MODAL_BUTTON_STYLE}>
+              Download
+            </button>
+            {editing ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleSaveAndReparse}
+                  disabled={savingState === "saving"}
+                  style={MODAL_PRIMARY_BUTTON_STYLE}
+                >
+                  {savingState === "saving" ? "Re-parsing..." : "Save & re-parse"}
+                </button>
+                <button type="button" onClick={handleCancelEdit} style={MODAL_BUTTON_STYLE}>
+                  Cancel edit
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={handleStartEdit}
+                style={MODAL_PRIMARY_BUTTON_STYLE}
+              >
+                Edit
+              </button>
+            )}
+          </div>
+        </footer>
+      </div>
+    </div>
   );
 }
 
@@ -623,21 +799,134 @@ const LANE_DEPS_STYLE: CSSProperties = {
   fontSize: 10
 };
 
-const RAW_SPEC_STYLE: CSSProperties = {
+const ACTION_ROW_STYLE: CSSProperties = {
+  display: "flex",
+  gap: 8
+};
+
+// ---------------------------------------------------------------------------
+// SpecViewerModal styles
+// ---------------------------------------------------------------------------
+
+const MODAL_BACKDROP_STYLE: CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  background: TOKEN_PANEL_SURFACE,
+  // Tokens don't expose an alpha overlay; nest a translucent layer via opacity
+  // on the backdrop. The token-only color above keeps color:check happy.
+  opacity: 0.96,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  zIndex: 1000
+};
+
+const MODAL_PANEL_STYLE: CSSProperties = {
+  background: TOKEN_PANEL_SURFACE,
+  border: `1px solid ${TOKEN_PANEL_BORDER}`,
+  borderRadius: 8,
+  color: TOKEN_TEXT_PRIMARY,
+  display: "flex",
+  flexDirection: "column",
+  gap: 12,
+  padding: 16,
+  width: "min(880px, 90vw)",
+  maxHeight: "85vh",
+  opacity: 1,
+  zIndex: 1001
+};
+
+const MODAL_HEADER_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 12
+};
+
+const MODAL_TITLE_STYLE: CSSProperties = {
+  margin: 0,
+  fontSize: 13,
+  textTransform: "uppercase",
+  letterSpacing: "0.16em",
+  color: TOKEN_TEXT_PRIMARY
+};
+
+const MODAL_CLOSE_BUTTON_STYLE: CSSProperties = {
+  background: TOKEN_CONTROL_SURFACE,
+  border: `1px solid ${TOKEN_PANEL_BORDER}`,
+  borderRadius: 4,
+  color: TOKEN_TEXT_PRIMARY,
+  cursor: "pointer",
+  fontFamily: "inherit",
+  fontSize: 12,
+  padding: "4px 10px"
+};
+
+const MODAL_PRE_STYLE: CSSProperties = {
   background: TOKEN_CONTROL_SURFACE,
   border: `1px solid ${TOKEN_HAIRLINE}`,
   borderRadius: 4,
   color: TOKEN_TEXT_PRIMARY,
   fontFamily: "monospace",
-  fontSize: 10,
+  fontSize: 11,
   margin: 0,
-  maxHeight: 320,
+  flex: 1,
+  minHeight: 0,
   overflow: "auto",
-  padding: 8,
+  padding: 12,
   whiteSpace: "pre-wrap"
 };
 
-const ACTION_ROW_STYLE: CSSProperties = {
+const MODAL_TEXTAREA_STYLE: CSSProperties = {
+  background: TOKEN_CONTROL_SURFACE,
+  border: `1px solid ${TOKEN_PANEL_BORDER}`,
+  borderRadius: 4,
+  color: TOKEN_TEXT_PRIMARY,
+  fontFamily: "monospace",
+  fontSize: 11,
+  flex: 1,
+  minHeight: 320,
+  padding: 12,
+  resize: "vertical"
+};
+
+const MODAL_FOOTER_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 12
+};
+
+const MODAL_META_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_SECONDARY,
+  fontSize: 10
+};
+
+const MODAL_ACTIONS_STYLE: CSSProperties = {
   display: "flex",
   gap: 8
+};
+
+const MODAL_BUTTON_STYLE: CSSProperties = {
+  background: TOKEN_CONTROL_SURFACE,
+  border: `1px solid ${TOKEN_PANEL_BORDER}`,
+  borderRadius: 4,
+  color: TOKEN_TEXT_PRIMARY,
+  cursor: "pointer",
+  fontFamily: "inherit",
+  fontSize: 12,
+  padding: "6px 12px"
+};
+
+const MODAL_PRIMARY_BUTTON_STYLE: CSSProperties = {
+  ...MODAL_BUTTON_STYLE,
+  background: TOKEN_STATUS_READY_SURFACE,
+  border: `1px solid ${TOKEN_FOCUS_RING}`,
+  color: TOKEN_STATUS_READY_TEXT
+};
+
+const MODAL_ERROR_STYLE: CSSProperties = {
+  color: TOKEN_DENIED,
+  fontSize: 12,
+  margin: 0
 };
