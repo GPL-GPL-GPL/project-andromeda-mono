@@ -1,7 +1,7 @@
 # Visuals Round — Parallel Agent Development Spec
 
 **Date:** 2026-04-27
-**Status:** Drafted; **needs re-review after codex hardening pass lands**.
+**Status:** Re-reviewed against `main` after codex commit `18089a0 chore: align runtime and galaxy cleanup`. **Ready to spawn.** Baseline `npm run verify` clean (300/300 across 70 files).
 **Plan file (mirror):** `~/.claude/plans/within-andromeda-mono-can-tidy-rose.md`
 
 ---
@@ -161,9 +161,47 @@ export const LAYOUT_PARAM_DESCRIPTIONS = {
   "decorations.focusTargetRadiusRatio": {
     title: "Focus zoom",
     body: "Apparent size when you click a planet. 0.18 = ~36% viewport fill. Lower = ship fills less; higher = closer zoom."
+  },
+  "backdrop.enabled": {
+    title: "Backdrop on/off",
+    body: "Master toggle for the parallax starfield behind the galaxy. Off renders against the flat shell color."
+  },
+  "backdrop.starCount": {
+    title: "Backdrop star count",
+    body: "How many parallax stars are sprayed across the backdrop. Range 0-3000. Higher = denser field."
+  },
+  "backdrop.brightness": {
+    title: "Backdrop brightness",
+    body: "Master brightness multiplier for the backdrop stars. Range 0-2 (1.0 = baseline)."
+  },
+  "backdrop.accentRatio": {
+    title: "Accent ratio",
+    body: "Fraction of backdrop stars rendered as bright accents (warm tinted). Range 0-0.4."
+  },
+  "backdrop.accentBrightness": {
+    title: "Accent brightness",
+    body: "Brightness multiplier specifically for the accent stars. Range 0-3."
+  },
+  "backdrop.distancePadding": {
+    title: "Distance padding",
+    body: "Extra world-space distance between camera and the nearest backdrop layer. Range 0-1200."
+  },
+  "backdrop.depthMultiplier": {
+    title: "Depth multiplier",
+    body: "How far the deepest backdrop layer sits beyond the nearest. Range 1-3 (1 = single shell, 3 = deep field)."
+  },
+  "backdrop.parallaxStrength": {
+    title: "Parallax strength",
+    body: "How much the backdrop drifts as the camera moves. 0 = locked, 1 = full parallax. Range 0-1."
+  },
+  "backdrop.seed": {
+    title: "Backdrop seed",
+    body: "Integer that fully determines the random star placement. Bump to reroll the field."
   }
 } as const;
 ```
+
+**Total entries:** 6 size-axis + 6 ring-axis + 9 decorations + 9 backdrop = ~30 entries. Codex's hardening pass added the backdrop section to the layout panel; without these descriptions Lane 0 would leave 9 controls undocumented and break the standard.
 
 ### The standard (codified)
 
@@ -178,7 +216,7 @@ export const LAYOUT_PARAM_DESCRIPTIONS = {
 
 > Add hover-description support to Andromeda Mono's `LayoutAdjusterPanel`. Two parts:
 >
-> (1) In `apps/desktop/src/renderer/app/layoutSettings.ts`, export `LAYOUT_PARAM_DESCRIPTIONS` — a `Record<string, { title: string; body: string }>` keyed on dotted paths matching the panel's data-control attributes (`"size.mode"`, `"decorations.haloShellMultiplier"`, etc.). Populate every parameter the panel currently surfaces: size axis (mode, multiplier, min, max, powerExponent), ring distance axis (same five + baseOffset), and the eight decoration fields (haloShell, haloRingInner, haloRingOuter, shipSize, shipSizeFloor, shipOrbitBase, shipOrbitIndexStep, labelOffset, focusTargetRadiusRatio). Each entry: ≤120-char title + 1-2 sentence body. Be specific about safe ranges (e.g. focusTargetRadiusRatio: 0.18 = ~36% viewport fill).
+> (1) In `apps/desktop/src/renderer/app/layoutSettings.ts`, export `LAYOUT_PARAM_DESCRIPTIONS` — a `Record<string, { title: string; body: string }>` keyed on dotted paths matching the panel's data-control attributes (`"size.mode"`, `"decorations.haloShellMultiplier"`, `"backdrop.starCount"`, etc.). Populate every parameter the panel currently surfaces: size axis (mode, multiplier, min, max, powerExponent), ring distance axis (same five + baseOffset), the nine decoration fields (haloShell, haloRingInner, haloRingOuter, shipSize, shipSizeFloor, shipOrbitBase, shipOrbitIndexStep, labelOffset, focusTargetRadiusRatio), AND the nine backdrop fields codex added in `18089a0` (enabled, starCount, brightness, accentRatio, accentBrightness, distancePadding, depthMultiplier, parallaxStrength, seed). Each entry: ≤120-char title + 1-2 sentence body. Be specific about safe ranges (e.g. focusTargetRadiusRatio: 0.18 = ~36% viewport fill; backdrop ranges live in `BACKDROP_SETTING_LIMITS`).
 >
 > (2) In `LayoutAdjusterPanel.tsx`, add a sticky description card pinned to the right of the expanded panel: `position: absolute; left: <panel-right> + 24px; top: 12px;` in the same parent the panel uses; width 280px; max-height matches viewport-12px so it scrolls. Single `activeDescription: { paramId: string } | null` state. Wire `onMouseEnter` + `onFocus` on every input/select/dropdown row to set the active id; do NOT clear on mouseleave (keep-last makes the card a stable read surface, not a flicker). Default content when null: "Hover any control for details." Card uses tokens: `appChrome.panelSurface`, `appChrome.panelBorder`, `appChrome.textPrimary`, JetBrains Mono uppercase title with letter-spacing 0.16em. Card only renders inside the expanded JSX branch.
 >
@@ -234,6 +272,7 @@ Allowed:
 - `apps/desktop/src/renderer/app/App.tsx` (only the existing `starLabels.map` block — render the home label specially)
 - `apps/desktop/src/renderer/app/layoutSettings.ts` (only to ADD the new `shipOrbitDriftPeriodSec` parameter to `decorations`)
 - `apps/desktop/src/renderer/app/LayoutAdjusterPanel.tsx` (only to ADD the new field row + its `LAYOUT_PARAM_DESCRIPTIONS` entry — follow the Lane 0 pattern)
+- `apps/desktop/src/renderer/app/MissionsTab.tsx` (ONLY the `MergeDiscardPanel` sub-component — surface `pendingWorktreeFiles` per sub-spec 2D)
 
 Must not modify: anything else.
 
@@ -243,7 +282,7 @@ Soft dep on Lane 0: the Lane 2 brief says "if Lane 0 has merged, follow its patt
 
 ### Expected LOC
 
-~250 (scene.ts ~180, materials ~10, App.tsx ~40, layoutSettings ~10, LayoutAdjusterPanel ~10, plus tests).
+~270 (scene.ts ~180, materials ~10, App.tsx ~40, layoutSettings ~10, LayoutAdjusterPanel ~10, MissionsTab MergeDiscardPanel ~20, plus tests).
 
 ### Sub-spec 2A — Home planet label
 
@@ -267,6 +306,15 @@ Soft dep on Lane 0: the Lane 2 brief says "if Lane 0 has merged, follow its patt
 - Result: 3 concurrent ships at the same planet trace 3 intersecting precessing arcs.
 - New layout parameter: `decorations.shipOrbitDriftPeriodSec` (default 8.0). Add to `LAYOUT_PARAM_DESCRIPTIONS` with body explaining drift cadence.
 
+### Sub-spec 2D — Surface `pendingWorktreeFiles` in the merge dialog
+
+Codex's hardening pass added `pendingWorktreeFiles` to `WorktreeDiffSummary` + `MissionSummarizeWorktreeDiffResponsePayload` — a list of files that are dirty in the worktree but NOT yet committed to the mission branch (the merge sweep will roll them into a synthetic commit before the merge proceeds). The renderer's `MergeDiscardPanel` doesn't surface this list yet.
+
+- In `MissionsTab.tsx`'s `MergeDiscardPanel`, when rendering the `summary` state, add a third file list under the existing committed-changes list: header "Pending in worktree (will be swept on Merge)", styled identically to the committed file list but tinted using `safetyStates.approvalRequired` for the row glyph so the user can tell at a glance that these are uncommitted.
+- Cap the rendered count at 30 like the existing list, with the same "... and N more" overflow line.
+- If `pendingWorktreeFiles.length === 0`, render nothing (no empty section).
+- Test expectation: render the panel with `pendingWorktreeFiles: [{path: "foo.md", change: "modified"}]` and confirm the file path appears in the rendered markup.
+
 ### Verification
 
 - `npm run verify` green. New tests in `scene.test.ts` for the orbital plane math (deterministic plane normal from missionId hash; orthonormal basis construction including the degenerate Y-aligned case).
@@ -274,7 +322,7 @@ Soft dep on Lane 0: the Lane 2 brief says "if Lane 0 has merged, follow its patt
 
 ### Agent brief
 
-> See `docs/dev-spec-visuals-2025-04-27.md` Lane 2. Make all three sub-changes (2A home label, 2B sphere subdivision, 2C per-ship orbital planes) in one round, single coherent commit. Do NOT touch any file outside the listed file boundary. Orbital-plane math is the most error-prone — write `scene.test.ts` cases for plane-normal-from-missionId hash and orthonormal basis construction (especially the degenerate normal-parallel-to-Y case). Add a `decorations.shipOrbitDriftPeriodSec` parameter to layoutSettings (default 8.0), expose in LayoutAdjusterPanel decorations section, and add a `LAYOUT_PARAM_DESCRIPTIONS` entry following Lane 0's pattern. Don't add new dependencies.
+> See `docs/dev-spec-visuals-2025-04-27.md` Lane 2. Make all four sub-changes (2A home label, 2B sphere subdivision, 2C per-ship orbital planes, 2D pendingWorktreeFiles in merge dialog) in one round, single coherent commit. Do NOT touch any file outside the listed file boundary. Orbital-plane math is the most error-prone — write `scene.test.ts` cases for plane-normal-from-missionId hash and orthonormal basis construction (especially the degenerate normal-parallel-to-Y case). Add a `decorations.shipOrbitDriftPeriodSec` parameter to layoutSettings (default 8.0), expose in LayoutAdjusterPanel decorations section, and add a `LAYOUT_PARAM_DESCRIPTIONS` entry following Lane 0's pattern. For sub-spec 2D, only modify the `MergeDiscardPanel` sub-component in MissionsTab.tsx — do not touch other parts of that file. Don't add new dependencies.
 
 ---
 
@@ -310,7 +358,7 @@ None.
 
 ### Agent brief
 
-> See `docs/dev-spec-visuals-2025-04-27.md` Lane 3a. Add a `WorkerModelTier` discriminated string union to `packages/shared/src/domain/types.ts`: `"haiku" | "sonnet" | "opus"`. Default for new missions is `"sonnet"`. Thread it through `MissionCreateInput`, `MissionCreateRequestPayload`, the IPC `handleCreate`, the `InMemoryMissionStore.create`. Add a select dropdown to the composer in `MissionsTab.tsx` with three options labeled "Haiku — fast/cheap, good for context-watch", "Sonnet — balanced (recommended)", "Opus — slow/expensive, deepest reasoning". Add three `modelTier:*` entries to `terminology.ts`. Add a small `mission.modelTier` tag to the mission row's meta line, mono-spaced, between `mission.runtime` and `mission.role`. Update every Mission test fixture in the codebase with `modelTier: "sonnet"`. Do NOT touch the scene, the SDK adapter, or any file under `packages/renderer/`. Lane 3b will wire the model into the SDK call once your changes land.
+> See `docs/dev-spec-visuals-2025-04-27.md` Lane 3a. Add a `WorkerModelTier` discriminated string union to `packages/shared/src/domain/types.ts`: `"haiku" | "sonnet" | "opus"`. Default for new missions is `"sonnet"`. Thread it through `MissionCreateInput`, `MissionCreateRequestPayload`, the IPC `handleCreate`, the `InMemoryMissionStore.create`. Add a select dropdown to the composer in `MissionsTab.tsx` with three options labeled "Haiku — fast/cheap, good for context-watch", "Sonnet — balanced (recommended)", "Opus — slow/expensive, deepest reasoning". Add three `modelTier:*` entries to `terminology.ts`. Add a small `mission.modelTier` tag to the mission row's meta line, mono-spaced, between `mission.runtime` and `mission.role`. **Re-grep `tests` and `*.test.ts` files at fanout time** — codex's `18089a0` hardening pass added `lastTurnAt: null` to several Mission fixtures and may have added more by the time you spawn; ensure every Mission literal in the codebase gets `modelTier: "sonnet"` regardless of who created it. Do NOT touch the scene, the SDK adapter, or any file under `packages/renderer/`. Do NOT reintroduce broader runtime/provider strings (`WorkerRuntime` is intentionally narrowed to `"andromeda-agent"` only; `WorkerProvider` to `"anthropic"` only). Lane 3b will wire the model into the SDK call once your changes land.
 
 ---
 
@@ -386,13 +434,13 @@ T+45m  Lane 3b merges
 
 ---
 
-## Re-review checklist (do before spawning agents)
+## Re-review checklist (executed against codex `18089a0`)
 
-A codex hardening pass is in flight at the time this spec was drafted. Before kicking off any of the lanes:
+Re-run on 2026-04-27 after codex completed the hardening pass. All boxes resolved before this spec flipped to "Ready to spawn":
 
-- [ ] Re-read the file-boundary list against current `main` to catch any rename/move codex did.
-- [ ] Re-verify the `WorkerRuntime` and `WorkerProvider` unions; the spec assumes the narrowed values (single-runtime).
-- [ ] Re-read `LayoutAdjusterPanel.tsx` for any new fields codex may have added — they need `LAYOUT_PARAM_DESCRIPTIONS` entries too.
-- [ ] Re-verify the `validMissionTransitions` table; the spec doesn't change it but Lane 3a might assume specific transitions.
-- [ ] Re-read `andromedaAgentAdapter.ts` for any structural changes that affect Lane 3b's `MODEL_BY_TIER` injection point.
-- [ ] Re-run `npm run verify` against `main` to confirm a clean baseline before fanning out lanes.
+- [x] File-boundary list re-read against current `main`. Codex added a new file (`packages/renderer/src/galaxy/backdropSettings.ts`) and broadened the renderer barrel; no renames affect the lane boundaries. Lane 2's allow-list extended to include `MissionsTab.tsx`'s `MergeDiscardPanel` to support sub-spec 2D.
+- [x] `WorkerRuntime` narrowed to `"andromeda-agent"`; `WorkerProvider` narrowed to `"anthropic"`. Spec already assumes single-runtime; Lane 3a's brief now warns explicitly not to reintroduce broader strings.
+- [x] `LayoutAdjusterPanel.tsx` re-read — codex added a `"backdrop"` SectionKey with 9 controls. Lane 0's `LAYOUT_PARAM_DESCRIPTIONS` example and brief both extended to cover the 9 backdrop fields (see Lane 0).
+- [x] `validMissionTransitions` table unchanged; matches the spec's assumptions (Lane 3a does not depend on the transition graph).
+- [x] `andromedaAgentAdapter.ts` re-read — `DEFAULT_MODEL = "claude-sonnet-4-6"` still at line 22; structural shape (handles map, pump, sandbox config) intact. Lane 3b's `MODEL_BY_TIER` swap point unchanged.
+- [x] `npm run verify` against `main` — 300/300 green across 70 files. Clean baseline.
