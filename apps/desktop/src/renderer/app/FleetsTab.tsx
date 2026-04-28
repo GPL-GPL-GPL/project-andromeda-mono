@@ -3,11 +3,12 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties, type Rea
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
 import type {
   FleetRun,
-  FleetTarget,
   Mission,
   MissionStatus,
   ProjectCatalogEntry
 } from "@andromeda/shared/domain/types";
+
+import { FleetOrchestrator } from "./FleetOrchestrator";
 
 const REFRESH_INTERVAL_MS = 4_000;
 
@@ -15,8 +16,6 @@ interface FleetsTabProps {
   readonly catalog: readonly ProjectCatalogEntry[];
   readonly composerStarId: string | null;
 }
-
-type TargetMode = "home" | "project";
 
 interface FleetWithMissions {
   readonly fleet: FleetRun;
@@ -32,13 +31,6 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
   const [detail, setDetail] = useState<FleetWithMissions | null>(null);
   const [loadingList, setLoadingList] = useState<boolean>(apiAvailable);
   const [error, setError] = useState<string | null>(null);
-
-  // Composer state
-  const [specPath, setSpecPath] = useState<string>("");
-  const [targetMode, setTargetMode] = useState<TargetMode>("home");
-  const [targetStarId, setTargetStarId] = useState<string>(props.composerStarId ?? "");
-  const [launching, setLaunching] = useState<boolean>(false);
-  const [launchError, setLaunchError] = useState<string | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!apiAvailable) return;
@@ -92,47 +84,13 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
     void refreshDetail(selectedFleetId);
   }, [refreshDetail, selectedFleetId]);
 
-  const handleLaunch = useCallback(async (): Promise<void> => {
-    if (!apiAvailable) {
-      setLaunchError("Fleet IPC is not exposed by the preload bundle.");
-      return;
-    }
-    if (specPath.trim().length === 0) {
-      setLaunchError("Spec path is required.");
-      return;
-    }
-    let target: FleetTarget;
-    if (targetMode === "home") {
-      target = { kind: "home" };
-    } else {
-      if (targetStarId.trim().length === 0) {
-        setLaunchError("Pick a project from the catalog first.");
-        return;
-      }
-      target = { kind: "project", starId: targetStarId };
-    }
-    setLaunching(true);
-    setLaunchError(null);
-    const res = await window.andromeda.fleet.start({
-      specPath: specPath.trim(),
-      target,
-      options: {}
-    });
-    setLaunching(false);
-    if (res.ok) {
-      setSelectedFleetId(res.data.fleetRunId);
-      setSpecPath("");
+  const handleLaunched = useCallback(
+    (fleetRunId: string): void => {
+      setSelectedFleetId(fleetRunId);
       void refresh();
-    } else {
-      setLaunchError(res.error);
-    }
-  }, [specPath, targetMode, targetStarId, refresh]);
-
-  const projectOptions = useMemo(() => {
-    return props.catalog
-      .filter((p) => p.lifecycle !== "dormant")
-      .map((p) => ({ id: p.id, label: p.name }));
-  }, [props.catalog]);
+    },
+    [refresh]
+  );
 
   if (!apiAvailable) {
     return (
@@ -156,83 +114,11 @@ export function FleetsTab(props: FleetsTabProps): ReactElement {
 
   return (
     <div data-component="andromeda-fleets-tab" style={ROOT_STYLE}>
-      <section style={COMPOSER_STYLE} aria-label="Launch fleet">
-        <h2 style={SECTION_HEADING_STYLE}>Launch fleet</h2>
-        <label style={FIELD_LABEL_STYLE}>
-          <span>Fleet-spec markdown path (relative to repo root)</span>
-          <input
-            type="text"
-            value={specPath}
-            placeholder="docs/dev-spec-deployer-smoke-2026-04-27.md"
-            onChange={(e) => setSpecPath(e.currentTarget.value)}
-            style={INPUT_STYLE}
-            disabled={launching}
-            data-testid="fleet-spec-path"
-          />
-        </label>
-        <div style={RADIO_ROW_STYLE} role="radiogroup" aria-label="Fleet target">
-          <label style={RADIO_LABEL_STYLE}>
-            <input
-              type="radio"
-              name="fleet-target"
-              value="home"
-              checked={targetMode === "home"}
-              onChange={() => setTargetMode("home")}
-              disabled={launching}
-            />
-            <span>Home base</span>
-          </label>
-          <label style={RADIO_LABEL_STYLE}>
-            <input
-              type="radio"
-              name="fleet-target"
-              value="project"
-              checked={targetMode === "project"}
-              onChange={() => setTargetMode("project")}
-              disabled={launching}
-            />
-            <span>Project</span>
-          </label>
-          <label style={{ ...RADIO_LABEL_STYLE, opacity: 0.5 }}>
-            <input
-              type="radio"
-              name="fleet-target"
-              value="newProject"
-              disabled
-              title="V2 - coming soon"
-            />
-            <span>New project</span>
-          </label>
-        </div>
-        {targetMode === "project" ? (
-          <label style={FIELD_LABEL_STYLE}>
-            <span>Pick a project</span>
-            <select
-              value={targetStarId}
-              onChange={(e) => setTargetStarId(e.currentTarget.value)}
-              style={INPUT_STYLE}
-              disabled={launching}
-            >
-              <option value="">Select...</option>
-              {projectOptions.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        <button
-          type="button"
-          onClick={handleLaunch}
-          disabled={launching}
-          style={BUTTON_STYLE}
-          data-testid="fleet-launch-button"
-        >
-          {launching ? "Launching..." : "Launch fleet"}
-        </button>
-        {launchError !== null ? <p style={ERROR_STYLE}>{launchError}</p> : null}
-      </section>
+      <FleetOrchestrator
+        catalog={props.catalog}
+        composerStarId={props.composerStarId}
+        onLaunched={handleLaunched}
+      />
 
       <section style={LIST_STYLE} aria-label="Fleet runs">
         <h2 style={SECTION_HEADING_STYLE}>Fleet runs</h2>
