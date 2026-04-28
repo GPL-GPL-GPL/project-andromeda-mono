@@ -35,6 +35,7 @@ import {
   saveLayoutSettings,
   type LayoutSettings
 } from "./layoutSettings";
+import { FleetsTab } from "./FleetsTab";
 import { MissionsTab } from "./MissionsTab";
 import { Onboarding, type OnboardingProps } from "./Onboarding";
 import { TermTooltip } from "./TermTooltip";
@@ -661,7 +662,7 @@ export function renderFirstRunPhase(input: FirstRunPhaseInput): ReactElement {
   );
 }
 
-type SidebarTab = "catalog" | "missions" | "observatory";
+type SidebarTab = "catalog" | "missions" | "fleets" | "observatory";
 
 function MainShell(props: MainShellProps): ReactElement {
   const { catalogRoot, usageIntervalMs, sceneFactory } = props;
@@ -1053,7 +1054,7 @@ function MainShell(props: MainShellProps): ReactElement {
           style={buildSidePanelStyle()}
         >
           <div data-component="andromeda-tab-row" style={buildTabRowStyle()}>
-            {(["catalog", "missions", "observatory"] as const).map((tab) => {
+            {(["catalog", "missions", "fleets", "observatory"] as const).map((tab) => {
               const isActive = tab === activeTab;
               return (
                 <TermTooltip key={tab} term={`tab:${tab}` as const}>
@@ -1205,6 +1206,14 @@ function MainShell(props: MainShellProps): ReactElement {
                   );
                   sceneRef.current?.setActiveMissions(active);
                 }}
+              />
+            </div>
+          ) : null}
+          {activeTab === "fleets" ? (
+            <div style={buildSectionBodyStyle()}>
+              <FleetsTab
+                catalog={stars.map((s) => s.catalogEntry)}
+                composerStarId={composerStarId}
               />
             </div>
           ) : null}

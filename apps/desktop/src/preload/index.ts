@@ -16,6 +16,23 @@ import {
 } from "@andromeda/shared/ipc/catalogChannels";
 import { andromedaIpcChannels } from "@andromeda/shared/ipc/channels";
 import {
+  FLEET_EVENT_CHANNEL,
+  fleetIpcChannels,
+  type FleetAbortLaneRequestPayload,
+  type FleetAbortRunRequestPayload,
+  type FleetEventPayload,
+  type FleetGetRequestPayload,
+  type FleetIpcFailure,
+  type FleetIpcSuccess,
+  type FleetPreloadApi,
+  type FleetStartRequestPayload,
+  type FleetGetResponsePayload,
+  type FleetListResponsePayload,
+  type FleetStartResponsePayload,
+  type FleetAbortLaneResponsePayload,
+  type FleetAbortRunResponsePayload
+} from "@andromeda/shared/ipc/fleetChannels";
+import {
   missionIpcChannels,
   type MissionCreateRequestPayload,
   type MissionCreateResponsePayload,
@@ -181,10 +198,46 @@ const usageApi: UsagePreloadApi = {
     >
 };
 
+const fleetApi: FleetPreloadApi = {
+  start: (payload: FleetStartRequestPayload) =>
+    ipcRenderer.invoke(fleetIpcChannels.start, payload) as Promise<
+      | FleetIpcSuccess<typeof fleetIpcChannels.start, FleetStartResponsePayload>
+      | FleetIpcFailure<typeof fleetIpcChannels.start>
+    >,
+  list: () =>
+    ipcRenderer.invoke(fleetIpcChannels.list) as Promise<
+      | FleetIpcSuccess<typeof fleetIpcChannels.list, FleetListResponsePayload>
+      | FleetIpcFailure<typeof fleetIpcChannels.list>
+    >,
+  get: (payload: FleetGetRequestPayload) =>
+    ipcRenderer.invoke(fleetIpcChannels.get, payload) as Promise<
+      | FleetIpcSuccess<typeof fleetIpcChannels.get, FleetGetResponsePayload>
+      | FleetIpcFailure<typeof fleetIpcChannels.get>
+    >,
+  abortLane: (payload: FleetAbortLaneRequestPayload) =>
+    ipcRenderer.invoke(fleetIpcChannels.abortLane, payload) as Promise<
+      | FleetIpcSuccess<typeof fleetIpcChannels.abortLane, FleetAbortLaneResponsePayload>
+      | FleetIpcFailure<typeof fleetIpcChannels.abortLane>
+    >,
+  abortRun: (payload: FleetAbortRunRequestPayload) =>
+    ipcRenderer.invoke(fleetIpcChannels.abortRun, payload) as Promise<
+      | FleetIpcSuccess<typeof fleetIpcChannels.abortRun, FleetAbortRunResponsePayload>
+      | FleetIpcFailure<typeof fleetIpcChannels.abortRun>
+    >,
+  onEvent: (listener: (payload: FleetEventPayload) => void) => {
+    const wrapped = (_event: unknown, payload: FleetEventPayload): void => listener(payload);
+    ipcRenderer.on(FLEET_EVENT_CHANNEL, wrapped);
+    return () => {
+      ipcRenderer.removeListener(FLEET_EVENT_CHANNEL, wrapped);
+    };
+  }
+};
+
 export interface AndromedaWindowApi extends AndromedaPreloadApi {
   readonly catalog: CatalogPreloadApi;
   readonly mission: MissionPreloadApi;
   readonly usage: UsagePreloadApi;
+  readonly fleet: FleetPreloadApi;
 }
 
 const andromedaApi: AndromedaWindowApi = {
@@ -192,7 +245,8 @@ const andromedaApi: AndromedaWindowApi = {
     ipcRenderer.invoke(andromedaIpcChannels.getAppEnvironment) as Promise<AppEnvironment>,
   catalog: catalogApi,
   mission: missionApi,
-  usage: usageApi
+  usage: usageApi,
+  fleet: fleetApi
 };
 
 contextBridge.exposeInMainWorld("andromeda", andromedaApi);

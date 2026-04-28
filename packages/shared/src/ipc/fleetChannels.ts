@@ -125,3 +125,56 @@ export type FleetIpcResponse =
   | FleetIpcFailure<typeof fleetIpcChannels.abortLane>
   | FleetIpcSuccess<typeof fleetIpcChannels.abortRun, FleetAbortRunResponsePayload>
   | FleetIpcFailure<typeof fleetIpcChannels.abortRun>;
+
+// ---------------------------------------------------------------------------
+// Push event channel (main -> renderer)
+// ---------------------------------------------------------------------------
+
+export const FLEET_EVENT_CHANNEL = "andromeda:fleet:event";
+
+export interface FleetEventPayload {
+  readonly fleetRunId: string;
+  readonly missionId: string;
+  readonly status: import("@andromeda/shared/domain/types").MissionStatus;
+}
+
+// ---------------------------------------------------------------------------
+// Preload-facing API surface (typed for renderer consumption)
+// ---------------------------------------------------------------------------
+
+export interface FleetPreloadApi {
+  start(
+    payload: FleetStartRequestPayload
+  ): Promise<
+    | FleetIpcSuccess<typeof fleetIpcChannels.start, FleetStartResponsePayload>
+    | FleetIpcFailure<typeof fleetIpcChannels.start>
+  >;
+  list(): Promise<
+    | FleetIpcSuccess<typeof fleetIpcChannels.list, FleetListResponsePayload>
+    | FleetIpcFailure<typeof fleetIpcChannels.list>
+  >;
+  get(
+    payload: FleetGetRequestPayload
+  ): Promise<
+    | FleetIpcSuccess<typeof fleetIpcChannels.get, FleetGetResponsePayload>
+    | FleetIpcFailure<typeof fleetIpcChannels.get>
+  >;
+  abortLane(
+    payload: FleetAbortLaneRequestPayload
+  ): Promise<
+    | FleetIpcSuccess<typeof fleetIpcChannels.abortLane, FleetAbortLaneResponsePayload>
+    | FleetIpcFailure<typeof fleetIpcChannels.abortLane>
+  >;
+  abortRun(
+    payload: FleetAbortRunRequestPayload
+  ): Promise<
+    | FleetIpcSuccess<typeof fleetIpcChannels.abortRun, FleetAbortRunResponsePayload>
+    | FleetIpcFailure<typeof fleetIpcChannels.abortRun>
+  >;
+  /**
+   * Subscribe to fleet:event push notifications. Returns an unsubscribe
+   * function. Listeners fire whenever a fleet-grouped mission transitions
+   * status, so the renderer can re-fetch fleet state without polling.
+   */
+  onEvent(listener: (payload: FleetEventPayload) => void): () => void;
+}

@@ -159,6 +159,11 @@ export const ANDROMEDA_TERMS = {
     category: "tab",
     title: "Observatory",
     body: "Token usage, cost, and project heat across Andromeda agent sessions."
+  },
+  "tab:fleets": {
+    category: "tab",
+    title: "Fleets",
+    body: "Multi-mission parallel runs from a fleet-spec. Each lane spawns one Mission; the runner gates waves and merges atomic per-wave."
   }
 } as const satisfies Readonly<Record<string, AndromedaTerm>>;
 
