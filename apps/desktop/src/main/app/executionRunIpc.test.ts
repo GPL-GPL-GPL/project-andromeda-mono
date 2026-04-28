@@ -11,8 +11,10 @@ import {
   type FollowUpExecutionNodeSessionCommand,
   type StartedExecutionNodeSession,
   type StartExecutionNodeSessionCommand,
+  type WorktreeManager,
   type WorktreeMerger
 } from "@andromeda/runtime";
+import { executionRunNodeWorktreeKey } from "@andromeda/runtime";
 import type {
   ExecutionRunCreateInput,
   ExecutionRunKind,
@@ -240,6 +242,59 @@ function makeWorktreeMerger(): WorktreeMerger {
       removedBranch: true
     }))
   };
+}
+
+class FakeWorktreeManager implements WorktreeManager, WorktreeMerger {
+  public readonly allocations: string[] = [];
+  public readonly releases: string[] = [];
+  public readonly summarizeDiff = vi.fn(async (worktreeKey: string) => ({
+    missionId: worktreeKey,
+    projectRepoPath: "C:/projects/star-1",
+    projectBranch: "main",
+    missionBranch: `andromeda/mission/${worktreeKey}`,
+    baseCommitSha: "base-sha",
+    headCommitSha: "head-sha",
+    insertions: 12,
+    deletions: 3,
+    changedFiles: [{ path: "src/app.ts", change: "modified" as const }],
+    pendingWorktreeFiles: [],
+    projectHasUncommittedChanges: false,
+    worktreeHasUncommittedChanges: false
+  }));
+  public readonly mergeIntoProject = vi.fn(async (worktreeKey: string) => ({
+    missionId: worktreeKey,
+    projectRepoPath: "C:/projects/star-1",
+    projectBranch: "main",
+    missionBranch: `andromeda/mission/${worktreeKey}`,
+    mergedCommitSha: "merge-sha",
+    removedWorktree: true
+  }));
+  public readonly discard = vi.fn(async (worktreeKey: string) => ({
+    missionId: worktreeKey,
+    projectRepoPath: "C:/projects/star-1",
+    missionBranch: `andromeda/mission/${worktreeKey}`,
+    removedWorktree: true,
+    removedBranch: true
+  }));
+
+  public async allocate(missionId: string) {
+    this.allocations.push(missionId);
+    return {
+      path: `C:/worktrees/${missionId}`,
+      branch: `andromeda/mission/${missionId}`
+    };
+  }
+
+  public async release(missionId: string): Promise<void> {
+    this.releases.push(missionId);
+  }
+
+  public async list() {
+    return this.allocations.map((missionId) => ({
+      missionId,
+      path: `C:/worktrees/${missionId}`
+    }));
+  }
 }
 
 describe("ExecutionRunIpc", () => {
@@ -609,10 +664,13 @@ describe("ExecutionRunIpc", () => {
     if (node === undefined) return;
 
     const driver = new RecordingExecutionSessionDriver(service);
+    const worktreeManager = new FakeWorktreeManager();
     const ipc = new ExecutionRunIpc({
       executionRunService: service,
       auditLog,
-      executionSessionDriver: driver
+      executionSessionDriver: driver,
+      worktreeManager,
+      worktreeMerger: worktreeManager
     });
     ipc.register();
     const startNode = handlers.get(executionRunIpcChannels.startNode);
@@ -638,12 +696,21 @@ describe("ExecutionRunIpc", () => {
     const completed = await completeNode({}, command);
 
     expect(driver.starts).toEqual([command]);
+    expect(worktreeManager.allocations).toEqual([
+      executionRunNodeWorktreeKey(created.run.id, node.id)
+    ]);
     expect(driver.followUps).toEqual([{ ...command, prompt: "  next turn  " }]);
     expect(driver.completions).toEqual([command]);
     expect(started).toMatchObject({
       ok: true,
       channel: executionRunIpcChannels.startNode,
-      data: { run: { status: "running" }, node: { status: "running" } }
+      data: {
+        run: { status: "running" },
+        node: {
+          status: "running",
+          worktreePath: `C:/worktrees/${executionRunNodeWorktreeKey(created.run.id, node.id)}`
+        }
+      }
     });
     expect(followed).toMatchObject({
       ok: true,
@@ -933,6 +1000,72 @@ describe("ExecutionRunIpc", () => {
     expect((await collectAudit(auditLog)).map((entry) => entry.actionKind)).toEqual([
       "executionRun.worktree.merged",
       "executionRun.worktree.discarded"
+    ]);
+  });
+
+  it("uses native ExecutionRun node identity for worktree allocation and merge commands", async () => {
+    const service = new ExecutionRunService({ store: new InMemoryExecutionRunStore() });
+    const auditLog = new InMemoryMissionAuditLog();
+    const worktreeManager = new FakeWorktreeManager();
+    const created = await service.create({ run: runInput, nodes: [nodeInputBase] });
+    const node = created.nodes[0];
+    expect(node).toBeDefined();
+    if (node === undefined) return;
+    const driver = new RecordingExecutionSessionDriver(service);
+    const ipc = new ExecutionRunIpc({
+      executionRunService: service,
+      auditLog,
+      executionSessionDriver: driver,
+      worktreeManager,
+      worktreeMerger: worktreeManager,
+      idFactory: vi
+        .fn()
+        .mockReturnValueOnce("audit-allocate")
+        .mockReturnValueOnce("trace-allocate")
+        .mockReturnValueOnce("audit-merge")
+        .mockReturnValueOnce("trace-merge"),
+      now: () => "2026-04-28T12:00:00.000Z"
+    });
+    ipc.register();
+    const start = handlers.get(executionRunIpcChannels.startNode);
+    const summarize = handlers.get(executionRunIpcChannels.summarizeWorktreeDiff);
+    const merge = handlers.get(executionRunIpcChannels.mergeWorktree);
+    expect(start).toBeDefined();
+    expect(summarize).toBeDefined();
+    expect(merge).toBeDefined();
+    if (start === undefined || summarize === undefined || merge === undefined) return;
+    const command = { executionRunId: created.run.id, executionNodeId: node.id };
+    const worktreeKey = executionRunNodeWorktreeKey(created.run.id, node.id);
+
+    await expect(start({}, command)).resolves.toMatchObject({
+      ok: true,
+      data: {
+        node: {
+          id: node.id,
+          worktreePath: `C:/worktrees/${worktreeKey}`
+        }
+      }
+    });
+    expect(worktreeManager.allocations).toEqual([worktreeKey]);
+    await expect(summarize({}, command)).resolves.toMatchObject({
+      ok: true,
+      data: {
+        worktreeKey,
+        projectRepoPath: "C:/projects/star-1"
+      }
+    });
+    await expect(merge({}, command)).resolves.toMatchObject({
+      ok: true,
+      data: {
+        worktreeKey,
+        mergedCommitSha: "merge-sha"
+      }
+    });
+    expect(worktreeManager.summarizeDiff).toHaveBeenCalledWith(worktreeKey);
+    expect(worktreeManager.mergeIntoProject).toHaveBeenCalledWith(worktreeKey);
+    expect((await collectAudit(auditLog)).map((entry) => entry.actionKind)).toEqual([
+      "executionRun.worktree.allocated",
+      "executionRun.worktree.merged"
     ]);
   });
 

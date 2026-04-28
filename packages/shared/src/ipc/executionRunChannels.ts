@@ -163,7 +163,8 @@ export interface ExecutionRunRevealWorktreeResponsePayload {
 export interface ExecutionRunSummarizeWorktreeDiffResponsePayload {
   readonly executionRunId: string;
   readonly executionNodeId: string;
-  readonly legacyMissionId: string;
+  readonly worktreeKey: string;
+  readonly legacyMissionId?: string;
   readonly projectRepoPath: string;
   readonly projectBranch: string;
   readonly missionBranch: string;
@@ -180,7 +181,8 @@ export interface ExecutionRunSummarizeWorktreeDiffResponsePayload {
 export interface ExecutionRunMergeWorktreeResponsePayload {
   readonly executionRunId: string;
   readonly executionNodeId: string;
-  readonly legacyMissionId: string;
+  readonly worktreeKey: string;
+  readonly legacyMissionId?: string;
   readonly projectRepoPath: string;
   readonly projectBranch: string;
   readonly missionBranch: string;
@@ -191,7 +193,8 @@ export interface ExecutionRunMergeWorktreeResponsePayload {
 export interface ExecutionRunDiscardWorktreeResponsePayload {
   readonly executionRunId: string;
   readonly executionNodeId: string;
-  readonly legacyMissionId: string;
+  readonly worktreeKey: string;
+  readonly legacyMissionId?: string;
   readonly projectRepoPath: string;
   readonly missionBranch: string;
   readonly removedWorktree: boolean;

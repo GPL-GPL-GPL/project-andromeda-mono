@@ -68,6 +68,16 @@ export class ExecutionRunService {
     return this.requireRunWithNodes(input.executionRunId);
   }
 
+  public async setNodeWorktreePath(
+    executionRunId: string,
+    executionNodeId: string,
+    worktreePath: string | null
+  ): Promise<ExecutionRunWithNodes> {
+    await this.requireNode(executionNodeId, executionRunId);
+    await this.deps.store.setNodeWorktreePath(executionNodeId, worktreePath);
+    return this.requireRunWithNodes(executionRunId);
+  }
+
   public async startNode(
     executionRunId: string,
     executionNodeId: string

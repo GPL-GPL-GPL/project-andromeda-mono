@@ -5,7 +5,8 @@ import { BrowserWindow, ipcMain, shell } from "electron";
 import {
   buildFleetExecutionRunCommand,
   buildFleetExecutionRunCommandFromPlan,
-  buildSingleExecutionRunCommand
+  buildSingleExecutionRunCommand,
+  executionRunNodeWorktreeKey
 } from "@andromeda/runtime";
 import type {
   CreateExecutionRunCommand,
@@ -14,6 +15,7 @@ import type {
   ExecutionRunWithNodes,
   ExecutionSessionDriver,
   MissionAuditLog,
+  WorktreeManager,
   WorktreeMerger
 } from "@andromeda/runtime";
 import type {
@@ -53,6 +55,7 @@ export interface ExecutionRunIpcDependencies {
   readonly executionRunService: ExecutionRunService;
   readonly auditLog: MissionAuditLog;
   readonly executionSessionDriver?: ExecutionRunSessionDriver;
+  readonly worktreeManager?: WorktreeManager;
   readonly worktreeMerger?: WorktreeMerger;
   readonly idFactory?: () => string;
   readonly now?: () => string;
@@ -307,8 +310,10 @@ export class ExecutionRunIpc {
   > {
     const driver = this.deps.executionSessionDriver;
     if (driver !== undefined) {
+      let allocatedWorktreeKey: string | null = null;
       try {
         const before = await this.deps.executionRunService.get(payload.executionRunId);
+        allocatedWorktreeKey = await this.ensureNodeWorktree(payload);
         const started = await driver.startNode({
           executionRunId: payload.executionRunId,
           executionNodeId: payload.executionNodeId
@@ -320,6 +325,9 @@ export class ExecutionRunIpc {
           data: { run: started.state.run, node: started.node }
         };
       } catch (error) {
+        if (allocatedWorktreeKey !== null) {
+          await this.releaseFailedStartWorktree(payload, allocatedWorktreeKey);
+        }
         return this.failure(executionRunIpcChannels.startNode, error);
       }
     }
@@ -497,15 +505,16 @@ export class ExecutionRunIpc {
     try {
       const merger = this.requireWorktreeMerger();
       const { node } = await this.requireRunWithNode(payload);
-      const legacyMissionId = requireLegacyMissionId(node, "summarizeWorktreeDiff");
-      const summary = await merger.summarizeDiff(legacyMissionId);
+      const worktreeKey = worktreeIdentityForNode(node);
+      const summary = await merger.summarizeDiff(worktreeKey);
       return {
         ok: true,
         channel: executionRunIpcChannels.summarizeWorktreeDiff,
         data: {
           executionRunId: payload.executionRunId,
           executionNodeId: payload.executionNodeId,
-          legacyMissionId,
+          worktreeKey,
+          ...(node.legacyMissionId !== undefined ? { legacyMissionId: node.legacyMissionId } : {}),
           projectRepoPath: summary.projectRepoPath,
           projectBranch: summary.projectBranch,
           missionBranch: summary.missionBranch,
@@ -536,8 +545,8 @@ export class ExecutionRunIpc {
     try {
       const merger = this.requireWorktreeMerger();
       const before = await this.requireRunWithNode(payload);
-      const legacyMissionId = requireLegacyMissionId(before.node, "mergeWorktree");
-      const result = await merger.mergeIntoProject(legacyMissionId);
+      const worktreeKey = worktreeIdentityForNode(before.node);
+      const result = await merger.mergeIntoProject(worktreeKey);
       const state = await this.deps.executionRunService.completeNode(
         payload.executionRunId,
         payload.executionNodeId
@@ -546,7 +555,10 @@ export class ExecutionRunIpc {
       await this.recordExecutionAudit(state.run, "executionRun.worktree.merged", {
         executionRunId: state.run.id,
         executionNodeId: payload.executionNodeId,
-        legacyMissionId,
+        worktreeKey,
+        ...(before.node.legacyMissionId !== undefined
+          ? { legacyMissionId: before.node.legacyMissionId }
+          : {}),
         projectBranch: result.projectBranch,
         missionBranch: result.missionBranch,
         mergedCommitSha: result.mergedCommitSha
@@ -557,7 +569,10 @@ export class ExecutionRunIpc {
         data: {
           executionRunId: payload.executionRunId,
           executionNodeId: payload.executionNodeId,
-          legacyMissionId,
+          worktreeKey,
+          ...(before.node.legacyMissionId !== undefined
+            ? { legacyMissionId: before.node.legacyMissionId }
+            : {}),
           projectRepoPath: result.projectRepoPath,
           projectBranch: result.projectBranch,
           missionBranch: result.missionBranch,
@@ -582,8 +597,8 @@ export class ExecutionRunIpc {
     try {
       const merger = this.requireWorktreeMerger();
       const before = await this.requireRunWithNode(payload);
-      const legacyMissionId = requireLegacyMissionId(before.node, "discardWorktree");
-      const result = await merger.discard(legacyMissionId);
+      const worktreeKey = worktreeIdentityForNode(before.node);
+      const result = await merger.discard(worktreeKey);
       const state = await this.deps.executionRunService.abortNode(
         payload.executionRunId,
         payload.executionNodeId
@@ -592,7 +607,10 @@ export class ExecutionRunIpc {
       await this.recordExecutionAudit(state.run, "executionRun.worktree.discarded", {
         executionRunId: state.run.id,
         executionNodeId: payload.executionNodeId,
-        legacyMissionId,
+        worktreeKey,
+        ...(before.node.legacyMissionId !== undefined
+          ? { legacyMissionId: before.node.legacyMissionId }
+          : {}),
         missionBranch: result.missionBranch,
         removedBranch: result.removedBranch
       }, state.nodes.find((node) => node.id === payload.executionNodeId));
@@ -602,7 +620,10 @@ export class ExecutionRunIpc {
         data: {
           executionRunId: payload.executionRunId,
           executionNodeId: payload.executionNodeId,
-          legacyMissionId,
+          worktreeKey,
+          ...(before.node.legacyMissionId !== undefined
+            ? { legacyMissionId: before.node.legacyMissionId }
+            : {}),
           projectRepoPath: result.projectRepoPath,
           missionBranch: result.missionBranch,
           removedWorktree: result.removedWorktree,
@@ -728,6 +749,61 @@ export class ExecutionRunIpc {
       );
     }
     return this.deps.worktreeMerger;
+  }
+
+  private requireWorktreeManager(): WorktreeManager {
+    if (this.deps.worktreeManager === undefined) {
+      throw new Error(
+        "executionRunIpc: no WorktreeManager available for ExecutionRun node start."
+      );
+    }
+    return this.deps.worktreeManager;
+  }
+
+  private async ensureNodeWorktree(
+    payload: ExecutionRunNodeCommandRequestPayload
+  ): Promise<string | null> {
+    const { state, node } = await this.requireRunWithNode(payload);
+    if (node.worktreePath !== null) {
+      return null;
+    }
+    const worktreeKey = worktreeIdentityForNode(node);
+    const allocation = await this.requireWorktreeManager().allocate(worktreeKey);
+    const updated = await this.deps.executionRunService.setNodeWorktreePath(
+      payload.executionRunId,
+      payload.executionNodeId,
+      allocation.path
+    );
+    await this.recordExecutionAudit(
+      updated.run,
+      "executionRun.worktree.allocated",
+      {
+        executionRunId: updated.run.id,
+        executionNodeId: payload.executionNodeId,
+        worktreeKey,
+        worktreePath: allocation.path,
+        branch: allocation.branch
+      },
+      updated.nodes.find((entry) => entry.id === payload.executionNodeId)
+    );
+    this.broadcastStateChanges(state, updated);
+    return worktreeKey;
+  }
+
+  private async releaseFailedStartWorktree(
+    payload: ExecutionRunNodeCommandRequestPayload,
+    worktreeKey: string
+  ): Promise<void> {
+    try {
+      await this.deps.worktreeManager?.release(worktreeKey);
+      await this.deps.executionRunService.setNodeWorktreePath(
+        payload.executionRunId,
+        payload.executionNodeId,
+        null
+      );
+    } catch (releaseError) {
+      console.error("executionRunIpc: failed to release worktree after start failure", releaseError);
+    }
   }
 
   private async recordExecutionAudit(
@@ -908,11 +984,9 @@ function resolveAuditProjectId(run: ExecutionRun): string | null {
   return run.target.kind === "project" ? run.target.starId : null;
 }
 
-function requireLegacyMissionId(node: ExecutionRunNode, operation: string): string {
+function worktreeIdentityForNode(node: ExecutionRunNode): string {
   if (node.legacyMissionId !== undefined) {
     return node.legacyMissionId;
   }
-  throw new Error(
-    `executionRunIpc.${operation}: node "${node.id}" has no legacyMissionId; native worktree backend is not wired for this node yet.`
-  );
+  return executionRunNodeWorktreeKey(node.executionRunId, node.id);
 }

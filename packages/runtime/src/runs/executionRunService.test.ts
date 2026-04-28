@@ -41,6 +41,20 @@ describe("ExecutionRunService", () => {
     expect(started.nodes[0]?.status).toBe("running");
   });
 
+  it("persists a node worktree path through the service boundary", async () => {
+    const service = new ExecutionRunService({ store: new InMemoryExecutionRunStore() });
+    const created = await service.create({ run: runInput, nodes: [nodeInput] });
+    const node = created.nodes[0]!;
+
+    const updated = await service.setNodeWorktreePath(
+      created.run.id,
+      node.id,
+      "C:/tmp/execution-worktree"
+    );
+
+    expect(updated.nodes[0]?.worktreePath).toBe("C:/tmp/execution-worktree");
+  });
+
   it("supports follow-up from awaiting and completes the run when all nodes succeed", async () => {
     const store = new InMemoryExecutionRunStore();
     const service = new ExecutionRunService({ store });

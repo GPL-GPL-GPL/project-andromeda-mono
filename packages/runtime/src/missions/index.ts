@@ -65,7 +65,11 @@ export {
   type MissionAuditQuery
 } from "./auditLog";
 export {
+  CompositeProjectPathResolver,
+  ExecutionRunProjectPathResolver,
   MissionStoreProjectPathResolver,
+  type CompositeProjectPathResolverDependencies,
+  type ExecutionRunProjectPathResolverDependencies,
   type MissionStoreProjectPathResolverDependencies
 } from "./projectPathResolver";
 export {

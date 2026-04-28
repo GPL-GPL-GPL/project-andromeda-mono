@@ -60,6 +60,13 @@ export {
 export { SqlJsExecutionRunStore } from "./persistedExecutionRunStore";
 
 export {
+  EXECUTION_RUN_WORKTREE_KEY_PREFIX,
+  executionRunNodeWorktreeKey,
+  parseExecutionRunNodeWorktreeKey,
+  type ExecutionRunNodeWorktreeIdentity
+} from "./executionRunWorktreeIdentity";
+
+export {
   LEGACY_EXECUTION_RUN_MIGRATION_ARTIFACT_TYPE,
   LegacyExecutionRunMigrator,
   buildLegacyExecutionRunMigrationArtifact,
