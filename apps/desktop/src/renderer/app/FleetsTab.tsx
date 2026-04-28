@@ -203,7 +203,12 @@ export function FleetDetailView(props: FleetDetailViewProps): ReactElement {
             type="button"
             onClick={props.onAbortRun}
             style={DETAIL_ABORT_BUTTON_STYLE}
-            disabled={fleet.status === "succeeded" || fleet.status === "failed" || fleet.status === "aborted"}
+            disabled={
+              fleet.status === "succeeded" ||
+              fleet.status === "failed" ||
+              fleet.status === "blocked" ||
+              fleet.status === "aborted"
+            }
           >
             Abort run
           </button>

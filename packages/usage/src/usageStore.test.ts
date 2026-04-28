@@ -1,7 +1,57 @@
-import { describe, expect, it } from "vitest";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Database, SqlJsStatic } from "sql.js";
 
 import { SqliteUsageStore } from "./usageStore";
 import type { UsageEvent } from "./types";
+
+let sqlJs: SqlJsStatic | null = null;
+let initError: unknown = null;
+
+beforeAll(async () => {
+  try {
+    const localRequire = createRequire(import.meta.url);
+    const initSqlJs = localRequire("sql.js") as (
+      config?: { readonly locateFile?: (file: string) => string }
+    ) => Promise<SqlJsStatic>;
+    const packageJsonPath = localRequire.resolve("sql.js/package.json");
+    const distDir = path.join(path.dirname(packageJsonPath), "dist");
+    sqlJs = await initSqlJs({ locateFile: (file: string): string => path.join(distDir, file) });
+  } catch (err) {
+    initError = err;
+  }
+});
+
+afterAll(() => {
+  sqlJs = null;
+});
+
+function freshUsageDb(): Database {
+  if (sqlJs === null) {
+    throw new Error(`sql.js failed to initialize: ${String(initError)}`);
+  }
+  const db = new sqlJs.Database();
+  db.run(`CREATE TABLE usage_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    mission_id TEXT,
+    project_id TEXT,
+    occurred_at TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    reasoning_tokens INTEGER NOT NULL,
+    cost_usd REAL,
+    model TEXT,
+    payload_json TEXT NOT NULL
+  )`);
+  return db;
+}
 
 function buildEvent(overrides: Partial<UsageEvent> & Pick<UsageEvent, "id">): UsageEvent {
   return {
@@ -77,5 +127,65 @@ describe("SqliteUsageStore.query", () => {
     const result = store.query({});
 
     expect(result.map((e) => e.id)).toEqual(["earlier", "later"]);
+  });
+
+  it("persists rows through sql.js with first-write-wins and purgeOlderThan", () => {
+    if (sqlJs === null) {
+      console.warn("skipping SqliteUsageStore sql.js test: sql.js not loaded");
+      return;
+    }
+
+    const db = freshUsageDb();
+    let persistCalls = 0;
+    const store = new SqliteUsageStore(db, () => {
+      persistCalls += 1;
+    });
+
+    store.add(
+      buildEvent({
+        id: "dup",
+        missionId: "m1",
+        projectId: "p1",
+        occurredAt: "2026-04-20T00:00:00.000Z",
+        inputTokens: 7,
+        payload: { first: true }
+      })
+    );
+    store.add(buildEvent({ id: "dup", inputTokens: 99, payload: { first: false } }));
+    store.addBatch([
+      buildEvent({
+        id: "recent",
+        missionId: "m1",
+        projectId: "p1",
+        occurredAt: "2026-04-26T00:00:00.000Z",
+        model: "claude-sonnet-4-6"
+      }),
+      buildEvent({
+        id: "other",
+        missionId: "m2",
+        projectId: "p2",
+        occurredAt: "2026-04-25T00:00:00.000Z",
+        model: "claude-haiku-4-5"
+      })
+    ]);
+
+    expect(store.query({ missionId: "m1" }).map((event) => event.id)).toEqual([
+      "dup",
+      "recent"
+    ]);
+    expect(store.query({ model: "claude-sonnet-4-6" }).map((event) => event.id)).toEqual([
+      "recent"
+    ]);
+    expect(store.query({}).find((event) => event.id === "dup")?.inputTokens).toBe(7);
+    expect(store.query({}).find((event) => event.id === "dup")?.payload).toEqual({
+      first: true
+    });
+
+    const removed = store.purgeOlderThan("2026-04-24T00:00:00.000Z");
+    expect(removed).toBe(1);
+    expect(store.query({}).map((event) => event.id)).toEqual(["other", "recent"]);
+    expect(persistCalls).toBe(3);
+
+    db.close();
   });
 });

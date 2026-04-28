@@ -5,6 +5,8 @@ import type { Mission } from "@andromeda/shared/domain/types";
 import {
   ANDROMEDA_SESSION_CLOSED_MARKER,
   ANDROMEDA_TURN_END_MARKER,
+  type AndromedaAgentToolCallUsageRecordInput,
+  type AndromedaAgentUsageRecordInput,
   AndromedaAgentAdapter
 } from "./andromedaAgentAdapter";
 
@@ -119,11 +121,17 @@ describe("AndromedaAgentAdapter.spawn", () => {
     queueMicrotask(() => {
       pushMessage(state, {
         type: "assistant",
+        uuid: "assistant-uuid-1",
         session_id: "sdk-session-fake",
         message: {
           content: [
             { type: "text", text: "Reading files..." },
-            { type: "tool_use", name: "Read", input: { file_path: "/tmp/wt-test/README.md" } }
+            {
+              type: "tool_use",
+              id: "tool-use-1",
+              name: "Read",
+              input: { file_path: "/tmp/wt-test/README.md" }
+            }
           ]
         }
       });
@@ -134,13 +142,22 @@ describe("AndromedaAgentAdapter.spawn", () => {
     expect(events[0]?.kind).toBe("review");
     expect((events[0]?.payload as { kind: string }).kind).toBe("assistant-turn");
     const payload = events[0]?.payload as {
-      toolUses: ReadonlyArray<{ name: string; input: unknown }>;
+      toolUses: ReadonlyArray<{ id: string | null; index: number; name: string; input: unknown }>;
       text: string;
+      sessionId: string;
+      assistantMessageId: string;
     };
     expect(payload.toolUses).toEqual([
-      { name: "Read", input: { file_path: "/tmp/wt-test/README.md" } }
+      {
+        id: "tool-use-1",
+        index: 0,
+        name: "Read",
+        input: { file_path: "/tmp/wt-test/README.md" }
+      }
     ]);
     expect(payload.text).toBe("Reading files...");
+    expect(payload.sessionId).toBe("sdk-session-fake");
+    expect(payload.assistantMessageId).toBe("assistant-uuid-1");
   });
 });
 
@@ -323,6 +340,201 @@ describe("AndromedaAgentAdapter.detect + describeCapabilities", () => {
 });
 
 describe("AndromedaAgentAdapter sdkMessage projection", () => {
+  it("records successful SDK result usage and enriches turn-end telemetry", async () => {
+    const { state, session } = makeFakeSession();
+    const factory = () => session as never;
+    const recorded: AndromedaAgentUsageRecordInput[] = [];
+    const adapter = new AndromedaAgentAdapter({
+      sessionFactory: factory,
+      now: () => "2026-04-26T12:00:00.000Z",
+      usageRecorder: {
+        recordSdkTurn(input) {
+          recorded.push(input);
+        },
+        recordSdkToolCalls() {
+          throw new Error("unexpected tool-call record");
+        }
+      }
+    });
+
+    const worker = await adapter.spawn(fakeMission());
+
+    queueMicrotask(() => {
+      pushMessage(state, {
+        type: "result",
+        subtype: "success",
+        uuid: "result-uuid-1",
+        session_id: "sdk-session-fake",
+        stop_reason: "end_turn",
+        num_turns: 1,
+        total_cost_usd: 0.012,
+        duration_ms: 1500,
+        duration_api_ms: 1200,
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_read_input_tokens: 1,
+          cache_creation_input_tokens: 2
+        },
+        modelUsage: {
+          "claude-sonnet-4-6": {
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheReadInputTokens: 1,
+            cacheCreationInputTokens: 2,
+            costUSD: 0.012
+          }
+        }
+      });
+    });
+
+    const events = await collectEvents(adapter.streamEvents(worker.id), 1);
+
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      missionId: "mission-test",
+      projectId: "star-test",
+      workerId: worker.id,
+      occurredAt: "2026-04-26T12:00:00.000Z",
+      source: "live"
+    });
+    expect(recorded[0]?.result).toMatchObject({ uuid: "result-uuid-1" });
+    expect(events[0]?.payload).toMatchObject({
+      [ANDROMEDA_TURN_END_MARKER]: true,
+      subtype: "success",
+      sessionId: "sdk-session-fake",
+      resultUuid: "result-uuid-1",
+      totalCostUsd: 0.012,
+      durationMs: 1500,
+      durationApiMs: 1200,
+      turnEndedAt: "2026-04-26T12:00:00.000Z",
+      usage: {
+        input_tokens: 10,
+        output_tokens: 5
+      },
+      modelUsage: {
+        "claude-sonnet-4-6": {
+          inputTokens: 10,
+          outputTokens: 5
+        }
+      },
+      model: "claude-sonnet-4-6",
+      models: ["claude-sonnet-4-6"]
+    });
+  });
+
+  it("sets model to null and sorts models for multi-model SDK results", async () => {
+    const { state, session } = makeFakeSession();
+    const factory = () => session as never;
+    const adapter = new AndromedaAgentAdapter({
+      sessionFactory: factory,
+      now: () => "2026-04-26T12:00:00.000Z"
+    });
+
+    const worker = await adapter.spawn(fakeMission());
+
+    queueMicrotask(() => {
+      pushMessage(state, {
+        type: "result",
+        subtype: "success",
+        uuid: "result-uuid-multi",
+        session_id: "sdk-session-fake",
+        stop_reason: "end_turn",
+        num_turns: 1,
+        total_cost_usd: 0.02,
+        duration_ms: 1000,
+        modelUsage: {
+          "claude-sonnet-4-6": { inputTokens: 6, outputTokens: 2 },
+          "claude-haiku-4-5": { inputTokens: 4, outputTokens: 3 }
+        }
+      });
+    });
+
+    const events = await collectEvents(adapter.streamEvents(worker.id), 1);
+
+    expect(events[0]?.payload).toMatchObject({
+      [ANDROMEDA_TURN_END_MARKER]: true,
+      resultUuid: "result-uuid-multi",
+      model: null,
+      models: ["claude-haiku-4-5", "claude-sonnet-4-6"]
+    });
+  });
+
+  it("records assistant tool-call usage and enriches assistant-turn audit payloads", async () => {
+    const { state, session } = makeFakeSession();
+    const factory = () => session as never;
+    const recorded: AndromedaAgentToolCallUsageRecordInput[] = [];
+    const adapter = new AndromedaAgentAdapter({
+      sessionFactory: factory,
+      now: () => "2026-04-26T12:00:00.000Z",
+      usageRecorder: {
+        recordSdkTurn() {
+          throw new Error("unexpected turn record");
+        },
+        recordSdkToolCalls(input) {
+          recorded.push(input);
+        }
+      }
+    });
+
+    const worker = await adapter.spawn(fakeMission());
+
+    queueMicrotask(() => {
+      pushMessage(state, {
+        type: "assistant",
+        uuid: "assistant-uuid-1",
+        session_id: "sdk-session-fake",
+        message: {
+          content: [
+            { type: "text", text: "Reading files..." },
+            {
+              type: "tool_use",
+              id: "tool-use-1",
+              name: "Read",
+              input: { file_path: "/tmp/wt-test/README.md" }
+            }
+          ]
+        }
+      });
+    });
+
+    const events = await collectEvents(adapter.streamEvents(worker.id), 1);
+
+    expect(recorded).toEqual([
+      {
+        missionId: "mission-test",
+        projectId: "star-test",
+        workerId: worker.id,
+        occurredAt: "2026-04-26T12:00:00.000Z",
+        sessionId: "sdk-session-fake",
+        assistantMessageId: "assistant-uuid-1",
+        source: "live",
+        toolCalls: [
+          {
+            id: "tool-use-1",
+            index: 0,
+            name: "Read",
+            input: { file_path: "/tmp/wt-test/README.md" }
+          }
+        ]
+      }
+    ]);
+    expect(events[0]?.payload).toMatchObject({
+      kind: "assistant-turn",
+      sessionId: "sdk-session-fake",
+      assistantMessageId: "assistant-uuid-1",
+      observedAt: "2026-04-26T12:00:00.000Z",
+      toolUses: [
+        {
+          id: "tool-use-1",
+          index: 0,
+          name: "Read",
+          input: { file_path: "/tmp/wt-test/README.md" }
+        }
+      ]
+    });
+  });
+
   it("projects an SDKResultError into a blocker event", async () => {
     const { state, session } = makeFakeSession();
     const factory = () => session as never;

@@ -4,8 +4,10 @@ export {
   InMemoryMissionStore,
   type MissionStore,
   type MissionCreateInput,
-  type MissionFilter
+  type MissionFilter,
+  type MissionTransitionListener
 } from "./missionStore";
+export { SqlJsMissionStore } from "./persistedMissionStore";
 export {
   FilesystemWorktreeManager,
   GitInitializationError,

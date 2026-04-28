@@ -40,7 +40,6 @@ import { MissionsTab } from "./MissionsTab";
 import { Onboarding, type OnboardingProps } from "./Onboarding";
 import { TermTooltip } from "./TermTooltip";
 import { toProjectStar } from "./toProjectStar";
-import "./App.css";
 
 const PROBE_PHASE_LOADING = "loading" as const;
 const PROBE_PHASE_FAILURE = "failure" as const;

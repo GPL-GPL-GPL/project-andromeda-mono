@@ -11,7 +11,6 @@
   },
   "dependencies": {
     "@andromeda/shared": "*",
-    "@react-three/fiber": "^9.6.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "three": "^0.184.0"

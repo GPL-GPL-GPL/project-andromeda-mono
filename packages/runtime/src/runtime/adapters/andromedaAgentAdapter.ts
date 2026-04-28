@@ -36,6 +36,44 @@ export const ANDROMEDA_TURN_END_MARKER = "__andromedaTurnEnd";
  */
 export const ANDROMEDA_SESSION_CLOSED_MARKER = "__andromedaSessionClosed";
 
+export interface AndromedaAgentUsageRecordInput {
+  readonly missionId: string | null;
+  readonly projectId: string | null;
+  readonly workerId: string | null;
+  readonly occurredAt: string;
+  readonly result: Readonly<Record<string, unknown>>;
+  readonly source: "live";
+}
+
+export interface AndromedaAgentToolCallRecord extends Readonly<Record<string, unknown>> {
+  readonly id: string | null;
+  readonly index: number;
+  readonly name: string;
+  readonly input: unknown;
+}
+
+export interface AndromedaAgentToolCallUsageRecordInput {
+  readonly missionId: string | null;
+  readonly projectId: string | null;
+  readonly workerId: string | null;
+  readonly occurredAt: string;
+  readonly sessionId: string | null;
+  readonly assistantMessageId: string | null;
+  readonly toolCalls: readonly AndromedaAgentToolCallRecord[];
+  readonly source: "live";
+}
+
+export interface AndromedaAgentUsageRecorder {
+  recordSdkTurn(input: AndromedaAgentUsageRecordInput): void | Promise<void>;
+  recordSdkToolCalls(input: AndromedaAgentToolCallUsageRecordInput): void | Promise<void>;
+}
+
+export interface AndromedaAgentAdapterDependencies {
+  readonly sessionFactory?: typeof createSession;
+  readonly usageRecorder?: AndromedaAgentUsageRecorder;
+  readonly now?: () => string;
+}
+
 interface PendingEvent {
   readonly event: AndromedaEvent | null;
   readonly done: boolean;
@@ -96,14 +134,29 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
 
   private readonly handles = new Map<string, AgentSessionHandle>();
   private readonly sessionFactory: typeof createSession;
+  private readonly usageRecorder: AndromedaAgentUsageRecorder | null;
+  private readonly now: () => string;
 
   /**
    * Test seam: inject a custom session factory to mock SDK behavior in
    * unit tests. Production wiring relies on the default
    * `unstable_v2_createSession` import.
    */
-  public constructor(sessionFactory: typeof createSession = createSession) {
-    this.sessionFactory = sessionFactory;
+  public constructor();
+  public constructor(sessionFactory: typeof createSession);
+  public constructor(deps: AndromedaAgentAdapterDependencies);
+  public constructor(
+    sessionFactoryOrDeps: typeof createSession | AndromedaAgentAdapterDependencies = createSession
+  ) {
+    if (typeof sessionFactoryOrDeps === "function") {
+      this.sessionFactory = sessionFactoryOrDeps;
+      this.usageRecorder = null;
+      this.now = defaultNow;
+      return;
+    }
+    this.sessionFactory = sessionFactoryOrDeps.sessionFactory ?? createSession;
+    this.usageRecorder = sessionFactoryOrDeps.usageRecorder ?? null;
+    this.now = sessionFactoryOrDeps.now ?? defaultNow;
   }
 
   public async detect(): Promise<RuntimeCapabilities | null> {
@@ -289,9 +342,12 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
             // can use it as the commit body.
             captureAssistantText(handle, message);
 
-            const event = sdkMessageToEvent(handle, message);
+            const event = sdkMessageToEvent(handle, message, this.now);
             if (event !== null) {
               enqueue(handle, event);
+            }
+            if (isAssistantWithToolCalls(message)) {
+              await this.recordSdkToolCalls(handle, message, event?.occurredAt ?? this.now());
             }
 
             // On a successful turn-end, sweep any uncommitted writes the
@@ -301,6 +357,7 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
             // misleadingly reports "0 files changed" while the agent's
             // edits sit unstaged in the worktree.
             if (isTurnEndSuccess(message)) {
+              await this.recordSdkUsage(handle, message, event?.occurredAt ?? this.now());
               await this.commitTurnAndAudit(handle);
             }
           }
@@ -359,6 +416,56 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
    * error — a failed commit shouldn't crash the session; the user can
    * inspect via Open and recover manually if needed.
    */
+  private async recordSdkUsage(
+    handle: AgentSessionHandle,
+    message: SDKMessage,
+    occurredAt: string
+  ): Promise<void> {
+    if (this.usageRecorder === null || message.type !== "result") {
+      return;
+    }
+    try {
+      await this.usageRecorder.recordSdkTurn({
+        missionId: handle.mission.id,
+        projectId: handle.mission.targetStarId,
+        workerId: handle.worker.id,
+        occurredAt,
+        result: message as unknown as Readonly<Record<string, unknown>>,
+        source: "live"
+      });
+    } catch (error) {
+      console.error(`[${LOG_SCOPE}] usage recorder failed`, error);
+    }
+  }
+
+  private async recordSdkToolCalls(
+    handle: AgentSessionHandle,
+    message: SDKMessage,
+    occurredAt: string
+  ): Promise<void> {
+    if (this.usageRecorder === null || message.type !== "assistant") {
+      return;
+    }
+    const toolCalls = sdkAssistantToolCalls(message);
+    if (toolCalls.length === 0) {
+      return;
+    }
+    try {
+      await this.usageRecorder.recordSdkToolCalls({
+        missionId: handle.mission.id,
+        projectId: handle.mission.targetStarId,
+        workerId: handle.worker.id,
+        occurredAt,
+        sessionId: sdkSessionId(message),
+        assistantMessageId: sdkMessageUuid(message),
+        toolCalls,
+        source: "live"
+      });
+    } catch (error) {
+      console.error(`[${LOG_SCOPE}] tool-call usage recorder failed`, error);
+    }
+  }
+
   private async commitTurnAndAudit(handle: AgentSessionHandle): Promise<void> {
     const worktreePath = handle.mission.worktreePath;
     if (worktreePath === null) {
@@ -498,25 +605,81 @@ function iterateHandle(handle: AgentSessionHandle): AsyncIterable<AndromedaEvent
   };
 }
 
-function sdkMessageToEvent(handle: AgentSessionHandle, message: SDKMessage): AndromedaEvent | null {
+function isAssistantWithToolCalls(message: SDKMessage): boolean {
+  return sdkAssistantToolCalls(message).length > 0;
+}
+
+function sdkAssistantToolCalls(message: SDKMessage): readonly AndromedaAgentToolCallRecord[] {
+  if (message.type !== "assistant") {
+    return [];
+  }
+  const toolCalls: AndromedaAgentToolCallRecord[] = [];
+  let index = 0;
+  for (const block of message.message.content) {
+    if (block.type !== "tool_use") {
+      continue;
+    }
+    const id = readOptionalString((block as { readonly id?: unknown }).id);
+    toolCalls.push({
+      id,
+      index,
+      name: block.name,
+      input: block.input
+    });
+    index += 1;
+  }
+  return toolCalls;
+}
+
+function sdkMessageUuid(message: SDKMessage): string | null {
+  return readOptionalString((message as { readonly uuid?: unknown }).uuid);
+}
+
+function sdkSessionId(message: SDKMessage): string | null {
+  return readOptionalString((message as { readonly session_id?: unknown }).session_id);
+}
+
+function readOptionalString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function modelMetadataFromModelUsage(
+  modelUsage: unknown
+): { readonly model: string | null; readonly models: readonly string[] } {
+  if (modelUsage === null || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
+    return { model: null, models: [] };
+  }
+  const models = Object.keys(modelUsage).sort((a, b) => a.localeCompare(b));
+  return {
+    model: models.length === 1 ? models[0] ?? null : null,
+    models
+  };
+}
+
+function sdkMessageToEvent(
+  handle: AgentSessionHandle,
+  message: SDKMessage,
+  now: () => string
+): AndromedaEvent | null {
   switch (message.type) {
     case "assistant": {
       const blocks = message.message.content;
-      const toolUses: Array<{ name: string; input: unknown }> = [];
+      const toolUses = sdkAssistantToolCalls(message);
       const textChunks: string[] = [];
       for (const block of blocks) {
-        if (block.type === "tool_use") {
-          toolUses.push({ name: block.name, input: block.input });
-        } else if (block.type === "text") {
+        if (block.type === "text") {
           textChunks.push(block.text);
         }
       }
+      const observedAt = now();
       return baseEvent(handle, "review", {
         kind: "assistant-turn",
         toolUses,
         text: textChunks.join("\n"),
-        sessionId: message.session_id
-      });
+        sessionId: sdkSessionId(message),
+        assistantMessageId: sdkMessageUuid(message),
+        observedAt
+      }, observedAt);
     }
     case "user":
       return baseEvent(handle, "review", {
@@ -525,21 +688,38 @@ function sdkMessageToEvent(handle: AgentSessionHandle, message: SDKMessage): And
       });
     case "result": {
       if (message.subtype === "success") {
+        const occurredAt = now();
         return telemetryEvent(handle, "turn-end", {
           [ANDROMEDA_TURN_END_MARKER]: true,
           subtype: message.subtype,
           stopReason: message.stop_reason,
           numTurns: message.num_turns,
           totalCostUsd: message.total_cost_usd,
+          durationApiMs: message.duration_api_ms,
           durationMs: message.duration_ms,
-          sessionId: message.session_id
-        });
+          sessionId: message.session_id,
+          resultUuid: message.uuid,
+          usage: message.usage,
+          modelUsage: message.modelUsage,
+          ...modelMetadataFromModelUsage(message.modelUsage),
+          turnEndedAt: occurredAt
+        }, occurredAt);
       }
+      const occurredAt = now();
       return blockerEvent(handle, "turn-end-error", {
         [ANDROMEDA_TURN_END_MARKER]: true,
         subtype: message.subtype,
-        sessionId: message.session_id
-      });
+        numTurns: message.num_turns,
+        totalCostUsd: message.total_cost_usd,
+        durationApiMs: message.duration_api_ms,
+        durationMs: message.duration_ms,
+        sessionId: message.session_id,
+        resultUuid: message.uuid,
+        usage: message.usage,
+        modelUsage: message.modelUsage,
+        ...modelMetadataFromModelUsage(message.modelUsage),
+        turnEndedAt: occurredAt
+      }, occurredAt);
     }
     case "system":
       return telemetryEvent(handle, "system", {
@@ -560,12 +740,13 @@ function sdkMessageToEvent(handle: AgentSessionHandle, message: SDKMessage): And
 function baseEvent(
   handle: AgentSessionHandle,
   kind: AndromedaEventKind,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  occurredAt: string = defaultNow()
 ): AndromedaEvent {
   return {
     id: randomUUID(),
     kind,
-    occurredAt: new Date().toISOString(),
+    occurredAt,
     projectId: handle.mission.targetStarId,
     missionId: handle.mission.id,
     workerId: handle.worker.id,
@@ -576,15 +757,21 @@ function baseEvent(
 function telemetryEvent(
   handle: AgentSessionHandle,
   subkind: string,
-  extra: Record<string, unknown>
+  extra: Record<string, unknown>,
+  occurredAt?: string
 ): AndromedaEvent {
-  return baseEvent(handle, "telemetry", { subkind, ...extra });
+  return baseEvent(handle, "telemetry", { subkind, ...extra }, occurredAt);
 }
 
 function blockerEvent(
   handle: AgentSessionHandle,
   subkind: string,
-  extra: Record<string, unknown>
+  extra: Record<string, unknown>,
+  occurredAt?: string
 ): AndromedaEvent {
-  return baseEvent(handle, "blocker", { subkind, ...extra });
+  return baseEvent(handle, "blocker", { subkind, ...extra }, occurredAt);
+}
+
+function defaultNow(): string {
+  return new Date().toISOString();
 }

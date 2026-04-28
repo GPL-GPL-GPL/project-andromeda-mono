@@ -8,6 +8,7 @@ export * from "./compiler";
 export * from "./dagPlanner";
 export * from "./fleetRunner";
 export * from "./fleetStore";
+export * from "./persistedFleetStore";
 export * from "./specFormatRules";
 export * from "./specParser";
 export * from "./teamContext";

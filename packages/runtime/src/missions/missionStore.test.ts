@@ -55,6 +55,7 @@ describe("InMemoryMissionStore", () => {
   });
 
   it("permits reviewing -> running for rerun-after-review", async () => {
+    expect(isValidMissionTransition("planned", "blocked")).toBe(true);
     expect(isValidMissionTransition("reviewing", "running")).toBe(true);
     expect(isValidMissionTransition("blocked", "running")).toBe(true);
     expect(isValidMissionTransition("complete", "running")).toBe(false);

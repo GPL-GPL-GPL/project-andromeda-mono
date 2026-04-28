@@ -6,6 +6,11 @@ export type {
   UsageImportError,
   UsageImportResult,
   UsageImportSource,
+  SdkToolCallUsageConversionInput,
+  SdkToolCallUsagePayload,
+  SdkTurnUsagePayload,
+  SdkUsageConversionInput,
+  SdkUsageRecordSource,
   UsageQueryDateRange,
   UsageQueryFilter,
   UsageRollup,
@@ -15,8 +20,21 @@ export type {
 export type { UsageRollupService, UsageRollupWindow } from "./usageRollupService";
 export { InMemoryUsageRollupService } from "./usageRollupService";
 
-export type { UsageStore } from "./usageStore";
+export type {
+  SqliteUsageStoreOptions,
+  UsageStore,
+  UsageStorePersistCallback
+} from "./usageStore";
 export { SqliteUsageStore } from "./usageStore";
+
+export type { SdkUsageRecorder } from "./sdkUsage";
+export {
+  createSdkUsageRecorder,
+  sdkToolCallsToUsageEvents,
+  sdkToolCallUsageEventId,
+  sdkResultToUsageEvents,
+  sdkUsageEventId
+} from "./sdkUsage";
 
 export type {
   Budget,

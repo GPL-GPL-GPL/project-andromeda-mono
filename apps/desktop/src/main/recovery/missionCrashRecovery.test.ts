@@ -210,6 +210,57 @@ describe("MissionCrashRecoveryService", () => {
 
     const refreshed = await missionStore.get(mission.id);
     expect(refreshed?.status).toBe("blocked");
+
+    const auditEntries: Array<{ actionKind: string }> = [];
+    for await (const entry of auditLog.query({ missionId: mission.id })) {
+      auditEntries.push({ actionKind: entry.actionKind });
+    }
+    expect(auditEntries).toContainEqual({ actionKind: "mission.recovery.blocked" });
+  });
+
+  it("default-blocks a crashed planned mission via recover", async () => {
+    const missionStore = new InMemoryMissionStore();
+    const auditLog = new InMemoryMissionAuditLog();
+    const adapter = new StubAdapter();
+    const registry = new StubRuntimeRegistry(adapter);
+    const worktreeManager = new StubWorktreeManager();
+    const ledger = new StubEventLedger();
+
+    const mission = await missionStore.create({
+      targetStarId: "star-1",
+      prompt: "do work",
+      runtime: "andromeda-agent",
+      role: "implementer",
+      sandboxMode: "workspace-write",
+      worktreePath: "/tmp/wt-1"
+    });
+    await missionStore.transition(mission.id, "planned");
+
+    const service = new MissionCrashRecoveryService({
+      missionStore,
+      runtimeRegistry: registry,
+      worktreeManager,
+      auditLog,
+      eventLedger: ledger
+    });
+
+    const interrupted = await service.detectCrashes();
+    const decision = interrupted[0]?.defaultDecision;
+    expect(decision).not.toBeUndefined();
+    if (decision === undefined) return;
+
+    const result = await service.recover(decision);
+    expect(result.action).toBe("block");
+    expect(result.nextStatus).toBe("blocked");
+
+    const refreshed = await missionStore.get(mission.id);
+    expect(refreshed?.status).toBe("blocked");
+
+    const auditEntries: Array<{ actionKind: string }> = [];
+    for await (const entry of auditLog.query({ missionId: mission.id })) {
+      auditEntries.push({ actionKind: entry.actionKind });
+    }
+    expect(auditEntries).toContainEqual({ actionKind: "mission.recovery.blocked" });
   });
 
   it("respawn path uses existing worktree and calls runtime.spawn", async () => {

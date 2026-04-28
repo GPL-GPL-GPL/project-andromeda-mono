@@ -17,7 +17,7 @@ import type { Mission, MissionStatus, WorkerRole, WorkerRuntime } from "@androme
  */
 export const validMissionTransitions = {
   draft: ["planned", "cancelled"],
-  planned: ["running", "cancelled"],
+  planned: ["running", "blocked", "cancelled"],
   running: ["awaiting", "reviewing", "blocked", "cancelled", "complete"],
   awaiting: ["running", "complete", "cancelled", "blocked"],
   reviewing: ["running", "complete", "blocked", "cancelled"],
