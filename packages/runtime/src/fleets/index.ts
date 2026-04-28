@@ -4,6 +4,7 @@
 // context generation, validation gates, format-rules constant, and
 // (later) the FleetStore + FleetRunner.
 
+export * from "./compiler";
 export * from "./dagPlanner";
 export * from "./fleetRunner";
 export * from "./fleetStore";
