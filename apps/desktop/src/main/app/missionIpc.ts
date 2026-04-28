@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import { ipcMain, shell, type BrowserWindow } from "electron";
 
 import type {
+  ActiveExecutionNodeSessionSnapshot,
+  ExecutionRunFilter,
+  ExecutionRunService,
+  StartedExecutionNodeSession,
+  ExecutionSessionDriver,
   GitInitializer,
   MissionAuditLog,
   MissionStore,
@@ -11,13 +16,20 @@ import type {
   WorktreeManager,
   WorktreeMerger
 } from "@andromeda/runtime";
-import { suggestGitignore } from "@andromeda/runtime";
+import {
+  AgentSessionService,
+  agentSessionStatusToMissionStatus,
+  suggestGitignore
+} from "@andromeda/runtime";
 import type { CatalogRepository } from "@andromeda/shared/db";
 import type {
   AndromedaEvent,
+  ExecutionRun,
+  ExecutionRunNode,
   Mission,
   MissionAuditEntry,
   MissionStatus,
+  TelemetryCorrelation,
   WorkerUnit
 } from "@andromeda/shared/domain/types";
 import {
@@ -54,15 +66,24 @@ import {
   type MissionTransitionResponsePayload
 } from "@andromeda/shared/ipc/missionChannels";
 
-import {
-  ANDROMEDA_SESSION_CLOSED_MARKER,
-  ANDROMEDA_TURN_END_MARKER
-} from "@andromeda/runtime";
-
 export interface MissionIpcDependencies {
   readonly missionStore: MissionStore;
   readonly runtimeRegistry: RuntimeRegistry;
   readonly worktreeManager: WorktreeManager;
+  /**
+   * Optional ExecutionRun read port used while mission IPC remains a
+   * compatibility facade. Delete this seam when legacy mission IPC is removed.
+   */
+  readonly executionRunService?: Pick<ExecutionRunService, "get" | "list">;
+  /**
+   * Optional live-session driver for migrated execution nodes. When present
+   * and a migrated node is already worktree-backed, mission IPC delegates the
+   * runtime stream to ExecutionRun instead of consuming the same stream here.
+   */
+  readonly executionSessionDriver?: Pick<
+    ExecutionSessionDriver,
+    "completeNode" | "followUpNode" | "inspectActiveSession" | "startNode"
+  >;
   /**
    * Optional git initializer for the guided "init this project as git" affordance.
    * Defaults to the same instance as `worktreeManager` when it implements both
@@ -225,13 +246,19 @@ export class MissionIpc {
         ...(payload.memoryLinkIds !== undefined ? { memoryLinkIds: payload.memoryLinkIds } : {})
       };
       const mission = await this.deps.missionStore.create(createInput);
-      await this.audit({
-        missionId: mission.id,
-        actionKind: "mission.created",
-        actor: { kind: "user", id: null },
-        kind: "spawn",
-        payload: { targetStarId: mission.targetStarId, runtime: mission.runtime }
-      });
+      const executionContext = await this.resolveMigratedExecutionContext(mission);
+      await this.audit(
+        this.withExecutionCorrelation(
+          {
+            missionId: mission.id,
+            actionKind: "mission.created",
+            actor: { kind: "user", id: null },
+            kind: "spawn",
+            payload: { targetStarId: mission.targetStarId, runtime: mission.runtime }
+          },
+          executionContext
+        )
+      );
       await this.persistQuietly("create");
       return {
         ok: true,
@@ -256,9 +283,29 @@ export class MissionIpc {
       if (existing === null) {
         throw new Error(`mission:start: mission "${payload.missionId}" not found`);
       }
+      const executionContext = await this.resolveMigratedExecutionContext(existing);
+
+      const delegated = await this.tryStartMigratedExecutionRun(
+        existing,
+        executionContext,
+        auditEntries
+      );
+      if (delegated !== null) {
+        await this.persistQuietly("start");
+        return {
+          ok: true,
+          channel: missionIpcChannels.start,
+          data: delegated
+        };
+      }
 
       // 1. Transition planned -> running.
-      const runningMission = await this.transitionVia(existing, "running", auditEntries);
+      const runningMission = await this.transitionVia(
+        existing,
+        "running",
+        auditEntries,
+        executionContext
+      );
 
       // 1a. Auto-promote a dormant project to "selected" on first spawn so the
       // renderer's catalog poll picks it up and the planet materializes in the
@@ -285,7 +332,7 @@ export class MissionIpc {
         actor: { kind: "system", id: null },
         kind: "spawn",
         payload: { worktreePath: allocation.path, branch: allocation.branch }
-      });
+      }, executionContext);
       void recordedAlloc;
 
       // 3a. Persist the allocated worktreePath onto the mission record so
@@ -312,7 +359,7 @@ export class MissionIpc {
           provider: worker.provider,
           role: worker.role
         }
-      });
+      }, executionContext);
 
       // 5. Wire the adapter's event stream into the audit log.
       this.workerIdsByMission.set(runningMission.id, worker.id);
@@ -320,7 +367,8 @@ export class MissionIpc {
       const watcher = this.watchStream(
         runningMission.id,
         worker.id,
-        stream
+        stream,
+        executionContext
       ).catch((error) => {
         console.error(
           `missionIpc: stream watcher for mission ${runningMission.id} crashed`,
@@ -449,6 +497,24 @@ export class MissionIpc {
         throw new Error("mission:followUp: prompt cannot be empty");
       }
 
+      const executionContext = await this.resolveMigratedExecutionContext(mission);
+      const activeExecutionSession = this.inspectActiveExecutionSession(executionContext);
+      if (executionContext !== null && activeExecutionSession !== null) {
+        const delegated = await this.followUpMigratedExecutionRun(
+          mission,
+          trimmed,
+          executionContext,
+          activeExecutionSession,
+          auditEntries
+        );
+        await this.persistQuietly("followUp");
+        return {
+          ok: true,
+          channel: missionIpcChannels.followUp,
+          data: delegated
+        };
+      }
+
       const workerId = this.workerIdsByMission.get(mission.id);
       if (workerId === undefined) {
         throw new Error(
@@ -472,7 +538,7 @@ export class MissionIpc {
           actor: { kind: "user", id: null },
           kind: "telemetry",
           payload: { from: "awaiting", to: "running" }
-        });
+        }, executionContext);
       }
 
       await adapter.sendPrompt(workerId, trimmed);
@@ -483,7 +549,7 @@ export class MissionIpc {
         actor: { kind: "user", id: null },
         kind: "telemetry",
         payload: { promptLength: trimmed.length }
-      });
+      }, executionContext);
 
       await this.persistQuietly("followUp");
 
@@ -514,6 +580,23 @@ export class MissionIpc {
         throw new Error(`mission:complete: mission "${payload.missionId}" not found`);
       }
 
+      const executionContext = await this.resolveMigratedExecutionContext(mission);
+      const activeExecutionSession = this.inspectActiveExecutionSession(executionContext);
+      if (executionContext !== null && activeExecutionSession !== null) {
+        const delegated = await this.completeMigratedExecutionRun(
+          mission,
+          executionContext,
+          activeExecutionSession,
+          auditEntries
+        );
+        await this.persistQuietly("complete");
+        return {
+          ok: true,
+          channel: missionIpcChannels.complete,
+          data: delegated
+        };
+      }
+
       const workerId = this.workerIdsByMission.get(mission.id);
       if (workerId !== undefined) {
         const adapter = this.deps.runtimeRegistry.get(mission.runtime);
@@ -526,7 +609,7 @@ export class MissionIpc {
             actor: { kind: "user", id: null },
             kind: "spawn",
             payload: { reason: "user-complete" }
-          });
+          }, executionContext);
         } catch (error) {
           console.error("missionIpc: adapter.stop in complete failed", error);
           await this.recordAudit(auditEntries, {
@@ -536,7 +619,7 @@ export class MissionIpc {
             actor: { kind: "system", id: null },
             kind: "blocker",
             payload: { error: error instanceof Error ? error.message : String(error) }
-          });
+          }, executionContext);
         }
         this.workerIdsByMission.delete(mission.id);
       }
@@ -552,7 +635,7 @@ export class MissionIpc {
           actor: { kind: "user", id: null },
           kind: "telemetry",
           payload: { from: mission.status, to: "complete" }
-        });
+        }, executionContext);
       }
 
       await this.persistQuietly("complete");
@@ -974,10 +1057,187 @@ export class MissionIpc {
 
   // --- helpers ------------------------------------------------------------
 
+  private async tryStartMigratedExecutionRun(
+    mission: Mission,
+    executionContext: MigratedExecutionContext | null,
+    auditEntries: MissionAuditEntry[]
+  ): Promise<MissionStartResponsePayload | null> {
+    const driver = this.deps.executionSessionDriver;
+    if (
+      driver === undefined ||
+      executionContext?.node === undefined ||
+      executionContext.node.worktreePath === null
+    ) {
+      return null;
+    }
+
+    const runningMission = await this.transitionVia(
+      mission,
+      "running",
+      auditEntries,
+      executionContext
+    );
+    await this.maybePromoteDormantTarget(runningMission, auditEntries);
+
+    const started = await driver.startNode({
+      executionRunId: executionContext.run.id,
+      executionNodeId: executionContext.node.id
+    });
+    const node = started.node;
+    const worktreePath = node.worktreePath ?? executionContext.node.worktreePath;
+    const missionWithWorktree =
+      runningMission.worktreePath === worktreePath
+        ? runningMission
+        : await this.deps.missionStore.setWorktreePath(
+            runningMission.id,
+            worktreePath
+          );
+    const worker = this.workerFromExecutionNode(started, missionWithWorktree);
+
+    this.workerIdsByMission.set(mission.id, worker.id);
+    const watcher = this.watchExecutionSessionResult(
+      mission.id,
+      worker.id,
+      started.streamResult
+    ).catch((error) => {
+      console.error(
+        `missionIpc: execution session watcher for mission ${mission.id} crashed`,
+        error
+      );
+    });
+    this.streamWatchers.set(worker.id, watcher);
+
+    await this.recordAudit(auditEntries, {
+      missionId: mission.id,
+      workerId: worker.id,
+      actionKind: "worker.spawned",
+      actor: { kind: "system", id: null },
+      kind: "spawn",
+      payload: {
+        runtime: worker.runtime,
+        provider: worker.provider,
+        role: worker.role,
+        delegatedTo: "executionRun"
+      }
+    }, executionContext);
+
+    return {
+      mission: missionWithWorktree,
+      worker,
+      worktreePath,
+      auditEntries: [...auditEntries]
+    };
+  }
+
+  private async followUpMigratedExecutionRun(
+    mission: Mission,
+    prompt: string,
+    executionContext: MigratedExecutionContext,
+    activeSession: ActiveExecutionNodeSessionSnapshot,
+    auditEntries: MissionAuditEntry[]
+  ): Promise<MissionFollowUpResponsePayload> {
+    const driver = this.deps.executionSessionDriver;
+    if (driver === undefined || executionContext.node === undefined) {
+      throw new Error("mission:followUp: execution session driver is unavailable.");
+    }
+
+    let updatedMission = mission;
+    if (mission.status === "awaiting") {
+      updatedMission = await this.deps.missionStore.transition(mission.id, "running");
+      await this.recordAudit(auditEntries, {
+        missionId: mission.id,
+        workerId: activeSession.workerId,
+        actionKind: "mission.followUp.transition",
+        actor: { kind: "user", id: null },
+        kind: "telemetry",
+        payload: { from: "awaiting", to: "running", delegatedTo: "executionRun" }
+      }, executionContext);
+    }
+
+    await driver.followUpNode({
+      executionRunId: executionContext.run.id,
+      executionNodeId: executionContext.node.id,
+      prompt
+    });
+    this.workerIdsByMission.set(mission.id, activeSession.workerId);
+    await this.recordAudit(auditEntries, {
+      missionId: mission.id,
+      workerId: activeSession.workerId,
+      actionKind: "mission.followUp.sent",
+      actor: { kind: "user", id: null },
+      kind: "telemetry",
+      payload: { promptLength: prompt.length, delegatedTo: "executionRun" }
+    }, executionContext);
+
+    return {
+      mission: updatedMission,
+      auditEntries: [...auditEntries]
+    };
+  }
+
+  private async completeMigratedExecutionRun(
+    mission: Mission,
+    executionContext: MigratedExecutionContext,
+    activeSession: ActiveExecutionNodeSessionSnapshot,
+    auditEntries: MissionAuditEntry[]
+  ): Promise<MissionCompleteResponsePayload> {
+    const driver = this.deps.executionSessionDriver;
+    if (driver === undefined || executionContext.node === undefined) {
+      throw new Error("mission:complete: execution session driver is unavailable.");
+    }
+
+    try {
+      await driver.completeNode({
+        executionRunId: executionContext.run.id,
+        executionNodeId: executionContext.node.id
+      });
+      await this.recordAudit(auditEntries, {
+        missionId: mission.id,
+        workerId: activeSession.workerId,
+        actionKind: "worker.stopped",
+        actor: { kind: "user", id: null },
+        kind: "spawn",
+        payload: { reason: "user-complete", delegatedTo: "executionRun" }
+      }, executionContext);
+    } catch (error) {
+      console.error("missionIpc: execution driver complete failed", error);
+      await this.recordAudit(auditEntries, {
+        missionId: mission.id,
+        workerId: activeSession.workerId,
+        actionKind: "worker.stop-failed",
+        actor: { kind: "system", id: null },
+        kind: "blocker",
+        payload: {
+          error: error instanceof Error ? error.message : String(error),
+          delegatedTo: "executionRun"
+        }
+      }, executionContext);
+    }
+    this.workerIdsByMission.delete(mission.id);
+
+    let completed = mission;
+    if (mission.status !== "complete" && mission.status !== "cancelled") {
+      completed = await this.deps.missionStore.transition(mission.id, "complete");
+      await this.recordAudit(auditEntries, {
+        missionId: mission.id,
+        actionKind: "mission.complete",
+        actor: { kind: "user", id: null },
+        kind: "telemetry",
+        payload: { from: mission.status, to: "complete", delegatedTo: "executionRun" }
+      }, executionContext);
+    }
+
+    return {
+      mission: completed,
+      auditEntries: [...auditEntries]
+    };
+  }
+
   private async transitionVia(
     mission: Mission,
     target: MissionStatus,
-    log: MissionAuditEntry[]
+    log: MissionAuditEntry[],
+    executionContext: MigratedExecutionContext | null = null
   ): Promise<Mission> {
     if (mission.status === "draft") {
       const planned = await this.deps.missionStore.transition(mission.id, "planned");
@@ -987,7 +1247,7 @@ export class MissionIpc {
         actor: { kind: "system", id: null },
         kind: "spawn",
         payload: { to: "planned" }
-      });
+      }, executionContext);
       const next = await this.deps.missionStore.transition(planned.id, target);
       await this.recordAudit(log, {
         missionId: next.id,
@@ -995,7 +1255,7 @@ export class MissionIpc {
         actor: { kind: "system", id: null },
         kind: "spawn",
         payload: { to: target }
-      });
+      }, executionContext);
       return next;
     }
     const next = await this.deps.missionStore.transition(mission.id, target);
@@ -1005,7 +1265,7 @@ export class MissionIpc {
       actor: { kind: "system", id: null },
       kind: "spawn",
       payload: { to: target }
-    });
+    }, executionContext);
     return next;
   }
 
@@ -1037,52 +1297,43 @@ export class MissionIpc {
   private async watchStream(
     missionId: string,
     workerId: string,
-    stream: AsyncIterable<AndromedaEvent>
+    stream: AsyncIterable<AndromedaEvent>,
+    executionContext: MigratedExecutionContext | null = null
   ): Promise<void> {
-    let sawBlocker = false;
     try {
-      for await (const event of stream) {
-        await this.audit({
+      const service = new AgentSessionService({
+        auditLog: this.deps.auditLog,
+        ...(this.deps.now !== undefined ? { now: this.deps.now } : {}),
+        ...(this.deps.idFactory !== undefined ? { idFactory: this.deps.idFactory } : {})
+      });
+      await service.consume({
+        stream,
+        status: {
+          getStatus: async () => (await this.deps.missionStore.get(missionId))?.status ?? null,
+          transition: async (nextStatus) => {
+            const updated = await this.deps.missionStore.transition(
+              missionId,
+              agentSessionStatusToMissionStatus(nextStatus)
+            );
+            return updated.status;
+          }
+        },
+        audit: {
           missionId,
           workerId,
-          actionKind: `runtime.${event.kind}`,
-          actor: { kind: "worker", id: workerId },
-          kind: event.kind,
-          payload: event.payload
-        });
-
-        if (event.kind === "blocker") {
-          sawBlocker = true;
+          projectId: null,
+          correlation:
+            executionContext !== null
+              ? this.executionCorrelation(executionContext, "runtime.stream")
+              : {
+                  traceId: `mission:${missionId}`,
+                  actionKind: "runtime.stream"
+                }
         }
-
-        // Andromeda Agent SDK emits per-turn markers in its event stream so
-        // the orchestrator can transition the mission state without tearing
-        // down the long-lived session.
-        if (event.payload[ANDROMEDA_TURN_END_MARKER] === true) {
-          const fresh = await this.deps.missionStore.get(missionId);
-          if (fresh === null) continue;
-          if (event.kind === "blocker") {
-            if (fresh.status === "running" || fresh.status === "awaiting") {
-              await this.deps.missionStore.transition(missionId, "blocked");
-            }
-          } else if (fresh.status === "running") {
-            await this.deps.missionStore.transition(missionId, "awaiting");
-          }
-        }
-        // Session-closed marker is informational; the explicit
-        // mission.complete handler is responsible for the terminal
-        // transition. We don't act on it here.
-        if (event.payload[ANDROMEDA_SESSION_CLOSED_MARKER] === true) {
-          // No-op: handleComplete already transitioned + cleared workerId.
-        }
-      }
+      });
       const fresh = await this.deps.missionStore.get(missionId);
       if (fresh === null) return;
-      if (sawBlocker) {
-        if (fresh.status === "running" || fresh.status === "awaiting" || fresh.status === "reviewing") {
-          await this.deps.missionStore.transition(missionId, "blocked");
-        }
-      } else {
+      if (fresh.status === "running") {
         // Andromeda Agent SDK: stream end is NOT a signal to complete the
         // mission. The session may have rested between turns or the adapter
         // may have closed via explicit user action — either way, the user
@@ -1123,11 +1374,200 @@ export class MissionIpc {
     }
   }
 
+  private async watchExecutionSessionResult(
+    missionId: string,
+    workerId: string,
+    streamResult: StartedExecutionNodeSession["streamResult"]
+  ): Promise<void> {
+    try {
+      const result = await streamResult;
+      if (result.finalStatus !== null) {
+        await this.transitionMissionIfActive(
+          missionId,
+          agentSessionStatusToMissionStatus(result.finalStatus)
+        );
+      }
+    } catch (error) {
+      console.error(
+        `missionIpc: execution session result failed for mission ${missionId}`,
+        error
+      );
+      await this.transitionMissionIfActive(missionId, "blocked");
+    } finally {
+      this.streamWatchers.delete(workerId);
+      this.workerIdsByMission.delete(missionId);
+      await this.persistQuietly("execution-stream-end");
+    }
+  }
+
+  private async transitionMissionIfActive(
+    missionId: string,
+    nextStatus: MissionStatus
+  ): Promise<void> {
+    const fresh = await this.deps.missionStore.get(missionId);
+    if (
+      fresh === null ||
+      fresh.status === nextStatus ||
+      fresh.status === "complete" ||
+      fresh.status === "cancelled"
+    ) {
+      return;
+    }
+    if (
+      fresh.status !== "running" &&
+      fresh.status !== "awaiting" &&
+      fresh.status !== "reviewing" &&
+      fresh.status !== "blocked"
+    ) {
+      return;
+    }
+    try {
+      await this.deps.missionStore.transition(missionId, nextStatus);
+    } catch (error) {
+      console.error(
+        `missionIpc: execution status sync ${fresh.status} -> ${nextStatus} failed for ${missionId}`,
+        error
+      );
+    }
+  }
+
+  private async resolveMigratedExecutionContext(
+    mission: Mission
+  ): Promise<MigratedExecutionContext | null> {
+    const service = this.deps.executionRunService;
+    if (service === undefined) {
+      return null;
+    }
+
+    if (mission.fleetRunId !== undefined) {
+      const fleetContext = await this.findExecutionContextByFilter(
+        { kind: "fleet", legacyFleetRunId: mission.fleetRunId },
+        mission.id
+      );
+      if (fleetContext !== null) {
+        return fleetContext;
+      }
+    }
+
+    return this.findExecutionContextByFilter(
+      { kind: "single", legacyMissionId: mission.id },
+      mission.id
+    );
+  }
+
+  private async findExecutionContextByFilter(
+    filter: ExecutionRunFilter,
+    legacyMissionId: string
+  ): Promise<MigratedExecutionContext | null> {
+    const service = this.deps.executionRunService;
+    if (service === undefined) {
+      return null;
+    }
+
+    const runs = await service.list(filter);
+    for (const run of runs) {
+      const state = await service.get(run.id);
+      if (state === null) {
+        continue;
+      }
+      const node = state.nodes.find((entry) => entry.legacyMissionId === legacyMissionId);
+      if (node !== undefined) {
+        return { run: state.run, node };
+      }
+      if (state.run.legacyMissionId === legacyMissionId) {
+        const firstNode = state.nodes[0];
+        return firstNode === undefined
+          ? { run: state.run }
+          : { run: state.run, node: firstNode };
+      }
+    }
+    return null;
+  }
+
+  private inspectActiveExecutionSession(
+    executionContext: MigratedExecutionContext | null
+  ): ActiveExecutionNodeSessionSnapshot | null {
+    const driver = this.deps.executionSessionDriver;
+    if (driver === undefined || executionContext?.node === undefined) {
+      return null;
+    }
+    return driver.inspectActiveSession({
+      executionRunId: executionContext.run.id,
+      executionNodeId: executionContext.node.id
+    });
+  }
+
+  private workerFromExecutionNode(
+    started: StartedExecutionNodeSession,
+    mission: Mission
+  ): WorkerUnit {
+    return {
+      id: started.workerId,
+      runtime: started.node.runtime,
+      provider: "anthropic",
+      role: started.node.role,
+      status: "running",
+      currentMissionId: mission.id,
+      currentStarId: started.node.targetStarId,
+      route: [],
+      invokedSkills: [],
+      controlGroupId: null,
+      safetyPolicyId: started.node.sandboxMode
+    };
+  }
+
+  private withExecutionCorrelation(
+    fields: AuditAppendFields,
+    executionContext: MigratedExecutionContext | null
+  ): AuditAppendFields {
+    if (executionContext === null) {
+      return fields;
+    }
+    return {
+      ...fields,
+      correlation: this.executionCorrelation(executionContext, fields.actionKind),
+      payload: {
+        ...fields.payload,
+        executionRunId: executionContext.run.id,
+        ...(executionContext.node !== undefined
+          ? { executionNodeId: executionContext.node.id }
+          : {}),
+        executionRunKind: executionContext.run.kind
+      }
+    };
+  }
+
+  private executionCorrelation(
+    executionContext: MigratedExecutionContext,
+    actionKind: string
+  ): TelemetryCorrelation {
+    const node = executionContext.node;
+    return {
+      traceId:
+        node !== undefined
+          ? `execution:${executionContext.run.id}:node:${node.id}`
+          : `execution:${executionContext.run.id}`,
+      executionRunId: executionContext.run.id,
+      ...(node !== undefined ? { executionNodeId: node.id } : {}),
+      ...(executionContext.run.legacyFleetRunId !== undefined
+        ? { fleetRunId: executionContext.run.legacyFleetRunId }
+        : {}),
+      ...(node?.laneId !== null && node?.laneId !== undefined ? { laneId: node.laneId } : {}),
+      ...(node?.waveIndex !== null && node?.waveIndex !== undefined
+        ? { waveIndex: node.waveIndex }
+        : {}),
+      actionKind
+    };
+  }
+
   private async recordAudit(
     accumulator: MissionAuditEntry[],
-    fields: AuditAppendFields
+    fields: AuditAppendFields,
+    executionContext: MigratedExecutionContext | null = null
   ): Promise<MissionAuditEntry> {
-    const entry = this.buildAuditEntry(fields);
+    const entry = this.buildAuditEntry(
+      this.withExecutionCorrelation(fields, executionContext)
+    );
     accumulator.push(entry);
     try {
       await this.deps.auditLog.append(entry);
@@ -1206,6 +1646,7 @@ export class MissionIpc {
       projectId: fields.projectId ?? null,
       missionId: fields.missionId ?? null,
       workerId: fields.workerId ?? null,
+      ...(fields.correlation !== undefined ? { correlation: fields.correlation } : {}),
       payload: fields.payload,
       actor: fields.actor,
       actionKind: fields.actionKind
@@ -1241,6 +1682,12 @@ interface AuditAppendFields {
   readonly actor: MissionAuditEntry["actor"];
   readonly kind: MissionAuditEntry["kind"];
   readonly payload: Readonly<Record<string, unknown>>;
+  readonly correlation?: TelemetryCorrelation;
+}
+
+interface MigratedExecutionContext {
+  readonly run: ExecutionRun;
+  readonly node?: ExecutionRunNode;
 }
 
 function defaultIdFactory(): string {

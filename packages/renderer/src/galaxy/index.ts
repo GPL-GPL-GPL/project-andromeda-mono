@@ -47,3 +47,4 @@ export {
 
 export * from "./realms";
 export * from "./overlays";
+export * from "./objects";

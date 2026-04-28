@@ -3,7 +3,7 @@
  * so the migration runner can execute them sequentially without parsing
  * compound statements.
  */
-export const CATALOG_DB_SCHEMA_VERSION = 2 as const;
+export const CATALOG_DB_SCHEMA_VERSION = 3 as const;
 
 export const CATALOG_DB_MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS catalog_entries (
@@ -53,6 +53,23 @@ export const CATALOG_DB_MIGRATIONS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_events_kind_occurred_at ON events (kind, occurred_at)`,
   `CREATE INDEX IF NOT EXISTS idx_events_project_id ON events (project_id)`,
+  `CREATE TABLE IF NOT EXISTS event_correlations (
+    event_id TEXT PRIMARY KEY NOT NULL,
+    trace_id TEXT NOT NULL,
+    execution_run_id TEXT,
+    execution_node_id TEXT,
+    source_event_id TEXT,
+    parent_event_id TEXT,
+    fleet_run_id TEXT,
+    lane_id TEXT,
+    wave_index INTEGER,
+    action_kind TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_event_correlations_trace_id ON event_correlations (trace_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_event_correlations_execution_run_id ON event_correlations (execution_run_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_event_correlations_execution_node_id ON event_correlations (execution_node_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_event_correlations_source_event_id ON event_correlations (source_event_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_event_correlations_fleet_lane ON event_correlations (fleet_run_id, lane_id)`,
   `CREATE TABLE IF NOT EXISTS selected_stars (
     project_id TEXT PRIMARY KEY NOT NULL,
     selected_at TEXT NOT NULL,
@@ -130,6 +147,46 @@ export const CATALOG_DB_MIGRATIONS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_fleet_runs_status ON fleet_runs (status)`,
   `CREATE INDEX IF NOT EXISTS idx_fleet_runs_created_at ON fleet_runs (created_at)`,
+  `CREATE TABLE IF NOT EXISTS execution_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    title TEXT NOT NULL,
+    target_json TEXT NOT NULL,
+    topology_json TEXT NOT NULL,
+    legacy_mission_id TEXT,
+    legacy_fleet_run_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_runs_status ON execution_runs (status)`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_runs_kind ON execution_runs (kind)`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_runs_legacy_mission_id ON execution_runs (legacy_mission_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_runs_legacy_fleet_run_id ON execution_runs (legacy_fleet_run_id)`,
+  `CREATE TABLE IF NOT EXISTS execution_run_nodes (
+    id TEXT PRIMARY KEY NOT NULL,
+    execution_run_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    target_star_id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    role TEXT NOT NULL,
+    sandbox_mode TEXT NOT NULL,
+    worktree_path TEXT,
+    wave_index INTEGER,
+    lane_id TEXT,
+    depends_on_node_ids_json TEXT NOT NULL,
+    legacy_mission_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_run_nodes_run_id ON execution_run_nodes (execution_run_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_run_nodes_status ON execution_run_nodes (status)`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_run_nodes_legacy_mission_id ON execution_run_nodes (legacy_mission_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_run_nodes_lane ON execution_run_nodes (execution_run_id, lane_id)`,
   `CREATE TABLE IF NOT EXISTS usage_events (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL,

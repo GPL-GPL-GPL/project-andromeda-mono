@@ -103,6 +103,31 @@ function assertWaveArray(value: unknown, context: string): readonly FleetWaveSta
   return value as readonly FleetWaveState[];
 }
 
+function assertFleetTarget(value: unknown, context: string): FleetTarget {
+  if (value === null || typeof value !== "object") {
+    throw new Error(`SqlJsFleetStore: ${context} is not a fleet target`);
+  }
+  const target = value as Readonly<Record<string, unknown>>;
+  if (target["kind"] === "home") {
+    return { kind: "home" };
+  }
+  if (target["kind"] === "project" && typeof target["starId"] === "string") {
+    return { kind: "project", starId: target["starId"] };
+  }
+  if (
+    target["kind"] === "newProject" &&
+    typeof target["name"] === "string" &&
+    typeof target["repoLocation"] === "string"
+  ) {
+    return {
+      kind: "newProject",
+      name: target["name"],
+      repoLocation: target["repoLocation"]
+    };
+  }
+  throw new Error(`SqlJsFleetStore: ${context} contains an invalid fleet target`);
+}
+
 function rowToFleet(row: Readonly<Record<string, SqlValue>>): FleetRun {
   const id = asString(row["id"], "id");
   const finishedAt = asNullableString(row["finished_at"]);
@@ -114,6 +139,7 @@ function rowToFleet(row: Readonly<Record<string, SqlValue>>): FleetRun {
     status: asString(row["status"], "status") as FleetRunStatus,
     waves: assertWaveArray(parseJson<unknown>(asString(row["waves_json"], "waves_json"), `fleet_runs.waves_json id=${id}`), `fleet_runs.waves_json id=${id}`),
     missionIds: assertStringArray(parseJson<unknown>(asString(row["mission_ids_json"], "mission_ids_json"), `fleet_runs.mission_ids_json id=${id}`), `fleet_runs.mission_ids_json id=${id}`),
+    target: assertFleetTarget(parseJson<unknown>(asString(row["target_json"], "target_json"), `fleet_runs.target_json id=${id}`), `fleet_runs.target_json id=${id}`),
     createdAt: asString(row["created_at"], "created_at"),
     ...(finishedAt !== null ? { finishedAt } : {})
   };
@@ -156,6 +182,7 @@ export class SqlJsFleetStore implements FleetStore {
       status: "pending",
       waves: input.waves,
       missionIds: [],
+      target: input.target,
       createdAt: nowIso
     };
 

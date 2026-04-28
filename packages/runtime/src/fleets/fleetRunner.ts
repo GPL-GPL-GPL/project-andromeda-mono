@@ -10,9 +10,11 @@ import type {
   Mission,
   MissionStatus,
   RuntimeAdapter,
+  TelemetryCorrelation,
   WorkerUnit
 } from "@andromeda/shared/domain/types";
 
+import type { MissionAuditLog } from "../missions/auditLog";
 import type { MissionStore } from "../missions/missionStore";
 import type {
   CleanupLaneWorktreeInput,
@@ -22,6 +24,10 @@ import type {
   MergeLaneIntoIntegrationInput,
   PrepareLaneWorktreeInput
 } from "../missions/worktreeManager";
+import {
+  AgentSessionService,
+  agentSessionStatusToMissionStatus
+} from "../runtime/agentSessionService";
 import type { RuntimeRegistry } from "../runtime/runtimeRegistry";
 
 import { planWaves } from "./dagPlanner";
@@ -43,11 +49,10 @@ import type { FleetStore } from "./fleetStore";
 const execFileAsync = promisify(execFile);
 
 const ANDROMEDA_HOME_STAR_ID = "andromeda-home";
-const TURN_END_MARKER = "__andromedaTurnEnd";
-const SESSION_CLOSED_MARKER = "__andromedaSessionClosed";
 
 export interface FleetRunnerDeps {
   readonly missionStore: MissionStore;
+  readonly auditLog: MissionAuditLog;
   readonly fleetStore: FleetStore;
   readonly worktreeManager: FleetWorktreeOps;
   readonly runtimeRegistry: RuntimeRegistry;
@@ -756,38 +761,33 @@ export class FleetRunner {
   }
 
   /**
-   * Iterate the adapter's per-worker event stream until we see a terminal
-   * marker (turn-end or session-closed) or the stream ends. Drive
-   * MissionStore transitions as we go so downstream subscribers (renderer
-   * via missionStore.onTransition) see live updates.
-   *
-   * Mirrors the markers + transition rules from missionIpc.watchStream but
-   * runs in-process inside FleetRunner since fleet missions don't go
-   * through the mission:start IPC flow that owns watchStream today.
+   * Delegate SDK stream interpretation to AgentSessionService so mission and
+   * fleet execution share turn-end, blocker, closed-session, and audit rules.
    */
   private async consumeStreamUntilTerminal(launch: LaneLaunch): Promise<MissionStatus> {
     const stream = launch.adapter.streamEvents(launch.worker.id) as AsyncIterable<AndromedaEvent>;
-    let terminal: MissionStatus | null = null;
-    try {
-      for await (const event of stream) {
-        if (event.kind !== "telemetry") continue;
-        const payload = event.payload as Record<string, unknown>;
-        if (payload[TURN_END_MARKER] === true) {
-          terminal = await this.safeTransition(launch.mission.id, "awaiting");
-          break;
-        }
-        if (payload[SESSION_CLOSED_MARKER] === true) {
-          terminal = await this.safeTransition(launch.mission.id, "complete");
-          break;
-        }
+    const service = new AgentSessionService({ auditLog: this.deps.auditLog });
+    await service.consume({
+      stream,
+      status: {
+        getStatus: async () => (await this.deps.missionStore.get(launch.mission.id))?.status ?? null,
+        transition: async (nextStatus) =>
+          this.safeTransition(
+            launch.mission.id,
+            agentSessionStatusToMissionStatus(nextStatus)
+          )
+      },
+      stopOnTurnEnd: true,
+      stopOnSessionClosed: true,
+      audit: {
+        missionId: launch.mission.id,
+        workerId: launch.worker.id,
+        projectId: launch.mission.targetStarId,
+        correlation: buildLaneTelemetryCorrelation(launch)
       }
-    } catch (err) {
-      console.error(
-        `FleetRunner.stream: lane ${launch.lane.id} stream errored`,
-        err
-      );
-      terminal = await this.safeTransition(launch.mission.id, "blocked");
-    }
+    });
+    let terminal: MissionStatus | null =
+      (await this.deps.missionStore.get(launch.mission.id))?.status ?? null;
     if (terminal === null) {
       // Stream ended with no terminal marker — treat as complete (the
       // adapter closed cleanly after end_turn without emitting the marker).
@@ -809,6 +809,21 @@ export class FleetRunner {
       return existing?.status ?? next;
     }
   }
+}
+
+function buildLaneTelemetryCorrelation(launch: LaneLaunch): TelemetryCorrelation {
+  return {
+    traceId:
+      launch.mission.fleetRunId !== undefined
+        ? `fleet:${launch.mission.fleetRunId}:lane:${launch.lane.id}`
+        : `mission:${launch.mission.id}:lane:${launch.lane.id}`,
+    actionKind: "runtime.stream",
+    ...(launch.mission.fleetRunId !== undefined
+      ? { fleetRunId: launch.mission.fleetRunId }
+      : {}),
+    ...(launch.mission.laneId !== undefined ? { laneId: launch.mission.laneId } : {}),
+    ...(launch.mission.waveIndex !== undefined ? { waveIndex: launch.mission.waveIndex } : {})
+  };
 }
 
 function buildLanePrompt(lane: Lane): string {

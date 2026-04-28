@@ -16,6 +16,12 @@ import {
 } from "@andromeda/shared/ipc/catalogChannels";
 import { andromedaIpcChannels } from "@andromeda/shared/ipc/channels";
 import {
+  EXECUTION_RUN_EVENT_CHANNEL,
+  executionRunIpcChannels,
+  type ExecutionRunEventPayload,
+  type ExecutionRunPreloadApi
+} from "@andromeda/shared/ipc/executionRunChannels";
+import {
   FLEET_EVENT_CHANNEL,
   fleetIpcChannels,
   type FleetAbortLaneRequestPayload,
@@ -247,8 +253,72 @@ const fleetApi: FleetPreloadApi = {
   }
 };
 
+const executionRunApi: ExecutionRunPreloadApi = {
+  createRun: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.createRun, payload) as ReturnType<
+      ExecutionRunPreloadApi["createRun"]
+    >,
+  createSingleRun: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.createSingleRun, payload) as ReturnType<
+      ExecutionRunPreloadApi["createSingleRun"]
+    >,
+  createFleetRun: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.createFleetRun, payload) as ReturnType<
+      ExecutionRunPreloadApi["createFleetRun"]
+    >,
+  createFleetRunFromPlan: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.createFleetRunFromPlan, payload) as ReturnType<
+      ExecutionRunPreloadApi["createFleetRunFromPlan"]
+    >,
+  createNode: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.createNode, payload) as ReturnType<
+      ExecutionRunPreloadApi["createNode"]
+    >,
+  getRun: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.getRun, payload) as ReturnType<
+      ExecutionRunPreloadApi["getRun"]
+    >,
+  listRuns: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.listRuns, payload) as ReturnType<
+      ExecutionRunPreloadApi["listRuns"]
+    >,
+  startNode: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.startNode, payload) as ReturnType<
+      ExecutionRunPreloadApi["startNode"]
+    >,
+  followUpNode: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.followUpNode, payload) as ReturnType<
+      ExecutionRunPreloadApi["followUpNode"]
+    >,
+  completeNode: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.completeNode, payload) as ReturnType<
+      ExecutionRunPreloadApi["completeNode"]
+    >,
+  abortNode: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.abortNode, payload) as ReturnType<
+      ExecutionRunPreloadApi["abortNode"]
+    >,
+  abortRun: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.abortRun, payload) as ReturnType<
+      ExecutionRunPreloadApi["abortRun"]
+    >,
+  inspectAudit: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.inspectAudit, payload) as ReturnType<
+      ExecutionRunPreloadApi["inspectAudit"]
+    >,
+  onEvent: (listener: (payload: ExecutionRunEventPayload) => void) => {
+    const wrapped = (_event: unknown, payload: ExecutionRunEventPayload): void =>
+      listener(payload);
+    ipcRenderer.on(EXECUTION_RUN_EVENT_CHANNEL, wrapped);
+    return () => {
+      ipcRenderer.removeListener(EXECUTION_RUN_EVENT_CHANNEL, wrapped);
+    };
+  }
+};
+
 export interface AndromedaWindowApi extends AndromedaPreloadApi {
   readonly catalog: CatalogPreloadApi;
+  readonly executionRun: ExecutionRunPreloadApi;
   readonly mission: MissionPreloadApi;
   readonly usage: UsagePreloadApi;
   readonly fleet: FleetPreloadApi;
@@ -258,6 +328,7 @@ const andromedaApi: AndromedaWindowApi = {
   getEnvironment: () =>
     ipcRenderer.invoke(andromedaIpcChannels.getAppEnvironment) as Promise<AppEnvironment>,
   catalog: catalogApi,
+  executionRun: executionRunApi,
   mission: missionApi,
   usage: usageApi,
   fleet: fleetApi

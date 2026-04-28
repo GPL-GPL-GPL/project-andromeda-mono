@@ -11,13 +11,21 @@ import {
 } from "@andromeda/catalog";
 import { SqlJsMemoryGraph, SqlJsVectorStore } from "@andromeda/memory";
 import {
+  AgentSessionService,
   AndromedaAgentAdapter,
+  ExecutionSessionDriver,
+  ExecutionRunService,
   FilesystemWorktreeManager,
   FleetCompiler,
   FleetRunner,
   InMemoryRuntimeRegistry,
+  LedgerTelemetryProjectionService,
   LedgerMissionAuditLog,
+  LegacyExecutionRunMigrator,
+  type LegacyExecutionRunParityReport,
+  type LegacyExecutionRunUnmigratedRow,
   MissionStoreProjectPathResolver,
+  SqlJsExecutionRunStore,
   SqlJsFleetStore,
   SqlJsMissionStore
 } from "@andromeda/runtime";
@@ -26,9 +34,11 @@ import {
   createCatalogRepository,
   createEventLedger,
   createScanRepository,
-  createSelectedStarRepository
+  createSelectedStarRepository,
+  type EventLedger
 } from "@andromeda/shared/db";
 import { andromedaAppDataPolicy } from "@andromeda/shared/platform/appDataPolicy";
+import type { FleetRun, Mission } from "@andromeda/shared/domain/types";
 import {
   createSdkUsageRecorder,
   DefaultCostBudgetService,
@@ -39,10 +49,16 @@ import {
 import { AppEnvironmentIpc } from "./app/appEnvironmentIpc";
 import { isDevelopmentMode, MainWindowFactory } from "./app/createMainWindow";
 import { installApplicationMenu } from "./app/devMenu";
+import { ExecutionRunIpc } from "./app/executionRunIpc";
+import { RuntimeRegistryExecutionNodeSessionPort } from "./app/executionRunSessionPort";
 import { FleetIpc } from "./app/fleetIpc";
 import { MissionIpc } from "./app/missionIpc";
 import { UsageIpc } from "./app/usageIpc";
-import { UsageAuditReconciler } from "./app/usageAuditReconciler";
+import {
+  UsageAuditReconciler,
+  type UsageAuditReconcileResult,
+  type UsageProjectionRecordsPort
+} from "./app/usageAuditReconciler";
 import {
   bootstrapCatalogDatabase,
   bootstrapMemoryDatabase,
@@ -59,6 +75,7 @@ import { RetentionSweeper } from "./retention";
 // in this build and are intentionally NOT applied here.
 
 const RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const LEGACY_EXECUTION_RUN_REPORT_ROW_LIMIT = 20;
 
 class AndromedaElectronApplication {
   private mainWindow: BrowserWindow | null = null;
@@ -181,9 +198,19 @@ class AndromedaElectronApplication {
       projectPathResolver
     );
     const auditLog = new LedgerMissionAuditLog(eventLedger, handle.db);
-
+    const executionRunStore = new SqlJsExecutionRunStore(handle.db, () => handle.persist());
+    const executionRunService = new ExecutionRunService({ store: executionRunStore });
     const runtimeRegistry = new InMemoryRuntimeRegistry();
     runtimeRegistry.register(new AndromedaAgentAdapter({ usageRecorder }));
+    new ExecutionRunIpc({
+      executionRunService,
+      auditLog,
+      executionSessionDriver: new ExecutionSessionDriver({
+        runs: executionRunService,
+        agentSessions: new AgentSessionService({ auditLog }),
+        nodeSessions: new RuntimeRegistryExecutionNodeSessionPort({ runtimeRegistry })
+      })
+    }).register();
 
     const missionIpc = new MissionIpc({
       missionStore,
@@ -225,6 +252,7 @@ class AndromedaElectronApplication {
     const fleetStore = new SqlJsFleetStore(handle.db, () => handle.persist());
     const fleetRunner = new FleetRunner({
       missionStore,
+      auditLog,
       fleetStore,
       worktreeManager,
       runtimeRegistry,
@@ -298,18 +326,40 @@ class AndromedaElectronApplication {
     }
 
     try {
-      const reconciler = new UsageAuditReconciler({
-        auditLog,
-        usageStore
+      const legacyExecutionRunMigrator = new LegacyExecutionRunMigrator({
+        store: executionRunStore,
+        service: executionRunService
       });
-      const result = await reconciler.reconcile();
-      const preparedUsageEvents =
-        result.usageEventsPrepared + result.toolCallEventsPrepared;
-      if (preparedUsageEvents > 0) {
+      const backfill = await this.backfillLegacyExecutionRuns({
+        migrator: legacyExecutionRunMigrator,
+        missionStore,
+        fleetStore
+      });
+      if (
+        backfill.missionRuns > 0 ||
+        backfill.fleetRuns > 0 ||
+        backfill.skippedFleets > 0 ||
+        backfill.remainingSkippedRows > 0
+      ) {
         console.log(
-          `andromedaMain: usage audit reconciliation - auditEntries=${result.auditEntriesScanned} sdkTurns=${result.turnEndEntriesMatched} toolCalls=${result.toolCallEntriesMatched} usageEvents=${preparedUsageEvents} missingTelemetry=${result.missingTelemetryFallbacks}`
+          `andromedaMain: execution-run backfill mirrored missions=${backfill.missionRuns} fleets=${backfill.fleetRuns} skippedFleets=${backfill.skippedFleets} remainingSkippedRows=${backfill.remainingSkippedRows}`
         );
       }
+    } catch (error) {
+      console.error("andromedaMain: execution-run backfill failed (continuing boot)", error);
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+    }
+
+    try {
+      const projectionRecords = this.createUsageProjectionRecords(eventLedger);
+      const result = await this.reconcileUsageAudit({
+        auditLog,
+        usageStore,
+        ...(projectionRecords !== null ? { projectionRecords } : {})
+      });
+      this.logUsageAuditReconciliation(result);
     } catch (error) {
       console.error("andromedaMain: usage audit reconciliation failed (continuing boot)", error);
       if (error instanceof Error && error.stack !== undefined) {
@@ -439,6 +489,226 @@ class AndromedaElectronApplication {
     }
   }
 
+  private async backfillLegacyExecutionRuns(input: {
+    readonly migrator: LegacyExecutionRunMigrator;
+    readonly missionStore: SqlJsMissionStore;
+    readonly fleetStore: SqlJsFleetStore;
+  }): Promise<{
+    readonly missionRuns: number;
+    readonly fleetRuns: number;
+    readonly skippedFleets: number;
+    readonly remainingSkippedRows: number;
+  }> {
+    const missions = await input.missionStore.list({});
+    const fleets = await input.fleetStore.list();
+    let missionRuns = 0;
+    let fleetRuns = 0;
+    let skippedFleets = 0;
+    let afterReport: LegacyExecutionRunParityReport | null = null;
+
+    await this.reportLegacyExecutionRunCoverage({
+      stage: "before-backfill",
+      migrator: input.migrator,
+      missions,
+      fleetRuns: fleets
+    });
+
+    try {
+      for (const mission of missions) {
+        if (mission.fleetRunId !== undefined) {
+          continue;
+        }
+        await input.migrator.migrateMission(mission);
+        missionRuns += 1;
+      }
+
+      for (const fleet of fleets) {
+        const fleetMissions = missions.filter((mission) =>
+          missionBelongsToFleet(mission, fleet.id, fleet.missionIds)
+        );
+        try {
+          await input.migrator.migrateFleetRun({
+            fleetRun: fleet,
+            missions: fleetMissions
+          });
+          fleetRuns += 1;
+        } catch (error) {
+          skippedFleets += 1;
+          console.error(
+            `andromedaMain: execution-run backfill skipped fleet ${fleet.id}`,
+            error
+          );
+        }
+      }
+    } finally {
+      afterReport = await this.reportLegacyExecutionRunCoverage({
+        stage: "after-backfill",
+        migrator: input.migrator,
+        missions,
+        fleetRuns: fleets
+      });
+    }
+
+    return {
+      missionRuns,
+      fleetRuns,
+      skippedFleets,
+      remainingSkippedRows: afterReport?.unmigratedRows.length ?? 0
+    };
+  }
+
+  private createUsageProjectionRecords(
+    eventLedger: EventLedger
+  ): UsageProjectionRecordsPort | null {
+    try {
+      return new LedgerTelemetryProjectionService({ ledger: eventLedger });
+    } catch (error) {
+      console.error(
+        "andromedaMain: usage telemetry projection wiring failed; using legacy audit log reconciliation",
+        error
+      );
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+      return null;
+    }
+  }
+
+  private async reconcileUsageAudit(input: {
+    readonly auditLog: LedgerMissionAuditLog;
+    readonly usageStore: SqliteUsageStore;
+    readonly projectionRecords?: UsageProjectionRecordsPort;
+  }): Promise<UsageAuditReconcileResult> {
+    if (input.projectionRecords === undefined) {
+      return new UsageAuditReconciler({
+        auditLog: input.auditLog,
+        usageStore: input.usageStore
+      }).reconcile();
+    }
+
+    try {
+      return await new UsageAuditReconciler({
+        auditLog: input.auditLog,
+        projectionRecords: input.projectionRecords,
+        usageStore: input.usageStore
+      }).reconcile();
+    } catch (error) {
+      console.error(
+        "andromedaMain: usage telemetry projection reconciliation failed; falling back to legacy audit log",
+        error
+      );
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+      return new UsageAuditReconciler({
+        auditLog: input.auditLog,
+        usageStore: input.usageStore
+      }).reconcile();
+    }
+  }
+
+  private logUsageAuditReconciliation(result: UsageAuditReconcileResult): void {
+    const preparedUsageEvents =
+      result.usageEventsPrepared + result.toolCallEventsPrepared;
+    const projectionRecordsScanned = result.projectionRecordsScanned ?? 0;
+    if (preparedUsageEvents === 0 && projectionRecordsScanned === 0) {
+      return;
+    }
+
+    console.log(
+      `andromedaMain: usage audit reconciliation - auditEntries=${result.auditEntriesScanned} projectionRecords=${projectionRecordsScanned} projectionUsageRecords=${result.projectionRecordsMatched ?? 0} sdkTurns=${result.turnEndEntriesMatched} toolCalls=${result.toolCallEntriesMatched} usageEvents=${preparedUsageEvents} missingTelemetry=${result.missingTelemetryFallbacks}`
+    );
+  }
+
+  private async reportLegacyExecutionRunCoverage(input: {
+    readonly stage: "before-backfill" | "after-backfill";
+    readonly migrator: LegacyExecutionRunMigrator;
+    readonly missions: readonly Mission[];
+    readonly fleetRuns: readonly FleetRun[];
+  }): Promise<LegacyExecutionRunParityReport | null> {
+    try {
+      const report = await input.migrator.summarizeLegacyCoverage({
+        missions: input.missions,
+        fleetRuns: input.fleetRuns
+      });
+      this.logLegacyExecutionRunCoverage(input.stage, report);
+      return report;
+    } catch (error) {
+      console.error(
+        `andromedaMain: execution-run legacy coverage ${input.stage} failed (continuing boot)`,
+        error
+      );
+      if (error instanceof Error && error.stack !== undefined) {
+        console.error(error.stack);
+      }
+      return null;
+    }
+  }
+
+  private logLegacyExecutionRunCoverage(
+    stage: "before-backfill" | "after-backfill",
+    report: LegacyExecutionRunParityReport
+  ): void {
+    const skippedLabel = stage === "after-backfill" ? "skipped" : "unmigrated";
+    console.log(
+      `andromedaMain: execution-run legacy coverage ${stage} missions=${this.formatLegacyCoverageSummary(report.missionCoverage)} fleets=${this.formatLegacyCoverageSummary(report.fleetRunCoverage)} ${skippedLabel}Rows=${report.unmigratedRows.length} warnings=${report.warnings.length}`
+    );
+
+    for (const row of report.unmigratedRows.slice(
+      0,
+      LEGACY_EXECUTION_RUN_REPORT_ROW_LIMIT
+    )) {
+      console.log(
+        `andromedaMain: execution-run legacy ${skippedLabel} ${stage} ${this.formatLegacyUnmigratedRow(row)}`
+      );
+    }
+    const omittedRows =
+      report.unmigratedRows.length - LEGACY_EXECUTION_RUN_REPORT_ROW_LIMIT;
+    if (omittedRows > 0) {
+      console.log(
+        `andromedaMain: execution-run legacy ${skippedLabel} ${stage} omittedRows=${omittedRows}`
+      );
+    }
+
+    for (const warning of report.warnings.slice(
+      0,
+      LEGACY_EXECUTION_RUN_REPORT_ROW_LIMIT
+    )) {
+      console.warn(
+        `andromedaMain: execution-run legacy warning ${stage} fleetRunId=${warning.fleetRunId} ${warning.message}`
+      );
+    }
+    const omittedWarnings =
+      report.warnings.length - LEGACY_EXECUTION_RUN_REPORT_ROW_LIMIT;
+    if (omittedWarnings > 0) {
+      console.warn(
+        `andromedaMain: execution-run legacy warning ${stage} omittedWarnings=${omittedWarnings}`
+      );
+    }
+  }
+
+  private formatLegacyCoverageSummary(summary: {
+    readonly total: number;
+    readonly migrated: number;
+    readonly unmigrated: number;
+  }): string {
+    return `${summary.migrated}/${summary.total} migrated (${summary.unmigrated} unmigrated)`;
+  }
+
+  private formatLegacyUnmigratedRow(row: LegacyExecutionRunUnmigratedRow): string {
+    const details = [`kind=${row.kind}`, `id=${row.id}`, `reason=${row.reason}`];
+    if (row.fleetRunId !== undefined) {
+      details.push(`fleetRunId=${row.fleetRunId}`);
+    }
+    if (row.missingMissionIds !== undefined && row.missingMissionIds.length > 0) {
+      details.push(`missingMissionIds=${row.missingMissionIds.join(",")}`);
+    }
+    if (row.validationError !== undefined) {
+      details.push(`validationError=${row.validationError}`);
+    }
+    return details.join(" ");
+  }
+
   private deriveDefaultAllowedRoots(
     appDataPathResolver: LocalAppDataPathResolver
   ): readonly string[] {
@@ -472,6 +742,14 @@ function findRepoRoot(start: string): string | null {
     if (parent === dir) return null;
     dir = parent;
   }
+}
+
+function missionBelongsToFleet(
+  mission: Mission,
+  fleetRunId: string,
+  fleetMissionIds: readonly string[]
+): boolean {
+  return mission.fleetRunId === fleetRunId || fleetMissionIds.includes(mission.id);
 }
 
 void new AndromedaElectronApplication().start();

@@ -1,13 +1,14 @@
 import { ipcMain, type BrowserWindow } from "electron";
 
 import type {
+  ExecutionRunStore,
   FleetCompiler,
   FleetRunner,
   FleetStore,
   MissionStore
 } from "@andromeda/runtime";
 import { parseSpec, SpecParseError } from "@andromeda/runtime";
-import type { Mission, MissionStatus } from "@andromeda/shared/domain/types";
+import type { FleetRun, Mission, MissionStatus } from "@andromeda/shared/domain/types";
 import {
   fleetIpcChannels,
   type FleetAbortLaneRequestPayload,
@@ -22,15 +23,19 @@ import {
   type FleetGetResponsePayload,
   type FleetIpcChannel,
   type FleetListResponsePayload,
+  type FleetRunCompatibilityPayload,
   type FleetStartRequestPayload,
   type FleetStartResponsePayload
 } from "@andromeda/shared/ipc/fleetChannels";
+
+type ExecutionRunLookupStore = Pick<ExecutionRunStore, "listRuns" | "listNodes">;
 
 export interface FleetIpcDependencies {
   readonly fleetRunner: FleetRunner;
   readonly fleetStore: FleetStore;
   readonly missionStore: MissionStore;
   readonly fleetCompiler: FleetCompiler;
+  readonly executionRunStore?: ExecutionRunLookupStore;
   readonly mainWindow?: BrowserWindow | null;
 }
 
@@ -52,6 +57,11 @@ interface FleetEventPayload {
   readonly fleetRunId: string;
   readonly missionId: string;
   readonly status: MissionStatus;
+}
+
+interface FleetExecutionRunIndex {
+  readonly byLegacyFleetRunId: ReadonlyMap<string, string>;
+  readonly byLegacyMissionId: ReadonlyMap<string, string>;
 }
 
 /**
@@ -159,10 +169,14 @@ export class FleetIpc {
         payload.target,
         payload.options
       );
+      const executionRunId = await this.resolveFleetExecutionRunId(fleet);
       return {
         ok: true,
         channel: fleetIpcChannels.start,
-        data: { fleetRunId: fleet.id }
+        data: {
+          fleetRunId: fleet.id,
+          ...(executionRunId !== undefined ? { executionRunId } : {})
+        }
       };
     } catch (err) {
       return {
@@ -179,10 +193,11 @@ export class FleetIpc {
   > {
     try {
       const fleets = await this.deps.fleetStore.list();
+      const fleetPayloads = await this.enrichFleetRuns(fleets);
       return {
         ok: true,
         channel: fleetIpcChannels.list,
-        data: { fleets }
+        data: { fleets: fleetPayloads }
       };
     } catch (err) {
       return {
@@ -203,10 +218,17 @@ export class FleetIpc {
       const fleet = await this.deps.fleetStore.get(payload.fleetRunId);
       const allMissions = await this.deps.missionStore.list({});
       const missions = allMissions.filter((m) => m.fleetRunId === payload.fleetRunId);
+      const fleetPayload =
+        fleet === null ? null : await this.enrichFleetRun(fleet, missions);
+      const executionRunId = fleetPayload?.executionRunId;
       return {
         ok: true,
         channel: fleetIpcChannels.get,
-        data: { fleet, missions }
+        data: {
+          fleet: fleetPayload,
+          missions,
+          ...(executionRunId !== undefined ? { executionRunId } : {})
+        }
       };
     } catch (err) {
       return {
@@ -214,6 +236,122 @@ export class FleetIpc {
         channel: fleetIpcChannels.get,
         error: (err as Error).message ?? String(err)
       };
+    }
+  }
+
+  private async enrichFleetRun(
+    fleet: FleetRun,
+    missions: readonly Mission[]
+  ): Promise<FleetRunCompatibilityPayload> {
+    const executionRunId = await this.resolveFleetExecutionRunId(fleet, missions);
+    return withExecutionRunId(fleet, executionRunId);
+  }
+
+  private async enrichFleetRuns(
+    fleets: readonly FleetRun[]
+  ): Promise<readonly FleetRunCompatibilityPayload[]> {
+    if (fleets.length === 0) {
+      return fleets;
+    }
+    const index = await this.safeBuildExecutionRunIndex();
+    const missions = index === null ? [] : await this.safeListMissionsForInference();
+    return fleets.map((fleet) =>
+      withExecutionRunId(
+        fleet,
+        this.resolveFleetExecutionRunIdFromIndex(fleet, missions, index)
+      )
+    );
+  }
+
+  private async resolveFleetExecutionRunId(
+    fleet: FleetRun,
+    missions: readonly Mission[] = []
+  ): Promise<string | undefined> {
+    const index = await this.safeBuildExecutionRunIndex();
+    return this.resolveFleetExecutionRunIdFromIndex(fleet, missions, index);
+  }
+
+  private resolveFleetExecutionRunIdFromIndex(
+    fleet: FleetRun,
+    missions: readonly Mission[],
+    index: FleetExecutionRunIndex | null
+  ): string | undefined {
+    const existingFleetValue = extractExecutionRunId(fleet);
+    if (existingFleetValue !== undefined) {
+      return existingFleetValue;
+    }
+    const directMatch = index?.byLegacyFleetRunId.get(fleet.id);
+    if (directMatch !== undefined) {
+      return directMatch;
+    }
+    if (index === null) {
+      return undefined;
+    }
+
+    const missionIds = collectFleetMissionIds(fleet, missions);
+    if (missionIds.length === 0) {
+      return undefined;
+    }
+
+    let inferredRunId: string | undefined;
+    for (const missionId of missionIds) {
+      const nodeRunId = index.byLegacyMissionId.get(missionId);
+      if (nodeRunId === undefined) {
+        return undefined;
+      }
+      if (inferredRunId === undefined) {
+        inferredRunId = nodeRunId;
+        continue;
+      }
+      if (inferredRunId !== nodeRunId) {
+        return undefined;
+      }
+    }
+    return inferredRunId;
+  }
+
+  private async safeBuildExecutionRunIndex(): Promise<FleetExecutionRunIndex | null> {
+    const store = this.deps.executionRunStore;
+    if (store === undefined) {
+      return null;
+    }
+    try {
+      const runs = await store.listRuns({ kind: "fleet" });
+      const byLegacyFleetRunId = new Map<string, string>();
+      const byLegacyMissionId = new Map<string, string>();
+      for (const run of runs) {
+        if (run.kind !== "fleet") {
+          continue;
+        }
+        if (
+          run.legacyFleetRunId !== undefined &&
+          !byLegacyFleetRunId.has(run.legacyFleetRunId)
+        ) {
+          byLegacyFleetRunId.set(run.legacyFleetRunId, run.id);
+        }
+        const nodes = await store.listNodes(run.id);
+        for (const node of nodes) {
+          if (
+            node.legacyMissionId !== undefined &&
+            !byLegacyMissionId.has(node.legacyMissionId)
+          ) {
+            byLegacyMissionId.set(node.legacyMissionId, run.id);
+          }
+        }
+      }
+      return { byLegacyFleetRunId, byLegacyMissionId };
+    } catch (error) {
+      console.warn("FleetIpc: execution-run enrichment skipped", error);
+      return null;
+    }
+  }
+
+  private async safeListMissionsForInference(): Promise<readonly Mission[]> {
+    try {
+      return await this.deps.missionStore.list({});
+    } catch (error) {
+      console.warn("FleetIpc: execution-run mission inference skipped", error);
+      return [];
     }
   }
 
@@ -350,4 +488,48 @@ export class FleetIpc {
       };
     }
   }
+}
+
+function extractExecutionRunId(fleet: FleetRun): string | undefined {
+  const value = (fleet as { readonly executionRunId?: unknown }).executionRunId;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function withExecutionRunId(
+  fleet: FleetRun,
+  executionRunId: string | undefined
+): FleetRunCompatibilityPayload {
+  if (executionRunId === undefined) {
+    return fleet;
+  }
+  return { ...fleet, executionRunId };
+}
+
+function collectFleetMissionIds(
+  fleet: FleetRun,
+  missions: readonly Mission[]
+): readonly string[] {
+  const ids = new Set<string>();
+  const add = (missionId: string | undefined): void => {
+    if (missionId !== undefined && missionId.length > 0) {
+      ids.add(missionId);
+    }
+  };
+
+  for (const missionId of fleet.missionIds) {
+    add(missionId);
+  }
+  for (const wave of fleet.waves) {
+    for (const missionId of wave.missionIds) {
+      add(missionId);
+    }
+  }
+
+  const explicitIds = new Set(ids);
+  for (const mission of missions) {
+    if (mission.fleetRunId === fleet.id || explicitIds.has(mission.id)) {
+      add(mission.id);
+    }
+  }
+  return Array.from(ids);
 }

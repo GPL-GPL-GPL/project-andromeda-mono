@@ -64,6 +64,7 @@ export class InMemoryFleetStore implements FleetStore {
       status: "pending",
       waves: input.waves,
       missionIds: [],
+      target: input.target,
       createdAt: new Date().toISOString()
     };
     this.fleets.set(id, fleet);

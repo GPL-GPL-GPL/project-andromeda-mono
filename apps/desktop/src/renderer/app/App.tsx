@@ -35,9 +35,12 @@ import {
   saveLayoutSettings,
   type LayoutSettings
 } from "./layoutSettings";
-import { FleetsTab } from "./FleetsTab";
-import { MissionsTab } from "./MissionsTab";
 import { Onboarding, type OnboardingProps } from "./Onboarding";
+import {
+  DEFAULT_OPERATIONS_WORKSPACE_VIEW,
+  OperationsWorkspace,
+  type OperationsWorkspaceView
+} from "./OperationsWorkspace";
 import { TermTooltip } from "./TermTooltip";
 import { toProjectStar } from "./toProjectStar";
 
@@ -661,7 +664,7 @@ export function renderFirstRunPhase(input: FirstRunPhaseInput): ReactElement {
   );
 }
 
-type SidebarTab = "catalog" | "missions" | "fleets" | "observatory";
+type SidebarTab = "catalog" | "operations" | "observatory";
 
 function MainShell(props: MainShellProps): ReactElement {
   const { catalogRoot, usageIntervalMs, sceneFactory } = props;
@@ -674,6 +677,9 @@ function MainShell(props: MainShellProps): ReactElement {
   const [dataset, setDataset] = useState<ObservatoryDataset>(initialDataset);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SidebarTab>("catalog");
+  const [operationsView, setOperationsView] = useState<OperationsWorkspaceView>(
+    DEFAULT_OPERATIONS_WORKSPACE_VIEW
+  );
   const [showDormantProjects, setShowDormantProjects] = useState<boolean>(false);
   const [composerStarId, setComposerStarId] = useState<string | null>(null);
   const [starLabels, setStarLabels] = useState<readonly StarLabelPosition[]>([]);
@@ -700,19 +706,18 @@ function MainShell(props: MainShellProps): ReactElement {
         onStarClick: (starId: string) => {
           if (isMountedRef.current) {
             setComposerStarId(starId);
-            setActiveTab("missions");
+            setOperationsView("missions");
+            setActiveTab("operations");
           }
         },
         onHomeClick: () => {
-          // Home anchor click: open the Fleet Orchestrator so the user can
-          // describe what they want built and have the compiler emit a
-          // parallel plan. The missions tab remains reachable via the tab
-          // nav for inspecting individual missions (including those a
-          // fleet spawned). Composer star id is cleared so the orchestrator's
-          // own target picker drives target selection.
+          // Home anchor opens the default operations run view. Composer star
+          // id is cleared because the run workspace governs both single-agent
+          // missions and fleet waves.
           if (isMountedRef.current) {
             setComposerStarId(null);
-            setActiveTab("fleets");
+            setOperationsView(DEFAULT_OPERATIONS_WORKSPACE_VIEW);
+            setActiveTab("operations");
           }
         },
         onStarLabelsUpdated: (labels) => {
@@ -1098,7 +1103,7 @@ function MainShell(props: MainShellProps): ReactElement {
           style={buildSidePanelStyle()}
         >
           <div data-component="andromeda-tab-row" style={buildTabRowStyle()}>
-            {(["catalog", "missions", "fleets", "observatory"] as const).map((tab) => {
+            {(["catalog", "operations", "observatory"] as const).map((tab) => {
               const isActive = tab === activeTab;
               return (
                 <TermTooltip key={tab} term={`tab:${tab}` as const}>
@@ -1223,11 +1228,13 @@ function MainShell(props: MainShellProps): ReactElement {
               )}
             </div>
           ) : null}
-          {activeTab === "missions" ? (
+          {activeTab === "operations" ? (
             <div style={buildSectionBodyStyle()}>
-              <MissionsTab
+              <OperationsWorkspace
                 composerStarId={composerStarId}
                 stars={stars}
+                view={operationsView}
+                onViewChange={setOperationsView}
                 onMissionsChanged={(missions) => {
                   // Active = running, planned, or awaiting. The new awaiting
                   // state is reached when an SDK-backed agent finishes a turn
@@ -1253,14 +1260,6 @@ function MainShell(props: MainShellProps): ReactElement {
                   );
                   sceneRef.current?.setActiveMissions(active);
                 }}
-              />
-            </div>
-          ) : null}
-          {activeTab === "fleets" ? (
-            <div style={buildSectionBodyStyle()}>
-              <FleetsTab
-                catalog={stars.map((s) => s.catalogEntry)}
-                composerStarId={composerStarId}
               />
             </div>
           ) : null}

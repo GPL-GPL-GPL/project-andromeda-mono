@@ -4,6 +4,16 @@ export {
   AndromedaAgentAdapter
 } from "./adapters";
 export {
+  AgentSessionService,
+  agentSessionStatusToMissionStatus,
+  type AgentSessionAuditContext,
+  type AgentSessionServiceDependencies,
+  type AgentSessionStatus,
+  type AgentSessionStatusController,
+  type ConsumeAgentSessionInput,
+  type ConsumeAgentSessionResult
+} from "./agentSessionService";
+export {
   InMemoryRuntimeRegistry,
   type RuntimeRegistry,
   type RuntimeRegistryDetectionEntry

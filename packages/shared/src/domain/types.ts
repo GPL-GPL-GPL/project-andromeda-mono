@@ -176,6 +176,7 @@ export interface AndromedaEvent<TPayload extends Record<string, unknown> = Recor
   readonly projectId: string | null;
   readonly missionId: string | null;
   readonly workerId: string | null;
+  readonly correlation?: TelemetryCorrelation;
   readonly payload: TPayload;
 }
 
@@ -264,6 +265,118 @@ export interface LayoutSeed {
 }
 
 // ---------------------------------------------------------------------------
+// Enterprise execution model
+// ---------------------------------------------------------------------------
+
+export type ExecutionRunKind = "single" | "fleet";
+
+export type ExecutionRunStatus =
+  | "draft"
+  | "running"
+  | "awaiting"
+  | "blocked"
+  | "succeeded"
+  | "failed"
+  | "aborted"
+  | "cancelled";
+
+export type ExecutionNodeKind = "mission" | "fleet-lane";
+
+export type ExecutionNodeStatus =
+  | "draft"
+  | "planned"
+  | "running"
+  | "awaiting"
+  | "reviewing"
+  | "blocked"
+  | "succeeded"
+  | "failed"
+  | "aborted"
+  | "cancelled";
+
+export interface ExecutionRunTopology {
+  readonly kind: ExecutionRunKind;
+  readonly rootNodeIds: readonly string[];
+  readonly waves: readonly ExecutionWave[];
+}
+
+export interface ExecutionWave {
+  readonly index: number;
+  readonly nodeIds: readonly string[];
+  readonly dependsOnWaveIndexes: readonly number[];
+}
+
+export interface ExecutionRun {
+  readonly id: string;
+  readonly kind: ExecutionRunKind;
+  readonly status: ExecutionRunStatus;
+  readonly title: string;
+  readonly target: FleetTarget;
+  readonly topology: ExecutionRunTopology;
+  readonly legacyMissionId?: string;
+  readonly legacyFleetRunId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly finishedAt?: string;
+}
+
+export interface ExecutionRunNode {
+  readonly id: string;
+  readonly executionRunId: string;
+  readonly kind: ExecutionNodeKind;
+  readonly status: ExecutionNodeStatus;
+  readonly targetStarId: string;
+  readonly prompt: string;
+  readonly runtime: WorkerRuntime;
+  readonly role: WorkerRole;
+  readonly sandboxMode: Mission["sandboxMode"];
+  readonly worktreePath: string | null;
+  readonly waveIndex: number | null;
+  readonly laneId: string | null;
+  readonly dependsOnNodeIds: readonly string[];
+  readonly legacyMissionId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly finishedAt?: string;
+}
+
+export interface ExecutionRunCreateInput {
+  readonly kind: ExecutionRunKind;
+  readonly title: string;
+  readonly target: FleetTarget;
+  readonly topology: ExecutionRunTopology;
+  readonly legacyMissionId?: string;
+  readonly legacyFleetRunId?: string;
+}
+
+export interface ExecutionRunNodeCreateInput {
+  readonly executionRunId: string;
+  readonly kind: ExecutionNodeKind;
+  readonly targetStarId: string;
+  readonly prompt: string;
+  readonly runtime: WorkerRuntime;
+  readonly role: WorkerRole;
+  readonly sandboxMode: Mission["sandboxMode"];
+  readonly worktreePath: string | null;
+  readonly waveIndex: number | null;
+  readonly laneId: string | null;
+  readonly dependsOnNodeIds: readonly string[];
+  readonly legacyMissionId?: string;
+}
+
+export interface TelemetryCorrelation {
+  readonly traceId: string;
+  readonly executionRunId?: string;
+  readonly executionNodeId?: string;
+  readonly sourceEventId?: string;
+  readonly parentEventId?: string;
+  readonly fleetRunId?: string;
+  readonly laneId?: string;
+  readonly waveIndex?: number;
+  readonly actionKind?: string;
+}
+
+// ---------------------------------------------------------------------------
 // Fleet runtime (multi-mission orchestration from one fleet-spec)
 // ---------------------------------------------------------------------------
 
@@ -284,6 +397,7 @@ export interface FleetRun {
   readonly status: FleetRunStatus;
   readonly waves: readonly FleetWaveState[];
   readonly missionIds: readonly string[];
+  readonly target?: FleetTarget;
   readonly createdAt: string;
   readonly finishedAt?: string;
 }
