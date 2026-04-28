@@ -219,7 +219,7 @@ describe("FleetRunner", () => {
       ]
     });
 
-    const fleet = await runner.start(path.join(repo, "docs", "spec.md"), {
+    const fleet = await runner.start({ path: path.join(repo, "docs", "spec.md") }, {
       kind: "home"
     });
 
@@ -271,7 +271,7 @@ describe("FleetRunner", () => {
       ]
     });
 
-    const fleet = await runner.start(path.join(repo, "docs", "spec.md"), {
+    const fleet = await runner.start({ path: path.join(repo, "docs", "spec.md") }, {
       kind: "home"
     });
 
@@ -289,6 +289,66 @@ describe("FleetRunner", () => {
     expect(log).not.toContain("fleet: merge lane");
   });
 
+  it("accepts inline spec content (compiler path) and produces same end state", async () => {
+    const root = await makeTempRoot();
+    const repo = path.join(root, "repo");
+    // Bootstrap repo without writing the spec file — runner persists the
+    // inline content to .claude/fleets/inline-<ts>.md itself.
+    await mkdir(repo, { recursive: true });
+    await runGit(repo, ["init"]);
+    await runGit(repo, ["-c", "user.name=Andromeda Test", "-c", "user.email=t@e.com", "commit", "--allow-empty", "-m", "init"]);
+
+    const spec = TWO_LANE_CHAINED_SPEC.replace(
+      /Hard deps on Lane S1\./u,
+      "None."
+    );
+
+    const missionStore = new InMemoryMissionStore();
+    const fleetStore = new InMemoryFleetStore();
+    const worktreeManager = makeManager(repo);
+    const adapter = makeQuickFinishAdapter({
+      async onSpawn(mission: Mission) {
+        if (mission.worktreePath !== null) {
+          await mkdir(path.join(mission.worktreePath, "_smoke"), { recursive: true });
+          await writeFile(
+            path.join(mission.worktreePath, "_smoke", `${mission.laneId}.txt`),
+            mission.laneId ?? "",
+            "utf8"
+          );
+        }
+      }
+    });
+    const runtimeRegistry = new InMemoryRuntimeRegistry();
+    runtimeRegistry.register(adapter);
+
+    const runner = new FleetRunner({
+      missionStore,
+      fleetStore,
+      worktreeManager,
+      runtimeRegistry,
+      repoRoot: repo,
+      runValidationGates: async () => [
+        { gate: "stub", ok: true, stdout: "", stderr: "" }
+      ]
+    });
+
+    const fleet = await runner.start(
+      { content: spec, tmpName: "inline-test.md" },
+      { kind: "home" }
+    );
+
+    expect(fleet.status).toBe("succeeded");
+    expect(fleet.waves[0]?.merged).toBe(true);
+
+    // Persisted inline spec lives where the runner wrote it.
+    const fs = await import("node:fs/promises");
+    const written = await fs.readFile(
+      path.join(repo, ".claude", "fleets", "inline-test.md"),
+      "utf8"
+    );
+    expect(written).toContain("## Lane S1");
+  });
+
   it("rejects newProject target with a clear error", async () => {
     const root = await makeTempRoot();
     const repo = path.join(root, "repo");
@@ -304,7 +364,7 @@ describe("FleetRunner", () => {
     });
 
     await expect(
-      runner.start(path.join(repo, "docs", "spec.md"), {
+      runner.start({ path: path.join(repo, "docs", "spec.md") }, {
         kind: "newProject",
         name: "x",
         repoLocation: "/tmp/x"

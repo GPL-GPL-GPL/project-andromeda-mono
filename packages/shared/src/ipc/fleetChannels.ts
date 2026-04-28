@@ -43,7 +43,13 @@ export interface FleetStartOptions {
 // ---------------------------------------------------------------------------
 
 export interface FleetStartRequestPayload {
-  readonly specPath: string;
+  /**
+   * Either `specPath` (existing markdown file on disk) or `specContent`
+   * (inline markdown — e.g. compiler output) MUST be set, never both.
+   * The runner persists `specContent` to .claude/fleets/inline-<ts>.md.
+   */
+  readonly specPath?: string;
+  readonly specContent?: string;
   readonly target: FleetTarget;
   readonly options: FleetStartOptions;
 }

@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 
 import type {
@@ -68,6 +70,15 @@ export interface FleetStartOptions {
   readonly model?: string;
 }
 
+/**
+ * Spec input for FleetRunner.start. Either an existing markdown file path,
+ * or inline spec markdown that the runner persists to a temp location
+ * inside the repo before parsing. The compiler emits the inline variant.
+ */
+export type FleetSpecInput =
+  | { readonly path: string }
+  | { readonly content: string; readonly tmpName?: string };
+
 export class FleetRunnerError extends Error {
   public constructor(
     public readonly stage:
@@ -117,10 +128,11 @@ export class FleetRunner {
   }
 
   public async start(
-    specPath: string,
+    spec: FleetSpecInput,
     target: FleetTarget,
     opts: FleetStartOptions = {}
   ): Promise<FleetRun> {
+    const specPath = await this.resolveSpecPath(spec);
     const lanes = await this.parseSafe(specPath);
     const waves = planWaves(lanes);
     const targetStarId = this.resolveTarget(target);
@@ -278,6 +290,21 @@ export class FleetRunner {
         err
       );
     }
+  }
+
+  /**
+   * Normalize a `FleetSpecInput` into a real path on disk. The `content`
+   * variant gets persisted under `.claude/fleets/inline-<ts>.md` (or
+   * `tmpName`) so the rest of the runner can treat all specs uniformly.
+   */
+  private async resolveSpecPath(spec: FleetSpecInput): Promise<string> {
+    if ("path" in spec) return spec.path;
+    const fleetsDir = path.join(this.deps.repoRoot, ".claude", "fleets");
+    await mkdir(fleetsDir, { recursive: true });
+    const fileName = spec.tmpName ?? `inline-${formatRunId(new Date())}.md`;
+    const target = path.join(fleetsDir, fileName);
+    await writeFile(target, spec.content, "utf8");
+    return target;
   }
 
   private resolveTarget(target: FleetTarget): string {

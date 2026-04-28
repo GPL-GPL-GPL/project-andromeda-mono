@@ -118,12 +118,26 @@ export class FleetIpc {
         error: "newProject target not implemented in V1"
       };
     }
+    if (
+      (payload.specPath === undefined || payload.specPath === "") &&
+      (payload.specContent === undefined || payload.specContent === "")
+    ) {
+      return {
+        ok: false,
+        channel: fleetIpcChannels.start,
+        error: "fleet:start requires either specPath or specContent."
+      };
+    }
     try {
+      const spec =
+        payload.specContent !== undefined && payload.specContent !== ""
+          ? { content: payload.specContent }
+          : { path: payload.specPath as string };
       // Kick the runner; do not await the full wave loop. Resolve the IPC as
       // soon as we have the fleetRunId so the renderer can navigate to the
       // detail view; subsequent state arrives via fleet:event pushes + polls.
       const startPromise = this.deps.fleetRunner.start(
-        payload.specPath,
+        spec,
         payload.target,
         payload.options
       );
