@@ -15,10 +15,13 @@ import type {
   FleetTarget,
   ProjectCatalogEntry
 } from "@andromeda/shared/domain/types";
+import type { ExecutionRunCreateFleetRunFromPlanRequestPayload } from "@andromeda/shared/ipc/executionRunChannels";
 import type { FleetCompileLanePreview } from "@andromeda/shared/ipc/fleetChannels";
 
 type Mode = "input" | "compiling" | "preview" | "launching";
 type TargetMode = "home" | "project";
+
+const ANDROMEDA_HOME_TARGET_STAR_ID = "andromeda-home";
 
 interface CompileSnapshot {
   readonly specMarkdown: string;
@@ -30,8 +33,12 @@ interface CompileSnapshot {
 export interface FleetOrchestratorProps {
   readonly catalog: readonly ProjectCatalogEntry[];
   readonly composerStarId: string | null;
-  readonly onLaunched: (fleetRunId: string) => void;
+  readonly onLaunched: (result: FleetLaunchResult) => void;
 }
+
+export type FleetLaunchResult =
+  | { readonly kind: "executionRun"; readonly id: string }
+  | { readonly kind: "fleetRun"; readonly id: string };
 
 /**
  * Three-step wizard mounted inside the fleets panel:
@@ -46,10 +53,14 @@ export interface FleetOrchestratorProps {
 export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
   const fleetApi =
     typeof window !== "undefined" ? window.andromeda?.fleet : undefined;
+  const executionRunApi =
+    typeof window !== "undefined" ? window.andromeda?.executionRun : undefined;
   const apiAvailable =
     fleetApi !== undefined &&
     typeof fleetApi.compile === "function" &&
-    typeof fleetApi.start === "function";
+    typeof fleetApi.parseSpec === "function" &&
+    executionRunApi !== undefined &&
+    typeof executionRunApi.createFleetRunFromPlan === "function";
 
   const [mode, setMode] = useState<Mode>("input");
   const [prose, setProse] = useState<string>("");
@@ -142,6 +153,11 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
     setMode("preview");
   }, [apiAvailable, prose, buildTarget]);
 
+  const launchWavesByIndex = useMemo(() => {
+    if (compileResult === null) return [] as Array<readonly FleetCompileLanePreview[]>;
+    return buildFleetPreviewWaves(compileResult.lanesPreview);
+  }, [compileResult]);
+
   const handleLaunch = useCallback(async (): Promise<void> => {
     if (!apiAvailable || compileResult === null) return;
     const target = buildTarget();
@@ -150,27 +166,39 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
       setErrorBanner("Cannot launch: compiler output did not parse into any lanes.");
       return;
     }
+    const nativeTargetStarId = resolveFleetTargetStarId(target, props.composerStarId);
+    if (nativeTargetStarId === null) {
+      setErrorBanner("Native fleet launch requires a selected project target.");
+      return;
+    }
 
     setMode("launching");
     setErrorBanner(null);
-    const res = await window.andromeda.fleet.start({
-      specContent: compileResult.specMarkdown,
+    const payload = buildExecutionRunFleetLaunchPayload({
+      title: compileResult.specPath === "" ? "Compiled fleet" : shortPath(compileResult.specPath),
       target,
-      options: {}
+      targetStarId: nativeTargetStarId,
+      specPath: compileResult.specPath,
+      lanes: compileResult.lanesPreview,
+      waves: launchWavesByIndex.map((wave, index) => ({
+        index,
+        laneIds: wave.map((lane) => lane.id)
+      }))
     });
+    const res = await window.andromeda.executionRun.createFleetRunFromPlan(payload);
     if (!res.ok) {
       setErrorBanner(`Launch failed: ${res.error}`);
       setMode("preview");
       return;
     }
-    props.onLaunched(res.data.fleetRunId);
+    props.onLaunched({ kind: "executionRun", id: res.data.run.id });
     // Reset for the next compose cycle.
     setProse("");
     setUploadedName(null);
     setCompileResult(null);
     setSpecViewerOpen(false);
     setMode("input");
-  }, [apiAvailable, compileResult, buildTarget, props]);
+  }, [apiAvailable, compileResult, buildTarget, props, launchWavesByIndex]);
 
   const handleEdit = useCallback((): void => {
     setMode("input");
@@ -421,6 +449,79 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
 // ---------------------------------------------------------------------------
 // SpecViewerModal — pop-up viewer/editor for the compiled fleet-spec
 // ---------------------------------------------------------------------------
+
+export interface BuildExecutionRunFleetLaunchPayloadInput {
+  readonly title: string;
+  readonly target: FleetTarget;
+  readonly targetStarId: string;
+  readonly specPath: string;
+  readonly lanes: readonly FleetCompileLanePreview[];
+  readonly waves: readonly { readonly index: number; readonly laneIds: readonly string[] }[];
+}
+
+export function buildExecutionRunFleetLaunchPayload(
+  input: BuildExecutionRunFleetLaunchPayloadInput
+): ExecutionRunCreateFleetRunFromPlanRequestPayload {
+  return {
+    title: input.title,
+    target: input.target,
+    targetStarId: input.targetStarId,
+    plan: {
+      specPath: input.specPath,
+      lanes: input.lanes.map((lane) => ({
+        id: lane.id,
+        title: lane.title,
+        dependsOn: lane.dependsOn,
+        softDeps: lane.softDeps,
+        ownedPaths: lane.ownedPaths,
+        agentBrief: lane.agentBrief,
+        rawScope: lane.rawScope,
+        sourceLine: lane.sourceLine
+      })),
+      waves: input.waves
+    }
+  };
+}
+
+export function buildFleetPreviewWaves(
+  lanes: readonly FleetCompileLanePreview[]
+): Array<readonly FleetCompileLanePreview[]> {
+  const remaining = new Set(lanes.map((lane) => lane.id));
+  const placed = new Set<string>();
+  const waves: FleetCompileLanePreview[][] = [];
+  while (remaining.size > 0) {
+    const current = lanes.filter(
+      (lane) =>
+        remaining.has(lane.id) &&
+        lane.dependsOn.every((dependency) => placed.has(dependency))
+    );
+    if (current.length === 0) {
+      waves.push(lanes.filter((lane) => remaining.has(lane.id)));
+      break;
+    }
+    waves.push(current);
+    for (const lane of current) {
+      remaining.delete(lane.id);
+      placed.add(lane.id);
+    }
+  }
+  return waves;
+}
+
+export function resolveFleetTargetStarId(target: FleetTarget, composerStarId: string | null): string | null {
+  if (target.kind === "project") {
+    return target.starId;
+  }
+  if (target.kind === "home") {
+    return ANDROMEDA_HOME_TARGET_STAR_ID;
+  }
+  return composerStarId;
+}
+
+function shortPath(value: string): string {
+  const parts = value.split(/[/\\]/u);
+  return parts.length <= 2 ? value : parts.slice(-2).join("/");
+}
 
 interface SpecViewerModalProps {
   readonly initialMarkdown: string;

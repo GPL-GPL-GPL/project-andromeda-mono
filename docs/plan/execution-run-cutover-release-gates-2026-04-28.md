@@ -24,6 +24,9 @@ example `docs/plan/release-artifacts/execution-run-cutover-YYYY-MM-DD/`.
 
 - `migration-dry-run.md` records source database identity, dry-run command,
   coverage delta, warnings, zero writes proof, and rollback notes.
+- `compatibility-facade-confinement.md` records the legacy Mission/Fleet IPC
+  and store inventory, allowed facade paths, production import scan, deletion
+  issue, and ExecutionRun command-boundary proof.
 - `chaos-recovery.md` records crash injection scenarios, restart behavior,
   recovery commands, orphan cleanup, blocked states, and audit trail excerpts.
 - `telemetry-reconciliation.md` records ledger append count, run/node
@@ -40,10 +43,12 @@ example `docs/plan/release-artifacts/execution-run-cutover-YYYY-MM-DD/`.
 - [ ] Release captain assigned and listed in the evidence package.
 - [ ] Database snapshot and source commit are recorded before dry-run.
 - [ ] Rollback command and rollback owner are recorded before cutover.
-- [ ] All five gate sections below are marked pass with dated evidence.
+- [ ] All six gate sections below are marked pass with dated evidence.
 - [ ] Any waiver has a control owner, expiration date, compensating event or
   compensating control, and rollback trigger.
 - [ ] No new Mission or Fleet write path is introduced after evidence capture.
+- [ ] Compatibility facades are confined to the documented allowlist and have
+  a named deletion issue before release approval.
 - [ ] The release decision record is attached to the pull request or release
   notes before enabling the cutover flag.
 
@@ -81,6 +86,9 @@ Required artifact fields:
 | `coverageDelta` | Unmigrated row count and reason summary. |
 | `zeroWritesProof` | Row-count and checksum comparison. |
 | `rollbackPlan` | Owner, command, and decision trigger. |
+| `schemaVersion` | Evidence schema version used by the artifact. |
+| `artifactChecksum` | Checksum for the artifact captured in the evidence package. |
+| `reviewerNotes` | Reviewer observations and reproduction notes. |
 
 Failure triggers:
 
@@ -88,7 +96,67 @@ Failure triggers:
 - Dry-run mutates persisted state.
 - Re-running the dry-run produces duplicate run or node plans.
 
-### EXR-CUT-02: Chaos Recovery
+### EXR-CUT-02: Compatibility Facade Confinement
+
+Purpose: prove remaining legacy Mission and Fleet surfaces are compatibility
+facades only, with no undocumented production caller or hidden write path
+outside the ExecutionRun command boundary.
+
+Acceptance checklist:
+
+- [ ] Legacy Mission/Fleet IPC channel imports are confined to the documented
+  compatibility facade allowlist and shared contract files.
+- [ ] `MissionStore`, `FleetStore`, and `FleetRunner` production imports are
+  inventoried with owner, facade role, deletion issue, and cutover condition.
+- [ ] Any facade mutation is paired with an ExecutionRun correlation or a
+  documented rollback-only reason.
+- [ ] Renderer and preload compatibility views are labeled read-only or
+  transition-only where ExecutionRun owns the command path.
+- [ ] No new Mission/Fleet write path is introduced after evidence capture, and
+  the scan output records zero unknown production imports.
+- [ ] Compatibility aliases for `legacyMissionId` and `legacyFleetRunId` are
+  limited to migration, rollback, export, or historical audit lookup.
+- [ ] Deletion-readiness is tied to the removal governance runbook and has a
+  dated owner for each remaining facade.
+
+Executable confinement allowlist:
+
+| Path | Role |
+| --- | --- |
+| `apps/desktop/src/main/app/missionIpc.ts` | Mission IPC compatibility facade. |
+| `apps/desktop/src/main/app/fleetIpc.ts` | Fleet IPC compatibility facade. |
+| `apps/desktop/src/preload/index.ts` | Preload compatibility bridge while legacy APIs remain exposed. |
+| `apps/desktop/src/renderer/app/MissionsTab.tsx` | Mission compatibility view. |
+| `apps/desktop/src/renderer/app/FleetOrchestrator.tsx` | Fleet compatibility view. |
+| `apps/desktop/src/renderer/global.d.ts` | Renderer compatibility API typing. |
+| `packages/shared/src/ipc/executionRunChannels.ts` | Shared type reuse for diff payload compatibility. |
+| `packages/shared/src/ipc/index.ts` | Shared compatibility contract barrel. |
+
+Required artifact fields:
+
+| Field | Required value |
+| --- | --- |
+| `schemaVersion` | Evidence schema version used by the artifact. |
+| `allowedFacadeInventory` | Allowed facade inventory with paths, owners, facade role, and deletion issue for each allowed compatibility surface. |
+| `legacyIpcImportScan` | Command, timestamp, and results for Mission/Fleet IPC channel import confinement. |
+| `legacyStoreImportScan` | Command, timestamp, and results for `MissionStore`, `FleetStore`, and `FleetRunner` import inventory. |
+| `executionRunBoundaryProof` | Evidence that product mutations use ExecutionRun command APIs or documented rollback-only paths. |
+| `legacyAliasPolicy` | Allowed `legacyMissionId` and `legacyFleetRunId` usage with migration/export/rollback scope. |
+| `newWritePathCheck` | Confirmation that unknown Mission/Fleet write paths are zero after evidence capture. |
+| `deletionReadiness` | Removal-governance gate, owner, deletion issue, and cutover condition. |
+| `artifactChecksum` | Checksum for the artifact captured in the evidence package. |
+| `reviewerNotes` | Reviewer observations and reproduction notes. |
+
+Failure triggers:
+
+- A production file imports legacy Mission/Fleet IPC channels outside the
+  documented compatibility facade allowlist.
+- A Mission/Fleet store or runner write path has no facade owner, deletion
+  issue, rollback-only reason, or ExecutionRun replacement.
+- A compatibility alias becomes the canonical identity for a new execution
+  event or command.
+
+### EXR-CUT-03: Chaos Recovery
 
 Purpose: prove ExecutionRun can recover cleanly when cutover encounters process,
 worker, database, or filesystem interruption.
@@ -96,7 +164,8 @@ worker, database, or filesystem interruption.
 Acceptance checklist:
 
 - [ ] Crash injection covers process exit after run creation, after node start,
-  during SDK event streaming, during usage recording, and during completion.
+  during SDK event streaming, during usage recording, during renderer
+  projection, during filesystem cleanup, and during completion.
 - [ ] Database reload restores each run, node, active worker marker, blocked
   state, and terminal state without consulting legacy stores.
 - [ ] Resume behavior is documented for running, awaiting, blocked, succeeded,
@@ -109,16 +178,29 @@ Acceptance checklist:
   not delete evidence needed for audit.
 - [ ] Chaos recovery output includes enough audit trail context for an external
   reviewer to replay the scenario.
+- [ ] Recovery commands, replay steps, and reviewer-visible pass/fail outcomes
+  are recorded for every injected failure.
 
 Required artifact fields:
 
 | Field | Required value |
 | --- | --- |
 | `scenarioId` | Stable id for each injected failure. |
+| `schemaVersion` | Evidence schema version used by the artifact. |
+| `scenarioMatrix` | Runtime, telemetry, database, renderer, and filesystem failure coverage. |
 | `injectionPoint` | Runtime, telemetry, database, renderer, or filesystem step. |
 | `preCrashState` | Run id, node ids, status, worker id, and worktree path. |
 | `postReloadState` | Reconciled status and recovery action. |
+| `statusCoverage` | Running, awaiting, blocked, succeeded, failed, cancelled, and aborted node coverage. |
+| `recoveryCommands` | Exact commands used to restart, reload, resume, block, or abort recovered work. |
+| `orphanWorktreeDecisions` | Retained, removed, and blocked worktree decisions with paths and reasons. |
+| `retentionSweeperResult` | Verification that recovered evidence was not deleted. |
 | `auditTrailRef` | Ledger event ids proving recovery decisions. |
+| `auditReplaySteps` | Steps an independent reviewer can run to replay the recovery decision. |
+| `compensatingEvents` | Compensating event ids or explicit none-with-reason. |
+| `legacyStoreAccessCheck` | Proof that recovery did not require MissionStore or FleetStore write access. |
+| `artifactChecksum` | Checksum for the artifact captured in the evidence package. |
+| `reviewerNotes` | Reviewer observations and reproduction notes. |
 
 Failure triggers:
 
@@ -126,7 +208,7 @@ Failure triggers:
 - Active work is lost without a compensating event and reviewer-visible reason.
 - Orphan cleanup removes a worktree without a recorded retention decision.
 
-### EXR-CUT-03: Telemetry Reconciliation
+### EXR-CUT-04: Telemetry Reconciliation
 
 Purpose: prove telemetry, audit, usage, memory, review, and renderer projection
 records reconcile to ExecutionRun identity before legacy tables are retired.
@@ -152,11 +234,14 @@ Required artifact fields:
 | Field | Required value |
 | --- | --- |
 | `ledgerAppendCount` | Total append-only events in the reconciliation window. |
+| `schemaVersion` | Evidence schema version used by the artifact. |
 | `correlatedRunEvents` | Count and percentage with `executionRunId`. |
 | `correlatedNodeEvents` | Count and percentage with `executionNodeId`. |
 | `lineageCoverage` | Count and percentage with `sourceEventId` or `parentEventId`. |
 | `usageFallbackCount` | Explicit fallback events grouped by reason. |
 | `reconciliationReport` | Path to query output and reviewer notes. |
+| `artifactChecksum` | Checksum for the artifact captured in the evidence package. |
+| `reviewerNotes` | Reviewer observations and reproduction notes. |
 
 Failure triggers:
 
@@ -164,7 +249,7 @@ Failure triggers:
 - A node-scoped event lacks `executionNodeId`.
 - A usage event records silent zero-token data instead of an explicit fallback.
 
-### EXR-CUT-04: Renderer Performance
+### EXR-CUT-05: Renderer Performance
 
 Purpose: prove the ExecutionRun visual projection remains token-backed,
 responsive, and inspectable under enterprise cutover load.
@@ -192,12 +277,15 @@ Required artifact fields:
 | Field | Required value |
 | --- | --- |
 | `scenarioSize` | Run count, node count, active worker count, and object count. |
+| `schemaVersion` | Evidence schema version used by the artifact. |
 | `frameBudget` | `renderer.frameMs` target and observed median. |
 | `fpsObservation` | Median or sampled fps with viewport and hardware notes. |
 | `drawCalls` | Before/after count and allowed threshold. |
 | `heapObservation` | Before/after heap or renderer memory note. |
 | `tokenValidation` | Token/material descriptor validation output. |
 | `pixelCheck` | Nonblank canvas evidence path. |
+| `artifactChecksum` | Checksum for the artifact captured in the evidence package. |
+| `reviewerNotes` | Reviewer observations and reproduction notes. |
 
 Failure triggers:
 
@@ -205,7 +293,7 @@ Failure triggers:
 - Missing factory falls back to a generic visual instead of failing fast.
 - Frame timing or pixel checks fail without an approved waiver.
 
-### EXR-CUT-05: External Audit Criteria
+### EXR-CUT-06: External Audit Criteria
 
 Purpose: give an independent reviewer enough evidence to approve or block the
 ExecutionRun cutover without relying on implementation authors.
@@ -215,7 +303,8 @@ Acceptance checklist:
 - [ ] External audit reviewer is independent from the implementation owner and
   is named in the evidence package.
 - [ ] Control owner sign-off exists for migration, recovery, telemetry,
-  renderer, security, data retention, and accessibility checks.
+  compatibility facade confinement, renderer, security, data retention, and
+  accessibility checks.
 - [ ] Evidence package is tamper-evident through source commit, artifact
   checksum, and dated reviewer notes.
 - [ ] Security review confirms no new privileged command, filesystem path, or
@@ -231,12 +320,21 @@ Required artifact fields:
 
 | Field | Required value |
 | --- | --- |
+| `schemaVersion` | Evidence schema version used by the artifact. |
 | `independentReviewer` | Name or role separate from implementation owner. |
-| `controlOwners` | Owners for migration, recovery, telemetry, renderer, security, retention, and accessibility. |
+| `implementationOwner` | Name or role of the implementation owner excluded from independent review. |
+| `reviewerIndependence` | Statement proving reviewer separation from implementation ownership. |
+| `controlOwners` | Owners for migration, compatibility confinement, recovery, telemetry, renderer, security, retention, and accessibility. |
+| `controlOwnerSignoffs` | Dated sign-offs from every listed control owner. |
 | `artifactChecksums` | Checksums for the release evidence package. |
 | `exceptions` | Open exceptions with severity and expiration date. |
-| `signOff` | Reviewer decision, date, and scope. |
+| `signOffDecision` | Reviewer decision and pass/block result. |
+| `signOffDate` | Date of reviewer sign-off. |
+| `signOffScope` | Gate ids, artifact paths, and evidence window covered by sign-off. |
+| `signatureRef` | Audit-system reference, signed note, or pull-request approval id. |
 | `goNoGoDecision` | Final release decision and rollback trigger. |
+| `artifactChecksum` | Checksum for the artifact captured in the evidence package. |
+| `reviewerNotes` | Reviewer observations and reproduction notes. |
 
 Failure triggers:
 
@@ -254,11 +352,18 @@ Source commit:
 Evidence package:
 Release captain:
 Independent reviewer:
+Reviewer independence:
+Implementation owner:
+Control owner sign-offs:
 Migration dry-run: pass/fail, artifact ref
+Compatibility facade confinement: pass/fail, artifact ref
 Chaos recovery: pass/fail, artifact ref
 Telemetry reconciliation: pass/fail, artifact ref
 Renderer performance: pass/fail, artifact ref
 External audit: pass/fail, artifact ref
+External audit sign-off:
+Sign-off date:
+Sign-off scope:
 Waivers:
 Rollback trigger:
 Post-cutover monitoring owner:

@@ -143,14 +143,17 @@ Exit criteria:
 Exit criteria:
 
 - The [ExecutionRun Cutover Enterprise Release Gates](./execution-run-cutover-release-gates-2026-04-28.md)
-  checklist has dated pass evidence for migration dry-run acceptance, chaos
-  recovery, telemetry reconciliation, renderer performance, and external audit.
+  checklist has dated pass evidence for migration dry-run acceptance,
+  compatibility facade confinement, chaos recovery, telemetry reconciliation,
+  renderer performance, and external audit.
 - The evidence package names the release captain, independent reviewer, control
-  owners, rollback trigger, and final go/no-go decision.
+  owners, external audit sign-off, rollback trigger, and final go/no-go
+  decision.
 - Cutover approval is blocked if migration dry-run mutates state, chaos recovery
-  loses audit trail, telemetry reconciliation has unresolved orphan
-  correlation, renderer performance exceeds the approved budget, or external
-  audit cannot reproduce the evidence.
+  loses audit trail, compatibility facades escape the documented allowlist,
+  telemetry reconciliation has unresolved orphan correlation, renderer
+  performance exceeds the approved budget, or external audit cannot reproduce
+  the evidence.
 - Any waiver has an owner, expiration date, compensating control, and rollback
   trigger before the release is marked go.
 

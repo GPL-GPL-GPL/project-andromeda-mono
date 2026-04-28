@@ -41,3 +41,10 @@ export {
   type TelemetryReconciliationStatus,
   type TelemetryReconciliationThresholds
 } from "./telemetryReconciliationReportBuilder";
+
+export {
+  LedgerTelemetryReconciliationService,
+  type TelemetryReconciliationCollectInput,
+  type TelemetryReconciliationProjectionService,
+  type TelemetryReconciliationServiceDependencies
+} from "./telemetryReconciliationService";

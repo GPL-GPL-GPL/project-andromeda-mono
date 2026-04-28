@@ -60,12 +60,21 @@ export {
 export { SqlJsExecutionRunStore } from "./persistedExecutionRunStore";
 
 export {
+  LEGACY_EXECUTION_RUN_MIGRATION_ARTIFACT_TYPE,
   LegacyExecutionRunMigrator,
+  buildLegacyExecutionRunMigrationArtifact,
   fleetRunStatusToExecutionRunStatus,
   legacyFleetRunToExecutionRunCommand,
   legacyMissionToExecutionRunCommand,
   missionStatusToExecutionNodeStatus,
   missionStatusToExecutionRunStatus,
+  type BuildLegacyExecutionRunMigrationArtifactInput,
+  type LegacyExecutionRunMigrationArtifact,
+  type LegacyExecutionRunMigrationArtifactCoverage,
+  type LegacyExecutionRunMigrationArtifactOptions,
+  type LegacyExecutionRunMigrationArtifactStatus,
+  type LegacyExecutionRunMigrationArtifactType,
+  type LegacyExecutionRunMigrationInputsMetadata,
   type LegacyExecutionRunMigrationWarning,
   type LegacyExecutionRunMigratorDependencies,
   type LegacyExecutionRunParityInput,

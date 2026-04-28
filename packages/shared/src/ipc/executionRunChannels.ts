@@ -11,6 +11,7 @@ import type {
   WorkerRole,
   WorkerRuntime
 } from "@andromeda/shared/domain/types";
+import type { MissionDiffSummaryFile } from "@andromeda/shared/ipc/missionChannels";
 
 /**
  * Enterprise execution command API. This is the replacement surface for the
@@ -30,6 +31,10 @@ export const executionRunIpcChannels = {
   completeNode: "andromeda:executionRun:completeNode",
   abortNode: "andromeda:executionRun:abortNode",
   abortRun: "andromeda:executionRun:abortRun",
+  revealWorktree: "andromeda:executionRun:revealWorktree",
+  summarizeWorktreeDiff: "andromeda:executionRun:summarizeWorktreeDiff",
+  mergeWorktree: "andromeda:executionRun:mergeWorktree",
+  discardWorktree: "andromeda:executionRun:discardWorktree",
   inspectAudit: "andromeda:executionRun:inspectAudit"
 } as const;
 
@@ -122,6 +127,9 @@ export interface ExecutionRunAbortRunRequestPayload {
   readonly executionRunId: string;
 }
 
+export interface ExecutionRunNodeWorktreeRequestPayload
+  extends ExecutionRunNodeCommandRequestPayload {}
+
 export interface ExecutionRunInspectAuditRequestPayload {
   readonly executionRunId: string;
   readonly executionNodeId?: string;
@@ -144,6 +152,50 @@ export interface ExecutionRunNodeCommandResponsePayload {
 export interface ExecutionRunAbortRunResponsePayload {
   readonly run: ExecutionRun;
   readonly abortedNodeIds: readonly string[];
+}
+
+export interface ExecutionRunRevealWorktreeResponsePayload {
+  readonly executionRunId: string;
+  readonly executionNodeId: string;
+  readonly revealedPath: string;
+}
+
+export interface ExecutionRunSummarizeWorktreeDiffResponsePayload {
+  readonly executionRunId: string;
+  readonly executionNodeId: string;
+  readonly legacyMissionId: string;
+  readonly projectRepoPath: string;
+  readonly projectBranch: string;
+  readonly missionBranch: string;
+  readonly baseCommitSha: string;
+  readonly headCommitSha: string;
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly changedFiles: readonly MissionDiffSummaryFile[];
+  readonly pendingWorktreeFiles: readonly MissionDiffSummaryFile[];
+  readonly projectHasUncommittedChanges: boolean;
+  readonly worktreeHasUncommittedChanges: boolean;
+}
+
+export interface ExecutionRunMergeWorktreeResponsePayload {
+  readonly executionRunId: string;
+  readonly executionNodeId: string;
+  readonly legacyMissionId: string;
+  readonly projectRepoPath: string;
+  readonly projectBranch: string;
+  readonly missionBranch: string;
+  readonly mergedCommitSha: string;
+  readonly removedWorktree: boolean;
+}
+
+export interface ExecutionRunDiscardWorktreeResponsePayload {
+  readonly executionRunId: string;
+  readonly executionNodeId: string;
+  readonly legacyMissionId: string;
+  readonly projectRepoPath: string;
+  readonly missionBranch: string;
+  readonly removedWorktree: boolean;
+  readonly removedBranch: boolean;
 }
 
 export interface ExecutionRunInspectAuditResponsePayload {
@@ -200,6 +252,22 @@ export type ExecutionRunIpcRequest =
       readonly payload: ExecutionRunAbortRunRequestPayload;
     }
   | {
+      readonly channel: typeof executionRunIpcChannels.revealWorktree;
+      readonly payload: ExecutionRunNodeWorktreeRequestPayload;
+    }
+  | {
+      readonly channel: typeof executionRunIpcChannels.summarizeWorktreeDiff;
+      readonly payload: ExecutionRunNodeWorktreeRequestPayload;
+    }
+  | {
+      readonly channel: typeof executionRunIpcChannels.mergeWorktree;
+      readonly payload: ExecutionRunNodeWorktreeRequestPayload;
+    }
+  | {
+      readonly channel: typeof executionRunIpcChannels.discardWorktree;
+      readonly payload: ExecutionRunNodeWorktreeRequestPayload;
+    }
+  | {
       readonly channel: typeof executionRunIpcChannels.inspectAudit;
       readonly payload: ExecutionRunInspectAuditRequestPayload;
     };
@@ -241,6 +309,14 @@ export type ExecutionRunIpcResponse =
   | ExecutionRunIpcFailure<typeof executionRunIpcChannels.abortNode>
   | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.abortRun, ExecutionRunAbortRunResponsePayload>
   | ExecutionRunIpcFailure<typeof executionRunIpcChannels.abortRun>
+  | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.revealWorktree, ExecutionRunRevealWorktreeResponsePayload>
+  | ExecutionRunIpcFailure<typeof executionRunIpcChannels.revealWorktree>
+  | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.summarizeWorktreeDiff, ExecutionRunSummarizeWorktreeDiffResponsePayload>
+  | ExecutionRunIpcFailure<typeof executionRunIpcChannels.summarizeWorktreeDiff>
+  | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.mergeWorktree, ExecutionRunMergeWorktreeResponsePayload>
+  | ExecutionRunIpcFailure<typeof executionRunIpcChannels.mergeWorktree>
+  | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.discardWorktree, ExecutionRunDiscardWorktreeResponsePayload>
+  | ExecutionRunIpcFailure<typeof executionRunIpcChannels.discardWorktree>
   | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.inspectAudit, ExecutionRunInspectAuditResponsePayload>
   | ExecutionRunIpcFailure<typeof executionRunIpcChannels.inspectAudit>;
 
@@ -334,6 +410,30 @@ export interface ExecutionRunPreloadApi {
   ): Promise<
     | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.abortRun, ExecutionRunAbortRunResponsePayload>
     | ExecutionRunIpcFailure<typeof executionRunIpcChannels.abortRun>
+  >;
+  revealWorktree(
+    payload: ExecutionRunNodeWorktreeRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.revealWorktree, ExecutionRunRevealWorktreeResponsePayload>
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.revealWorktree>
+  >;
+  summarizeWorktreeDiff(
+    payload: ExecutionRunNodeWorktreeRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.summarizeWorktreeDiff, ExecutionRunSummarizeWorktreeDiffResponsePayload>
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.summarizeWorktreeDiff>
+  >;
+  mergeWorktree(
+    payload: ExecutionRunNodeWorktreeRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.mergeWorktree, ExecutionRunMergeWorktreeResponsePayload>
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.mergeWorktree>
+  >;
+  discardWorktree(
+    payload: ExecutionRunNodeWorktreeRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.discardWorktree, ExecutionRunDiscardWorktreeResponsePayload>
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.discardWorktree>
   >;
   inspectAudit(
     payload: ExecutionRunInspectAuditRequestPayload

@@ -93,6 +93,9 @@ export interface FleetCompileLanePreview {
   readonly dependsOn: readonly string[];
   readonly softDeps: readonly string[];
   readonly ownedPaths: readonly string[];
+  readonly agentBrief: string;
+  readonly rawScope: string;
+  readonly sourceLine: number;
 }
 
 export interface FleetParseSpecRequestPayload {

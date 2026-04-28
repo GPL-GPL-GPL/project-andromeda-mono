@@ -11,6 +11,7 @@ import type {
 
 import { InMemoryExecutionRunStore } from "./executionRunStore";
 import {
+  LEGACY_EXECUTION_RUN_MIGRATION_ARTIFACT_TYPE,
   LegacyExecutionRunMigrator,
   legacyFleetRunToExecutionRunCommand,
   legacyMissionToExecutionRunCommand
@@ -385,6 +386,151 @@ describe("LegacyExecutionRunMigrator", () => {
         targetStarIds: ["star-a", "star-b"],
         message: 'LegacyExecutionRunMigrator: fleet "fleet-mixed" spans 2 mission targets.'
       }
+    ]);
+  });
+
+  it("creates a deterministic failing release artifact for parity blockers", async () => {
+    const migratedMission = mission({ id: "mission-migrated", status: "complete" });
+    const unmigratedMission = mission({ id: "mission-unmigrated", status: "planned" });
+    const legacyFleet = fleetRun(
+      [
+        {
+          index: 0,
+          laneIds: ["lane-a", "lane-b"],
+          missionIds: ["mission-fleet-a", "mission-fleet-b"],
+          merged: false
+        }
+      ],
+      { id: "fleet-mixed" }
+    );
+    const fleetMissions = [
+      mission({
+        id: "mission-fleet-a",
+        targetStarId: "star-a",
+        fleetRunId: legacyFleet.id,
+        laneId: "lane-a",
+        waveIndex: 0
+      }),
+      mission({
+        id: "mission-fleet-b",
+        targetStarId: "star-b",
+        fleetRunId: legacyFleet.id,
+        laneId: "lane-b",
+        waveIndex: 0
+      })
+    ];
+    const store = new InMemoryExecutionRunStore();
+    const migrator = new LegacyExecutionRunMigrator({ store });
+    await migrator.migrateMission(migratedMission);
+
+    const generatedAt = "2026-04-28T12:00:00.000Z";
+    const artifact = await migrator.createReleaseArtifact(
+      {
+        missions: [unmigratedMission, ...fleetMissions, migratedMission],
+        fleetRuns: [legacyFleet]
+      },
+      { generatedAt }
+    );
+    const reorderedArtifact = await migrator.createReleaseArtifact(
+      {
+        missions: [migratedMission, ...[...fleetMissions].reverse(), unmigratedMission],
+        fleetRuns: [legacyFleet]
+      },
+      { generatedAt }
+    );
+
+    expect(reorderedArtifact).toEqual(artifact);
+    expect(artifact).toMatchObject({
+      artifactType: LEGACY_EXECUTION_RUN_MIGRATION_ARTIFACT_TYPE,
+      status: "fail",
+      generatedAt,
+      coverage: {
+        missions: { total: 4, migrated: 1, unmigrated: 3 },
+        fleetRuns: { total: 1, migrated: 0, unmigrated: 1 },
+        overall: { total: 5, migrated: 1, unmigrated: 4 }
+      },
+      migrationInputs: {
+        metadataVersion: "legacy-execution-run-migration-inputs.v1",
+        checksumAlgorithm: "sha256",
+        missionCount: 4,
+        fleetRunCount: 1,
+        fleetLaneCount: 2,
+        fleetMissionReferenceCount: 4,
+        missionIds: [
+          "mission-fleet-a",
+          "mission-fleet-b",
+          "mission-migrated",
+          "mission-unmigrated"
+        ],
+        fleetRunIds: ["fleet-mixed"]
+      }
+    });
+    expect(artifact.migrationInputs.checksum).toMatch(/^[a-f0-9]{64}$/);
+    expect(artifact.blockingUnmigratedRows).toEqual([
+      {
+        kind: "fleetRun",
+        id: "fleet-mixed",
+        reason: "invalid-fleet-run",
+        missingMissionIds: ["mission-fleet-a", "mission-fleet-b"],
+        validationError: expect.stringContaining("mixed mission targets")
+      },
+      {
+        kind: "mission",
+        id: "mission-fleet-a",
+        reason: "missing-execution-node",
+        fleetRunId: "fleet-mixed"
+      },
+      {
+        kind: "mission",
+        id: "mission-fleet-b",
+        reason: "missing-execution-node",
+        fleetRunId: "fleet-mixed"
+      },
+      {
+        kind: "mission",
+        id: "mission-unmigrated",
+        reason: "missing-execution-node"
+      }
+    ]);
+    expect(artifact.warnings).toEqual([
+      {
+        kind: "mixed-target-fleet",
+        fleetRunId: "fleet-mixed",
+        missionIds: ["mission-fleet-a", "mission-fleet-b"],
+        targetStarIds: ["star-a", "star-b"],
+        message: 'LegacyExecutionRunMigrator: fleet "fleet-mixed" spans 2 mission targets.'
+      }
+    ]);
+  });
+
+  it("marks the release artifact pass when all legacy rows have coverage", async () => {
+    const legacyMission = mission({
+      id: "mission-artifact-pass",
+      status: "complete"
+    });
+    const store = new InMemoryExecutionRunStore();
+    const migrator = new LegacyExecutionRunMigrator({ store });
+    await migrator.migrateMission(legacyMission);
+
+    const artifact = await migrator.createReleaseArtifact(
+      { missions: [legacyMission] },
+      { generatedAt: "2026-04-28T12:30:00.000Z" }
+    );
+
+    expect(artifact.status).toBe("pass");
+    expect(artifact.blockingUnmigratedRows).toEqual([]);
+    expect(artifact.coverage).toEqual({
+      missions: { total: 1, migrated: 1, unmigrated: 0 },
+      fleetRuns: { total: 0, migrated: 0, unmigrated: 0 },
+      overall: { total: 1, migrated: 1, unmigrated: 0 }
+    });
+    expect(artifact.parityReport.missions).toEqual([
+      expect.objectContaining({
+        missionId: "mission-artifact-pass",
+        migrated: true,
+        expectedRunStatus: "succeeded",
+        expectedNodeStatus: "succeeded"
+      })
     ]);
   });
 

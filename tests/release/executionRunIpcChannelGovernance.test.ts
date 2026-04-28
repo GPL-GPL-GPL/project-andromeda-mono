@@ -48,6 +48,10 @@ const canonicalExecutionRunCommandChannels = {
   completeNode: "andromeda:executionRun:completeNode",
   abortNode: "andromeda:executionRun:abortNode",
   abortRun: "andromeda:executionRun:abortRun",
+  revealWorktree: "andromeda:executionRun:revealWorktree",
+  summarizeWorktreeDiff: "andromeda:executionRun:summarizeWorktreeDiff",
+  mergeWorktree: "andromeda:executionRun:mergeWorktree",
+  discardWorktree: "andromeda:executionRun:discardWorktree",
   inspectAudit: "andromeda:executionRun:inspectAudit"
 } as const;
 

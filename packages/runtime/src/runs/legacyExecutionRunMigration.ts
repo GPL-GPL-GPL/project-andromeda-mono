@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type {
   ExecutionNodeStatus,
   ExecutionRunNodeCreateInput,
@@ -20,6 +22,12 @@ import {
   validExecutionRunTransitions,
   type ExecutionRunStore
 } from "./executionRunStore";
+
+export const LEGACY_EXECUTION_RUN_MIGRATION_ARTIFACT_TYPE =
+  "andromeda.runtime.legacy-execution-run-migration.parity.v1" as const;
+
+const LEGACY_EXECUTION_RUN_MIGRATION_INPUTS_METADATA_VERSION =
+  "legacy-execution-run-migration-inputs.v1" as const;
 
 export interface LegacyMissionExecutionRunOptions {
   readonly target?: FleetTarget;
@@ -132,6 +140,50 @@ export interface LegacyExecutionRunParityReport {
   readonly fleetRuns: readonly LegacyFleetRunMigrationCoverageRow[];
   readonly unmigratedRows: readonly LegacyExecutionRunUnmigratedRow[];
   readonly warnings: readonly LegacyExecutionRunMigrationWarning[];
+}
+
+export type LegacyExecutionRunMigrationArtifactType =
+  typeof LEGACY_EXECUTION_RUN_MIGRATION_ARTIFACT_TYPE;
+
+export type LegacyExecutionRunMigrationArtifactStatus = "pass" | "fail";
+
+export interface LegacyExecutionRunMigrationArtifactOptions {
+  readonly generatedAt?: string;
+}
+
+export interface LegacyExecutionRunMigrationInputsMetadata {
+  readonly metadataVersion: typeof LEGACY_EXECUTION_RUN_MIGRATION_INPUTS_METADATA_VERSION;
+  readonly checksumAlgorithm: "sha256";
+  readonly checksum: string;
+  readonly missionCount: number;
+  readonly fleetRunCount: number;
+  readonly fleetLaneCount: number;
+  readonly fleetMissionReferenceCount: number;
+  readonly missionIds: readonly string[];
+  readonly fleetRunIds: readonly string[];
+}
+
+export interface LegacyExecutionRunMigrationArtifactCoverage {
+  readonly missions: LegacyMigrationCoverageSummary;
+  readonly fleetRuns: LegacyMigrationCoverageSummary;
+  readonly overall: LegacyMigrationCoverageSummary;
+}
+
+export interface LegacyExecutionRunMigrationArtifact {
+  readonly artifactType: LegacyExecutionRunMigrationArtifactType;
+  readonly status: LegacyExecutionRunMigrationArtifactStatus;
+  readonly generatedAt: string;
+  readonly migrationInputs: LegacyExecutionRunMigrationInputsMetadata;
+  readonly coverage: LegacyExecutionRunMigrationArtifactCoverage;
+  readonly blockingUnmigratedRows: readonly LegacyExecutionRunUnmigratedRow[];
+  readonly warnings: readonly LegacyExecutionRunMigrationWarning[];
+  readonly parityReport: LegacyExecutionRunParityReport;
+}
+
+export interface BuildLegacyExecutionRunMigrationArtifactInput {
+  readonly input: LegacyExecutionRunParityInput;
+  readonly report: LegacyExecutionRunParityReport;
+  readonly generatedAt?: string;
 }
 
 export interface LegacyExecutionRunMigratorDependencies {
@@ -330,6 +382,18 @@ export class LegacyExecutionRunMigrator {
     };
   }
 
+  public async createReleaseArtifact(
+    input: LegacyExecutionRunParityInput,
+    options: LegacyExecutionRunMigrationArtifactOptions = {}
+  ): Promise<LegacyExecutionRunMigrationArtifact> {
+    const report = await this.summarizeLegacyCoverage(input);
+    return buildLegacyExecutionRunMigrationArtifact({
+      input,
+      report,
+      ...(options.generatedAt !== undefined ? { generatedAt: options.generatedAt } : {})
+    });
+  }
+
   private async findExistingByLegacyMissionId(
     legacyMissionId: string
   ): Promise<ExecutionRunWithNodes | null> {
@@ -445,6 +509,31 @@ export class LegacyExecutionRunMigrator {
     }
     return states;
   }
+}
+
+export function buildLegacyExecutionRunMigrationArtifact(
+  input: BuildLegacyExecutionRunMigrationArtifactInput
+): LegacyExecutionRunMigrationArtifact {
+  const parityReport = normalizeLegacyParityReport(input.report);
+  const blockingUnmigratedRows = parityReport.unmigratedRows;
+
+  return {
+    artifactType: LEGACY_EXECUTION_RUN_MIGRATION_ARTIFACT_TYPE,
+    status: blockingUnmigratedRows.length === 0 ? "pass" : "fail",
+    generatedAt: input.generatedAt ?? new Date().toISOString(),
+    migrationInputs: createLegacyMigrationInputsMetadata(input.input),
+    coverage: {
+      missions: parityReport.missionCoverage,
+      fleetRuns: parityReport.fleetRunCoverage,
+      overall: combineCoverageSummaries(
+        parityReport.missionCoverage,
+        parityReport.fleetRunCoverage
+      )
+    },
+    blockingUnmigratedRows,
+    warnings: parityReport.warnings,
+    parityReport
+  };
 }
 
 interface LegacyNodeCoverageRef {
@@ -660,6 +749,253 @@ function summarizeCoverage(
     migrated,
     unmigrated: rows.length - migrated
   };
+}
+
+function combineCoverageSummaries(
+  first: LegacyMigrationCoverageSummary,
+  second: LegacyMigrationCoverageSummary
+): LegacyMigrationCoverageSummary {
+  return {
+    total: first.total + second.total,
+    migrated: first.migrated + second.migrated,
+    unmigrated: first.unmigrated + second.unmigrated
+  };
+}
+
+function normalizeLegacyParityReport(
+  report: LegacyExecutionRunParityReport
+): LegacyExecutionRunParityReport {
+  return {
+    missionCoverage: report.missionCoverage,
+    fleetRunCoverage: report.fleetRunCoverage,
+    missions: report.missions
+      .map((row) => normalizeMissionCoverageRow(row))
+      .sort(compareMissionCoverageRows),
+    fleetRuns: report.fleetRuns
+      .map((row) => normalizeFleetRunCoverageRow(row))
+      .sort(compareFleetRunCoverageRows),
+    unmigratedRows: report.unmigratedRows
+      .map((row) => normalizeUnmigratedRow(row))
+      .sort(compareUnmigratedRows),
+    warnings: normalizeWarnings(report.warnings)
+  };
+}
+
+function normalizeMissionCoverageRow(
+  row: LegacyMissionMigrationCoverageRow
+): LegacyMissionMigrationCoverageRow {
+  return {
+    kind: "mission",
+    missionId: row.missionId,
+    ...(row.fleetRunId !== undefined ? { fleetRunId: row.fleetRunId } : {}),
+    executionRunId: row.executionRunId,
+    executionNodeId: row.executionNodeId,
+    migrated: row.migrated,
+    expectedRunStatus: row.expectedRunStatus,
+    expectedNodeStatus: row.expectedNodeStatus
+  };
+}
+
+function normalizeFleetRunCoverageRow(
+  row: LegacyFleetRunMigrationCoverageRow
+): LegacyFleetRunMigrationCoverageRow {
+  return {
+    kind: "fleetRun",
+    fleetRunId: row.fleetRunId,
+    executionRunId: row.executionRunId,
+    migrated: row.migrated,
+    expectedRunStatus: row.expectedRunStatus,
+    expectedMissionIds: sortStrings(row.expectedMissionIds),
+    migratedMissionIds: sortStrings(row.migratedMissionIds),
+    unmigratedMissionIds: sortStrings(row.unmigratedMissionIds),
+    validationError: row.validationError,
+    warnings: normalizeWarnings(row.warnings)
+  };
+}
+
+function normalizeUnmigratedRow(
+  row: LegacyExecutionRunUnmigratedRow
+): LegacyExecutionRunUnmigratedRow {
+  return {
+    kind: row.kind,
+    id: row.id,
+    reason: row.reason,
+    ...(row.fleetRunId !== undefined ? { fleetRunId: row.fleetRunId } : {}),
+    ...(row.missingMissionIds !== undefined
+      ? { missingMissionIds: sortStrings(row.missingMissionIds) }
+      : {}),
+    ...(row.validationError !== undefined ? { validationError: row.validationError } : {})
+  };
+}
+
+function normalizeWarnings(
+  warnings: readonly LegacyExecutionRunMigrationWarning[]
+): readonly LegacyExecutionRunMigrationWarning[] {
+  return warnings
+    .map((warning) => ({
+      kind: warning.kind,
+      fleetRunId: warning.fleetRunId,
+      missionIds: sortStrings(warning.missionIds),
+      targetStarIds: sortStrings(warning.targetStarIds),
+      message: warning.message
+    }))
+    .sort(compareWarnings);
+}
+
+function createLegacyMigrationInputsMetadata(
+  input: LegacyExecutionRunParityInput
+): LegacyExecutionRunMigrationInputsMetadata {
+  const fleetRuns = input.fleetRuns ?? [];
+  const stableInputs = {
+    metadataVersion: LEGACY_EXECUTION_RUN_MIGRATION_INPUTS_METADATA_VERSION,
+    missions: input.missions
+      .map((mission) => ({
+        id: mission.id,
+        targetStarId: mission.targetStarId,
+        prompt: mission.prompt,
+        runtime: mission.runtime,
+        role: mission.role,
+        sandboxMode: mission.sandboxMode,
+        worktreePath: mission.worktreePath,
+        status: mission.status,
+        fleetRunId: mission.fleetRunId ?? null,
+        laneId: mission.laneId ?? null,
+        waveIndex: mission.waveIndex ?? null
+      }))
+      .sort(compareStableValues),
+    fleetRuns: fleetRuns
+      .map((fleetRun) => ({
+        id: fleetRun.id,
+        specPath: fleetRun.specPath,
+        integrationBranch: fleetRun.integrationBranch,
+        baseSha: fleetRun.baseSha,
+        status: fleetRun.status,
+        target: fleetRun.target ?? null,
+        missionIds: [...fleetRun.missionIds],
+        waves: sortedWaves(fleetRun.waves).map((wave) => ({
+          index: wave.index,
+          laneIds: [...wave.laneIds],
+          missionIds: [...wave.missionIds]
+        }))
+      }))
+      .sort(compareStableValues)
+  };
+
+  return {
+    metadataVersion: LEGACY_EXECUTION_RUN_MIGRATION_INPUTS_METADATA_VERSION,
+    checksumAlgorithm: "sha256",
+    checksum: createStableChecksum(stableInputs),
+    missionCount: input.missions.length,
+    fleetRunCount: fleetRuns.length,
+    fleetLaneCount: fleetRuns.reduce(
+      (total, fleetRun) =>
+        total + fleetRun.waves.reduce((laneTotal, wave) => laneTotal + wave.laneIds.length, 0),
+      0
+    ),
+    fleetMissionReferenceCount: fleetRuns.reduce(
+      (total, fleetRun) => total + countFleetMissionReferences(fleetRun),
+      0
+    ),
+    missionIds: sortStrings(input.missions.map((mission) => mission.id)),
+    fleetRunIds: sortStrings(fleetRuns.map((fleetRun) => fleetRun.id))
+  };
+}
+
+function countFleetMissionReferences(fleetRun: FleetRun): number {
+  return (
+    fleetRun.missionIds.filter((missionId) => missionId.length > 0).length +
+    fleetRun.waves.reduce(
+      (total, wave) =>
+        total + wave.missionIds.filter((missionId) => missionId.length > 0).length,
+      0
+    )
+  );
+}
+
+function createStableChecksum(value: unknown): string {
+  const hash = createHash("sha256");
+  hash.update(stableStringify(value), "utf8");
+  return hash.digest("hex");
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
+  }
+
+  const entries = Object.entries(value)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([left], [right]) => compareStrings(left, right));
+
+  return `{${entries
+    .map(([key, entryValue]) => `${JSON.stringify(key)}:${stableStringify(entryValue)}`)
+    .join(",")}}`;
+}
+
+function compareStableValues(left: unknown, right: unknown): number {
+  return compareStrings(stableStringify(left), stableStringify(right));
+}
+
+function compareMissionCoverageRows(
+  left: LegacyMissionMigrationCoverageRow,
+  right: LegacyMissionMigrationCoverageRow
+): number {
+  return (
+    compareStrings(left.missionId, right.missionId) ||
+    compareOptionalStrings(left.fleetRunId, right.fleetRunId)
+  );
+}
+
+function compareFleetRunCoverageRows(
+  left: LegacyFleetRunMigrationCoverageRow,
+  right: LegacyFleetRunMigrationCoverageRow
+): number {
+  return compareStrings(left.fleetRunId, right.fleetRunId);
+}
+
+function compareUnmigratedRows(
+  left: LegacyExecutionRunUnmigratedRow,
+  right: LegacyExecutionRunUnmigratedRow
+): number {
+  return (
+    compareStrings(left.kind, right.kind) ||
+    compareStrings(left.id, right.id) ||
+    compareStrings(left.reason, right.reason) ||
+    compareOptionalStrings(left.fleetRunId, right.fleetRunId)
+  );
+}
+
+function compareWarnings(
+  left: LegacyExecutionRunMigrationWarning,
+  right: LegacyExecutionRunMigrationWarning
+): number {
+  return (
+    compareStrings(left.fleetRunId, right.fleetRunId) ||
+    compareStrings(left.kind, right.kind) ||
+    compareStrings(left.message, right.message)
+  );
+}
+
+function sortStrings(values: readonly string[]): readonly string[] {
+  return [...values].sort(compareStrings);
+}
+
+function compareOptionalStrings(left: string | undefined, right: string | undefined): number {
+  return compareStrings(left ?? "", right ?? "");
+}
+
+function compareStrings(left: string, right: string): number {
+  if (left < right) {
+    return -1;
+  }
+  if (left > right) {
+    return 1;
+  }
+  return 0;
 }
 
 export function legacyMissionToExecutionRunCommand(

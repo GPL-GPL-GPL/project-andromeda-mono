@@ -13,8 +13,13 @@ export {
 } from "./routedObjectFactory";
 
 export {
+  ANDROMEDA_HOME_TARGET_STAR_ID,
   ActiveAgentVisualDescriptorFactory,
-  type ActiveAgentVisualDescriptorInput
+  executionRunNodeMissionId,
+  isActiveExecutionNodeStatus,
+  isActiveExecutionRunStatus,
+  type ActiveAgentVisualDescriptorInput,
+  type ExecutionRunVisualDescriptorInput
 } from "./activeAgentVisualDescriptorFactory";
 
 export {

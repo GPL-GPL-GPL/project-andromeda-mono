@@ -1,14 +1,18 @@
 {
   "document": "docs/plan/execution-run-cutover-release-gates-2026-04-28.md",
   "governanceDocument": "docs/plan/execution-run-removal-governance-2026-04-28.md",
-  "minimumChecklistItems": 35,
+  "minimumChecklistItems": 50,
   "requiredGlobalTerms": [
     "ExecutionRun cutover",
     "go/no-go",
     "evidence package",
     "rollback trigger",
     "control owner",
-    "independent reviewer"
+    "independent reviewer",
+    "schemaVersion",
+    "artifactChecksum",
+    "compatibility facade",
+    "external audit sign-off"
   ],
   "requiredGates": [
     {
@@ -26,7 +30,23 @@
     },
     {
       "id": "EXR-CUT-02",
-      "heading": "EXR-CUT-02: Chaos Recovery",
+      "heading": "EXR-CUT-02: Compatibility Facade Confinement",
+      "requiredTerms": [
+        "compatibility facade",
+        "allowed facade inventory",
+        "legacy Mission/Fleet IPC",
+        "MissionStore",
+        "FleetStore",
+        "FleetRunner",
+        "ExecutionRun command boundary",
+        "production imports",
+        "deletion issue",
+        "no new Mission/Fleet write path"
+      ]
+    },
+    {
+      "id": "EXR-CUT-03",
+      "heading": "EXR-CUT-03: Chaos Recovery",
       "requiredTerms": [
         "crash injection",
         "database reload",
@@ -35,12 +55,14 @@
         "orphan worktree cleanup",
         "compensating event",
         "retention sweeper",
-        "audit trail"
+        "audit trail",
+        "recovery commands",
+        "legacyStoreAccessCheck"
       ]
     },
     {
-      "id": "EXR-CUT-03",
-      "heading": "EXR-CUT-03: Telemetry Reconciliation",
+      "id": "EXR-CUT-04",
+      "heading": "EXR-CUT-04: Telemetry Reconciliation",
       "requiredTerms": [
         "traceId",
         "executionRunId",
@@ -55,8 +77,8 @@
       ]
     },
     {
-      "id": "EXR-CUT-04",
-      "heading": "EXR-CUT-04: Renderer Performance",
+      "id": "EXR-CUT-05",
+      "heading": "EXR-CUT-05: Renderer Performance",
       "requiredTerms": [
         "renderer.frameMs",
         "fps",
@@ -72,14 +94,19 @@
       ]
     },
     {
-      "id": "EXR-CUT-05",
-      "heading": "EXR-CUT-05: External Audit Criteria",
+      "id": "EXR-CUT-06",
+      "heading": "EXR-CUT-06: External Audit Criteria",
       "requiredTerms": [
         "external audit",
         "evidence package",
         "independent reviewer",
+        "implementation owner",
+        "reviewer independence",
         "control owner",
         "sign-off",
+        "signOffDecision",
+        "signOffDate",
+        "signOffScope",
         "tamper-evident",
         "accessibility",
         "security review",
@@ -87,5 +114,183 @@
         "go/no-go"
       ]
     }
-  ]
+  ],
+  "evidenceArtifactSchemas": [
+    {
+      "gateId": "EXR-CUT-01",
+      "artifact": "migration-dry-run.md",
+      "requiredFields": [
+        "sourceSnapshot",
+        "dryRunCommand",
+        "rowsExamined",
+        "coverageDelta",
+        "zeroWritesProof",
+        "rollbackPlan",
+        "schemaVersion",
+        "artifactChecksum",
+        "reviewerNotes"
+      ],
+      "requiredTerms": ["source database identity", "dry-run command", "zero writes proof"]
+    },
+    {
+      "gateId": "EXR-CUT-02",
+      "artifact": "compatibility-facade-confinement.md",
+      "requiredFields": [
+        "schemaVersion",
+        "allowedFacadeInventory",
+        "legacyIpcImportScan",
+        "legacyStoreImportScan",
+        "executionRunBoundaryProof",
+        "legacyAliasPolicy",
+        "newWritePathCheck",
+        "deletionReadiness",
+        "artifactChecksum",
+        "reviewerNotes"
+      ],
+      "requiredTerms": ["allowed facade paths", "production import scan", "ExecutionRun command-boundary proof"]
+    },
+    {
+      "gateId": "EXR-CUT-03",
+      "artifact": "chaos-recovery.md",
+      "requiredFields": [
+        "scenarioId",
+        "schemaVersion",
+        "scenarioMatrix",
+        "injectionPoint",
+        "preCrashState",
+        "postReloadState",
+        "statusCoverage",
+        "recoveryCommands",
+        "orphanWorktreeDecisions",
+        "retentionSweeperResult",
+        "auditTrailRef",
+        "auditReplaySteps",
+        "compensatingEvents",
+        "legacyStoreAccessCheck",
+        "artifactChecksum",
+        "reviewerNotes"
+      ],
+      "requiredTerms": ["crash injection scenarios", "recovery commands", "audit trail excerpts"]
+    },
+    {
+      "gateId": "EXR-CUT-04",
+      "artifact": "telemetry-reconciliation.md",
+      "requiredFields": [
+        "ledgerAppendCount",
+        "schemaVersion",
+        "correlatedRunEvents",
+        "correlatedNodeEvents",
+        "lineageCoverage",
+        "usageFallbackCount",
+        "reconciliationReport",
+        "artifactChecksum",
+        "reviewerNotes"
+      ],
+      "requiredTerms": ["ledger append count", "run/node correlation coverage", "usage fallback counts"]
+    },
+    {
+      "gateId": "EXR-CUT-05",
+      "artifact": "renderer-performance.md",
+      "requiredFields": [
+        "scenarioSize",
+        "schemaVersion",
+        "frameBudget",
+        "fpsObservation",
+        "drawCalls",
+        "heapObservation",
+        "tokenValidation",
+        "pixelCheck",
+        "artifactChecksum",
+        "reviewerNotes"
+      ],
+      "requiredTerms": ["renderer scenario size", "pixel checks", "token validation"]
+    },
+    {
+      "gateId": "EXR-CUT-06",
+      "artifact": "external-audit.md",
+      "requiredFields": [
+        "schemaVersion",
+        "independentReviewer",
+        "implementationOwner",
+        "reviewerIndependence",
+        "controlOwners",
+        "controlOwnerSignoffs",
+        "artifactChecksums",
+        "exceptions",
+        "signOffDecision",
+        "signOffDate",
+        "signOffScope",
+        "signatureRef",
+        "goNoGoDecision",
+        "artifactChecksum",
+        "reviewerNotes"
+      ],
+      "requiredTerms": ["independent reviewer identity", "sign-off", "release decision"]
+    }
+  ],
+  "compatibilityFacadeConfinement": {
+    "gateId": "EXR-CUT-02",
+    "legacyIpcImportPattern": "@andromeda/shared/ipc/(?:missionChannels|fleetChannels)",
+    "sourceRoots": ["apps", "packages"],
+    "allowedProductionImporters": [
+      "apps/desktop/src/main/app/fleetIpc.ts",
+      "apps/desktop/src/main/app/missionIpc.ts",
+      "apps/desktop/src/preload/index.ts",
+      "apps/desktop/src/renderer/app/FleetOrchestrator.tsx",
+      "apps/desktop/src/renderer/app/MissionsTab.tsx",
+      "apps/desktop/src/renderer/global.d.ts",
+      "packages/shared/src/ipc/executionRunChannels.ts",
+      "packages/shared/src/ipc/index.ts"
+    ],
+    "legacyStoreImportPattern": "\\b(?:MissionStore|FleetStore|FleetRunner)\\b",
+    "storeSourceRoots": ["apps/desktop/src/main/app"],
+    "allowedProductionStoreImporters": [
+      "apps/desktop/src/main/app/fleetIpc.ts",
+      "apps/desktop/src/main/app/missionIpc.ts"
+    ]
+  },
+  "chaosRecoveryEvidence": {
+    "gateId": "EXR-CUT-03",
+    "requiredFields": [
+      "scenarioMatrix",
+      "injectionPoint",
+      "preCrashState",
+      "postReloadState",
+      "statusCoverage",
+      "recoveryCommands",
+      "orphanWorktreeDecisions",
+      "retentionSweeperResult",
+      "auditReplaySteps",
+      "compensatingEvents",
+      "legacyStoreAccessCheck"
+    ],
+    "requiredInjectionPoints": ["runtime", "telemetry", "database", "renderer", "filesystem"],
+    "requiredStatuses": ["running", "awaiting", "blocked", "succeeded", "failed", "cancelled", "aborted"]
+  },
+  "externalAuditSignoff": {
+    "gateId": "EXR-CUT-06",
+    "requiredFields": [
+      "independentReviewer",
+      "implementationOwner",
+      "reviewerIndependence",
+      "controlOwnerSignoffs",
+      "signOffDecision",
+      "signOffDate",
+      "signOffScope",
+      "signatureRef",
+      "goNoGoDecision"
+    ],
+    "decisionTemplateFields": [
+      "Independent reviewer:",
+      "Reviewer independence:",
+      "Implementation owner:",
+      "Control owner sign-offs:",
+      "Compatibility facade confinement: pass/fail, artifact ref",
+      "External audit sign-off:",
+      "Sign-off date:",
+      "Sign-off scope:",
+      "Decision: go/no-go",
+      "Decision date:"
+    ]
+  }
 }

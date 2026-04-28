@@ -421,7 +421,10 @@ export class FleetIpc {
           title: lane.title,
           dependsOn: lane.dependsOn,
           softDeps: lane.softDeps,
-          ownedPaths: lane.ownedPaths
+          ownedPaths: lane.ownedPaths,
+          agentBrief: lane.agentBrief,
+          rawScope: lane.rawScope,
+          sourceLine: lane.sourceLine
         }))
       };
       return { ok: true, channel: fleetIpcChannels.parseSpec, data };
@@ -463,7 +466,10 @@ export class FleetIpc {
               title: lane.title,
               dependsOn: lane.dependsOn,
               softDeps: lane.softDeps,
-              ownedPaths: lane.ownedPaths
+              ownedPaths: lane.ownedPaths,
+              agentBrief: lane.agentBrief,
+              rawScope: lane.rawScope,
+              sourceLine: lane.sourceLine
             }))
           }
         : {
