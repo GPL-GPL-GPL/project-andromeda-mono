@@ -4,8 +4,11 @@ import {
   useState,
   type ChangeEvent,
   type CSSProperties,
-  type ReactElement
+  type ReactElement,
+  type ReactNode
 } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
 import type {
@@ -531,7 +534,14 @@ function SpecViewerModal(props: SpecViewerModalProps): ReactElement {
             data-testid="fleet-spec-editor"
           />
         ) : (
-          <pre style={MODAL_PRE_STYLE}>{props.initialMarkdown}</pre>
+          <div style={MODAL_RENDERED_STYLE} data-testid="fleet-spec-rendered">
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={MARKDOWN_COMPONENTS}
+            >
+              {props.initialMarkdown}
+            </ReactMarkdown>
+          </div>
         )}
 
         <footer style={MODAL_FOOTER_STYLE}>
@@ -862,19 +872,152 @@ const MODAL_CLOSE_BUTTON_STYLE: CSSProperties = {
   padding: "4px 10px"
 };
 
-const MODAL_PRE_STYLE: CSSProperties = {
+const MODAL_RENDERED_STYLE: CSSProperties = {
   background: TOKEN_CONTROL_SURFACE,
   border: `1px solid ${TOKEN_HAIRLINE}`,
   borderRadius: 4,
   color: TOKEN_TEXT_PRIMARY,
-  fontFamily: "monospace",
-  fontSize: 11,
-  margin: 0,
   flex: 1,
+  fontSize: 13,
+  lineHeight: 1.55,
   minHeight: 0,
   overflow: "auto",
-  padding: 12,
-  whiteSpace: "pre-wrap"
+  padding: "12px 16px"
+};
+
+// Element-by-element style overrides for the rendered spec markdown.
+// All colors come from design tokens (color:check passes).
+const MARKDOWN_H1_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY,
+  fontSize: 18,
+  fontWeight: 700,
+  margin: "12px 0 8px"
+};
+const MARKDOWN_H2_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY,
+  fontSize: 15,
+  fontWeight: 600,
+  margin: "16px 0 6px",
+  textTransform: "uppercase",
+  letterSpacing: "0.08em"
+};
+const MARKDOWN_H3_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY,
+  fontSize: 13,
+  fontWeight: 600,
+  margin: "12px 0 4px"
+};
+const MARKDOWN_H4_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_SECONDARY,
+  fontSize: 12,
+  fontWeight: 600,
+  margin: "10px 0 4px",
+  textTransform: "uppercase",
+  letterSpacing: "0.06em"
+};
+const MARKDOWN_P_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY,
+  margin: "6px 0"
+};
+const MARKDOWN_INLINE_CODE_STYLE: CSSProperties = {
+  background: TOKEN_PANEL_SURFACE,
+  border: `1px solid ${TOKEN_HAIRLINE}`,
+  borderRadius: 3,
+  color: TOKEN_FOCUS_RING,
+  fontFamily: "monospace",
+  fontSize: 12,
+  padding: "1px 4px"
+};
+const MARKDOWN_PRE_STYLE: CSSProperties = {
+  background: TOKEN_PANEL_SURFACE,
+  border: `1px solid ${TOKEN_HAIRLINE}`,
+  borderRadius: 4,
+  color: TOKEN_TEXT_PRIMARY,
+  fontFamily: "monospace",
+  fontSize: 12,
+  margin: "8px 0",
+  overflow: "auto",
+  padding: 10,
+  whiteSpace: "pre"
+};
+const MARKDOWN_BLOCKQUOTE_STYLE: CSSProperties = {
+  borderLeft: `3px solid ${TOKEN_FOCUS_RING}`,
+  color: TOKEN_TEXT_SECONDARY,
+  fontStyle: "normal",
+  margin: "8px 0",
+  padding: "4px 12px"
+};
+const MARKDOWN_LIST_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY,
+  margin: "6px 0",
+  paddingLeft: 22
+};
+const MARKDOWN_LI_STYLE: CSSProperties = {
+  margin: "2px 0"
+};
+const MARKDOWN_LINK_STYLE: CSSProperties = {
+  color: TOKEN_FOCUS_RING,
+  textDecoration: "underline"
+};
+const MARKDOWN_STRONG_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY,
+  fontWeight: 700
+};
+const MARKDOWN_TABLE_STYLE: CSSProperties = {
+  borderCollapse: "collapse",
+  margin: "8px 0",
+  width: "100%"
+};
+const MARKDOWN_TH_STYLE: CSSProperties = {
+  background: TOKEN_PANEL_SURFACE,
+  border: `1px solid ${TOKEN_HAIRLINE}`,
+  color: TOKEN_TEXT_PRIMARY,
+  fontWeight: 600,
+  padding: "4px 8px",
+  textAlign: "left"
+};
+const MARKDOWN_TD_STYLE: CSSProperties = {
+  border: `1px solid ${TOKEN_HAIRLINE}`,
+  color: TOKEN_TEXT_PRIMARY,
+  padding: "4px 8px"
+};
+
+interface MarkdownChildProps {
+  readonly children?: ReactNode;
+  readonly inline?: boolean;
+  readonly href?: string;
+}
+
+const MARKDOWN_COMPONENTS: Record<string, (props: MarkdownChildProps) => ReactElement> = {
+  h1: ({ children }) => <h1 style={MARKDOWN_H1_STYLE}>{children}</h1>,
+  h2: ({ children }) => <h2 style={MARKDOWN_H2_STYLE}>{children}</h2>,
+  h3: ({ children }) => <h3 style={MARKDOWN_H3_STYLE}>{children}</h3>,
+  h4: ({ children }) => <h4 style={MARKDOWN_H4_STYLE}>{children}</h4>,
+  p: ({ children }) => <p style={MARKDOWN_P_STYLE}>{children}</p>,
+  code: ({ children, inline }) =>
+    inline === true ? (
+      <code style={MARKDOWN_INLINE_CODE_STYLE}>{children}</code>
+    ) : (
+      <code style={{ fontFamily: "monospace", fontSize: 12 }}>{children}</code>
+    ),
+  pre: ({ children }) => <pre style={MARKDOWN_PRE_STYLE}>{children}</pre>,
+  blockquote: ({ children }) => <blockquote style={MARKDOWN_BLOCKQUOTE_STYLE}>{children}</blockquote>,
+  ul: ({ children }) => <ul style={MARKDOWN_LIST_STYLE}>{children}</ul>,
+  ol: ({ children }) => <ol style={MARKDOWN_LIST_STYLE}>{children}</ol>,
+  li: ({ children }) => <li style={MARKDOWN_LI_STYLE}>{children}</li>,
+  a: ({ children, href }) =>
+    href !== undefined ? (
+      <a href={href} style={MARKDOWN_LINK_STYLE}>
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
+  strong: ({ children }) => <strong style={MARKDOWN_STRONG_STYLE}>{children}</strong>,
+  em: ({ children }) => <em>{children}</em>,
+  table: ({ children }) => <table style={MARKDOWN_TABLE_STYLE}>{children}</table>,
+  th: ({ children }) => <th style={MARKDOWN_TH_STYLE}>{children}</th>,
+  td: ({ children }) => <td style={MARKDOWN_TD_STYLE}>{children}</td>
 };
 
 const MODAL_TEXTAREA_STYLE: CSSProperties = {
