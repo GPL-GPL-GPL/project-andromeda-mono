@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
   useState,
   type ChangeEvent,
@@ -15,23 +16,26 @@ import type {
   FleetTarget,
   ProjectCatalogEntry
 } from "@andromeda/shared/domain/types";
-import type { ExecutionRunCreateFleetRunFromPlanRequestPayload } from "@andromeda/shared/ipc/executionRunChannels";
-import type { FleetCompileLanePreview } from "@andromeda/shared/ipc/fleetChannels";
+import type {
+  ExecutionRunCreateFleetRunFromPlanRequestPayload,
+  ExecutionRunFleetCompileLanePreview
+} from "@andromeda/shared/ipc/executionRunChannels";
 
 type Mode = "input" | "compiling" | "preview" | "launching";
-type TargetMode = "home" | "project";
+type TargetMode = "home" | "project" | "newProject";
 
 const ANDROMEDA_HOME_TARGET_STAR_ID = "andromeda-home";
 
 interface CompileSnapshot {
   readonly specMarkdown: string;
   readonly specPath: string;
-  readonly lanesPreview: readonly FleetCompileLanePreview[];
+  readonly lanesPreview: readonly ExecutionRunFleetCompileLanePreview[];
   readonly promptVersion: string;
 }
 
 export interface FleetOrchestratorProps {
   readonly catalog: readonly ProjectCatalogEntry[];
+  readonly catalogRoot?: string;
   readonly composerStarId: string | null;
   readonly onLaunched: (result: FleetLaunchResult) => void;
 }
@@ -51,23 +55,26 @@ export type FleetLaunchResult =
  * Anthropic SDK's cached `claude /login` token; no UI for it.
  */
 export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
-  const fleetApi =
-    typeof window !== "undefined" ? window.andromeda?.fleet : undefined;
   const executionRunApi =
     typeof window !== "undefined" ? window.andromeda?.executionRun : undefined;
   const apiAvailable =
-    fleetApi !== undefined &&
-    typeof fleetApi.compile === "function" &&
-    typeof fleetApi.parseSpec === "function" &&
     executionRunApi !== undefined &&
+    typeof executionRunApi.compileFleetPlan === "function" &&
+    typeof executionRunApi.parseFleetPlan === "function" &&
     typeof executionRunApi.createFleetRunFromPlan === "function";
 
   const [mode, setMode] = useState<Mode>("input");
   const [prose, setProse] = useState<string>("");
   const [uploadedName, setUploadedName] = useState<string | null>(null);
-  const [targetMode, setTargetMode] = useState<TargetMode>("home");
+  const [targetMode, setTargetMode] = useState<TargetMode>(
+    props.composerStarId === null ? "home" : "project"
+  );
   const [targetStarId, setTargetStarId] = useState<string>(
     props.composerStarId ?? ""
+  );
+  const [newProjectName, setNewProjectName] = useState<string>("");
+  const [newProjectRepoLocation, setNewProjectRepoLocation] = useState<string>(
+    props.catalogRoot ?? ""
   );
   const [compileResult, setCompileResult] = useState<CompileSnapshot | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -80,6 +87,14 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
         .map((p) => ({ id: p.id, label: p.name })),
     [props.catalog]
   );
+
+  useEffect(() => {
+    if (props.composerStarId === null) {
+      return;
+    }
+    setTargetMode("project");
+    setTargetStarId(props.composerStarId);
+  }, [props.composerStarId]);
 
   const handleUpload = useCallback(
     (e: ChangeEvent<HTMLInputElement>): void => {
@@ -101,16 +116,29 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
 
   const buildTarget = useCallback((): FleetTarget | null => {
     if (targetMode === "home") return { kind: "home" };
+    if (targetMode === "newProject") {
+      const name = newProjectName.trim();
+      const repoLocation = newProjectRepoLocation.trim();
+      if (name.length === 0) {
+        setErrorBanner("Enter a project name before compiling.");
+        return null;
+      }
+      if (repoLocation.length === 0) {
+        setErrorBanner("Enter a parent folder before compiling.");
+        return null;
+      }
+      return { kind: "newProject", name, repoLocation };
+    }
     if (targetStarId.trim().length === 0) {
       setErrorBanner("Pick a project before compiling.");
       return null;
     }
     return { kind: "project", starId: targetStarId };
-  }, [targetMode, targetStarId]);
+  }, [newProjectName, newProjectRepoLocation, targetMode, targetStarId]);
 
   const handleCompile = useCallback(async (): Promise<void> => {
     if (!apiAvailable) {
-      setErrorBanner("Fleet IPC is not exposed by the preload bundle.");
+      setErrorBanner("ExecutionRun fleet planning is not exposed by the preload bundle.");
       return;
     }
     if (prose.trim().length === 0) {
@@ -122,7 +150,7 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
     setErrorBanner(null);
     setMode("compiling");
 
-    const res = await window.andromeda.fleet.compile({ prose: prose.trim() });
+    const res = await window.andromeda.executionRun.compileFleetPlan({ prose: prose.trim() });
     if (!res.ok) {
       setErrorBanner(`Compile IPC failed: ${res.error}`);
       setMode("input");
@@ -154,7 +182,9 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
   }, [apiAvailable, prose, buildTarget]);
 
   const launchWavesByIndex = useMemo(() => {
-    if (compileResult === null) return [] as Array<readonly FleetCompileLanePreview[]>;
+    if (compileResult === null) {
+      return [] as Array<readonly ExecutionRunFleetCompileLanePreview[]>;
+    }
     return buildFleetPreviewWaves(compileResult.lanesPreview);
   }, [compileResult]);
 
@@ -167,17 +197,13 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
       return;
     }
     const nativeTargetStarId = resolveFleetTargetStarId(target, props.composerStarId);
-    if (nativeTargetStarId === null) {
-      setErrorBanner("Native fleet launch requires a selected project target.");
-      return;
-    }
 
     setMode("launching");
     setErrorBanner(null);
     const payload = buildExecutionRunFleetLaunchPayload({
       title: compileResult.specPath === "" ? "Compiled fleet" : shortPath(compileResult.specPath),
       target,
-      targetStarId: nativeTargetStarId,
+      ...(nativeTargetStarId !== undefined ? { targetStarId: nativeTargetStarId } : {}),
       specPath: compileResult.specPath,
       lanes: compileResult.lanesPreview,
       waves: launchWavesByIndex.map((wave, index) => ({
@@ -206,7 +232,10 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
   }, []);
 
   const handleSpecSaved = useCallback(
-    (nextMarkdown: string, nextLanes: readonly FleetCompileLanePreview[]) => {
+    (
+      nextMarkdown: string,
+      nextLanes: readonly ExecutionRunFleetCompileLanePreview[]
+    ) => {
       setCompileResult((prev) =>
         prev === null
           ? prev
@@ -217,13 +246,15 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
   );
 
   const wavesByIndex = useMemo(() => {
-    if (compileResult === null) return [] as Array<readonly FleetCompileLanePreview[]>;
+    if (compileResult === null) {
+      return [] as Array<readonly ExecutionRunFleetCompileLanePreview[]>;
+    }
     // Compute a simple wave layout from depends_on. Topologically group:
     // wave[i] = lanes whose deps all sit in waves < i.
     const lanes = compileResult.lanesPreview;
     const remaining = new Set(lanes.map((l) => l.id));
     const placed = new Set<string>();
-    const waves: FleetCompileLanePreview[][] = [];
+    const waves: ExecutionRunFleetCompileLanePreview[][] = [];
     while (remaining.size > 0) {
       const current = lanes.filter(
         (l) =>
@@ -245,10 +276,10 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
 
   if (!apiAvailable) {
     return (
-      <section style={ROOT_STYLE} aria-label="Fleet Orchestrator unavailable">
-        <h2 style={SECTION_HEADING_STYLE}>Fleet Orchestrator unavailable</h2>
+      <section style={ROOT_STYLE} aria-label="Fleet deployment unavailable">
+        <h2 style={SECTION_HEADING_STYLE}>Fleet deployment unavailable</h2>
         <p style={ERROR_STYLE}>
-          window.andromeda.fleet was not exposed by the preload bundle. Restart
+          window.andromeda.executionRun fleet planning was not exposed by the preload bundle. Restart
           npm run dev to refresh the preload.
         </p>
       </section>
@@ -256,9 +287,9 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
   }
 
   return (
-    <section style={ROOT_STYLE} aria-label="Fleet Orchestrator">
+    <section style={ROOT_STYLE} aria-label="Fleet deployment">
       <header style={HEADER_STYLE}>
-        <h2 style={SECTION_HEADING_STYLE}>Fleet Orchestrator</h2>
+        <h2 style={SECTION_HEADING_STYLE}>Fleet deployment</h2>
         <p style={SUBTITLE_STYLE}>
           Describe what you want built. The compiler turns it into a parallel
           plan; you approve, then the runner deploys it.
@@ -321,13 +352,14 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
               />
               <span>Project</span>
             </label>
-            <label style={{ ...RADIO_LABEL_STYLE, opacity: 0.5 }}>
+            <label style={RADIO_LABEL_STYLE}>
               <input
                 type="radio"
                 name="orchestrator-target"
                 value="newProject"
-                disabled
-                title="V2 - coming soon"
+                checked={targetMode === "newProject"}
+                onChange={() => setTargetMode("newProject")}
+                disabled={mode === "compiling"}
               />
               <span>New project</span>
             </label>
@@ -349,6 +381,30 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
                 ))}
               </select>
             </label>
+          ) : null}
+          {targetMode === "newProject" ? (
+            <>
+              <label style={FIELD_LABEL_STYLE}>
+                <span>Project name</span>
+                <input
+                  type="text"
+                  value={newProjectName}
+                  onChange={(e) => setNewProjectName(e.currentTarget.value)}
+                  style={INPUT_STYLE}
+                  disabled={mode === "compiling"}
+                />
+              </label>
+              <label style={FIELD_LABEL_STYLE}>
+                <span>Parent folder</span>
+                <input
+                  type="text"
+                  value={newProjectRepoLocation}
+                  onChange={(e) => setNewProjectRepoLocation(e.currentTarget.value)}
+                  style={INPUT_STYLE}
+                  disabled={mode === "compiling"}
+                />
+              </label>
+            </>
           ) : null}
           <button
             type="button"
@@ -453,9 +509,9 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
 export interface BuildExecutionRunFleetLaunchPayloadInput {
   readonly title: string;
   readonly target: FleetTarget;
-  readonly targetStarId: string;
+  readonly targetStarId?: string;
   readonly specPath: string;
-  readonly lanes: readonly FleetCompileLanePreview[];
+  readonly lanes: readonly ExecutionRunFleetCompileLanePreview[];
   readonly waves: readonly { readonly index: number; readonly laneIds: readonly string[] }[];
 }
 
@@ -465,7 +521,7 @@ export function buildExecutionRunFleetLaunchPayload(
   return {
     title: input.title,
     target: input.target,
-    targetStarId: input.targetStarId,
+    ...(input.targetStarId !== undefined ? { targetStarId: input.targetStarId } : {}),
     plan: {
       specPath: input.specPath,
       lanes: input.lanes.map((lane) => ({
@@ -476,7 +532,8 @@ export function buildExecutionRunFleetLaunchPayload(
         ownedPaths: lane.ownedPaths,
         agentBrief: lane.agentBrief,
         rawScope: lane.rawScope,
-        sourceLine: lane.sourceLine
+        sourceLine: lane.sourceLine,
+        ...(lane.modelSelection !== undefined ? { modelSelection: lane.modelSelection } : {})
       })),
       waves: input.waves
     }
@@ -484,11 +541,11 @@ export function buildExecutionRunFleetLaunchPayload(
 }
 
 export function buildFleetPreviewWaves(
-  lanes: readonly FleetCompileLanePreview[]
-): Array<readonly FleetCompileLanePreview[]> {
+  lanes: readonly ExecutionRunFleetCompileLanePreview[]
+): Array<readonly ExecutionRunFleetCompileLanePreview[]> {
   const remaining = new Set(lanes.map((lane) => lane.id));
   const placed = new Set<string>();
-  const waves: FleetCompileLanePreview[][] = [];
+  const waves: ExecutionRunFleetCompileLanePreview[][] = [];
   while (remaining.size > 0) {
     const current = lanes.filter(
       (lane) =>
@@ -508,14 +565,19 @@ export function buildFleetPreviewWaves(
   return waves;
 }
 
-export function resolveFleetTargetStarId(target: FleetTarget, composerStarId: string | null): string | null {
-  if (target.kind === "project") {
-    return target.starId;
+export function resolveFleetTargetStarId(
+  target: FleetTarget,
+  composerStarId: string | null
+): string | undefined {
+  void composerStarId;
+  switch (target.kind) {
+    case "project":
+      return target.starId;
+    case "home":
+      return ANDROMEDA_HOME_TARGET_STAR_ID;
+    case "newProject":
+      return undefined;
   }
-  if (target.kind === "home") {
-    return ANDROMEDA_HOME_TARGET_STAR_ID;
-  }
-  return composerStarId;
 }
 
 function shortPath(value: string): string {
@@ -530,13 +592,13 @@ interface SpecViewerModalProps {
   readonly onClose: () => void;
   readonly onSaved: (
     nextMarkdown: string,
-    nextLanes: readonly FleetCompileLanePreview[]
+    nextLanes: readonly ExecutionRunFleetCompileLanePreview[]
   ) => void;
 }
 
 function SpecViewerModal(props: SpecViewerModalProps): ReactElement {
-  const fleetApi =
-    typeof window !== "undefined" ? window.andromeda?.fleet : undefined;
+  const executionRunApi =
+    typeof window !== "undefined" ? window.andromeda?.executionRun : undefined;
   const [editing, setEditing] = useState<boolean>(false);
   const [draft, setDraft] = useState<string>(props.initialMarkdown);
   const [parseError, setParseError] = useState<{ message: string; line?: number } | null>(null);
@@ -573,10 +635,10 @@ function SpecViewerModal(props: SpecViewerModalProps): ReactElement {
   }, [props.initialMarkdown]);
 
   const handleSaveAndReparse = useCallback(async (): Promise<void> => {
-    if (fleetApi === undefined || typeof fleetApi.parseSpec !== "function") {
+    if (executionRunApi === undefined || typeof executionRunApi.parseFleetPlan !== "function") {
       setParseError({
         message:
-          "Fleet IPC parseSpec is missing — the preload bundle is stale. Restart npm run dev."
+          "ExecutionRun parseFleetPlan is missing - the preload bundle is stale. Restart npm run dev."
       });
       return;
     }
@@ -586,10 +648,10 @@ function SpecViewerModal(props: SpecViewerModalProps): ReactElement {
     }
     setSavingState("saving");
     setParseError(null);
-    const res = await window.andromeda.fleet.parseSpec({ specMarkdown: draft });
+    const res = await window.andromeda.executionRun.parseFleetPlan({ specMarkdown: draft });
     setSavingState("idle");
     if (!res.ok) {
-      setParseError({ message: `parseSpec IPC failed: ${res.error}` });
+      setParseError({ message: `parseFleetPlan IPC failed: ${res.error}` });
       return;
     }
     if (!res.data.ok) {
@@ -601,7 +663,7 @@ function SpecViewerModal(props: SpecViewerModalProps): ReactElement {
     }
     props.onSaved(draft, res.data.lanesPreview);
     setEditing(false);
-  }, [draft, fleetApi, props]);
+  }, [draft, executionRunApi, props]);
 
   return (
     <div

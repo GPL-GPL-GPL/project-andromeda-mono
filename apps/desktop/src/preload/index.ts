@@ -16,66 +16,15 @@ import {
 } from "@andromeda/shared/ipc/catalogChannels";
 import { andromedaIpcChannels } from "@andromeda/shared/ipc/channels";
 import {
+  executionActivityIpcChannels,
+  type ExecutionActivityPreloadApi
+} from "@andromeda/shared/ipc/executionActivityChannels";
+import {
   EXECUTION_RUN_EVENT_CHANNEL,
   executionRunIpcChannels,
   type ExecutionRunEventPayload,
   type ExecutionRunPreloadApi
 } from "@andromeda/shared/ipc/executionRunChannels";
-import {
-  FLEET_EVENT_CHANNEL,
-  fleetIpcChannels,
-  type FleetAbortLaneRequestPayload,
-  type FleetAbortRunRequestPayload,
-  type FleetCompileRequestPayload,
-  type FleetCompileResponsePayload,
-  type FleetParseSpecRequestPayload,
-  type FleetParseSpecResponsePayload,
-  type FleetEventPayload,
-  type FleetGetRequestPayload,
-  type FleetIpcFailure,
-  type FleetIpcSuccess,
-  type FleetPreloadApi,
-  type FleetStartRequestPayload,
-  type FleetGetResponsePayload,
-  type FleetListResponsePayload,
-  type FleetStartResponsePayload,
-  type FleetAbortLaneResponsePayload,
-  type FleetAbortRunResponsePayload
-} from "@andromeda/shared/ipc/fleetChannels";
-import {
-  missionIpcChannels,
-  type MissionCreateRequestPayload,
-  type MissionCreateResponsePayload,
-  type MissionInitializeGitRequestPayload,
-  type MissionInitializeGitResponsePayload,
-  type MissionIpcFailure,
-  type MissionIpcSuccess,
-  type MissionListRequestPayload,
-  type MissionListResponsePayload,
-  type MissionPreloadApi,
-  type MissionPreviewGitInitRequestPayload,
-  type MissionPreviewGitInitResponsePayload,
-  type MissionRevealWorktreeRequestPayload,
-  type MissionRevealWorktreeResponsePayload,
-  type MissionSummarizeWorktreeDiffRequestPayload,
-  type MissionSummarizeWorktreeDiffResponsePayload,
-  type MissionMergeWorktreeRequestPayload,
-  type MissionMergeWorktreeResponsePayload,
-  type MissionDiscardWorktreeRequestPayload,
-  type MissionDiscardWorktreeResponsePayload,
-  type MissionFollowUpRequestPayload,
-  type MissionFollowUpResponsePayload,
-  type MissionCompleteRequestPayload,
-  type MissionCompleteResponsePayload,
-  type MissionQueryAuditRequestPayload,
-  type MissionQueryAuditResponsePayload,
-  type MissionStartRequestPayload,
-  type MissionStartResponsePayload,
-  type MissionStopRequestPayload,
-  type MissionStopResponsePayload,
-  type MissionTransitionRequestPayload,
-  type MissionTransitionResponsePayload
-} from "@andromeda/shared/ipc/missionChannels";
 import type { AndromedaPreloadApi } from "@andromeda/shared/ipc/preloadApi";
 import {
   usageIpcChannels,
@@ -114,82 +63,6 @@ const catalogApi: CatalogPreloadApi = {
     >
 };
 
-const missionApi: MissionPreloadApi = {
-  create: (payload: MissionCreateRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.create, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.create, MissionCreateResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.create>
-    >,
-  start: (payload: MissionStartRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.start, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.start, MissionStartResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.start>
-    >,
-  stop: (payload: MissionStopRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.stop, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.stop, MissionStopResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.stop>
-    >,
-  list: (payload?: MissionListRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.list, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.list, MissionListResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.list>
-    >,
-  transition: (payload: MissionTransitionRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.transition, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.transition, MissionTransitionResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.transition>
-    >,
-  previewGitInit: (payload: MissionPreviewGitInitRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.previewGitInit, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.previewGitInit, MissionPreviewGitInitResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.previewGitInit>
-    >,
-  initializeGit: (payload: MissionInitializeGitRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.initializeGit, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.initializeGit, MissionInitializeGitResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.initializeGit>
-    >,
-  revealWorktree: (payload: MissionRevealWorktreeRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.revealWorktree, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.revealWorktree, MissionRevealWorktreeResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.revealWorktree>
-    >,
-  summarizeWorktreeDiff: (payload: MissionSummarizeWorktreeDiffRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.summarizeWorktreeDiff, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.summarizeWorktreeDiff, MissionSummarizeWorktreeDiffResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.summarizeWorktreeDiff>
-    >,
-  mergeWorktree: (payload: MissionMergeWorktreeRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.mergeWorktree, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.mergeWorktree, MissionMergeWorktreeResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.mergeWorktree>
-    >,
-  discardWorktree: (payload: MissionDiscardWorktreeRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.discardWorktree, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.discardWorktree, MissionDiscardWorktreeResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.discardWorktree>
-    >,
-  followUp: (payload: MissionFollowUpRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.followUp, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.followUp, MissionFollowUpResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.followUp>
-    >,
-  complete: (payload: MissionCompleteRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.complete, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.complete, MissionCompleteResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.complete>
-    >,
-  queryAudit: (payload: MissionQueryAuditRequestPayload) =>
-    ipcRenderer.invoke(missionIpcChannels.queryAudit, payload) as Promise<
-      | MissionIpcSuccess<typeof missionIpcChannels.queryAudit, MissionQueryAuditResponsePayload>
-      | MissionIpcFailure<typeof missionIpcChannels.queryAudit>
-    >
-  // TODO(phase 7): wire `runtimes` query + `onEvent` push subscription once
-  // those channel constants and payload types are added to
-  // @andromeda/shared/ipc/missionChannels.
-};
-
 const usageApi: UsagePreloadApi = {
   query: (payload: UsageQueryRequestPayload) =>
     ipcRenderer.invoke(usageIpcChannels.query, payload) as Promise<
@@ -206,51 +79,6 @@ const usageApi: UsagePreloadApi = {
       | UsageIpcSuccess<typeof usageIpcChannels.budgets, UsageBudgetsResponsePayload>
       | UsageIpcFailure<typeof usageIpcChannels.budgets>
     >
-};
-
-const fleetApi: FleetPreloadApi = {
-  start: (payload: FleetStartRequestPayload) =>
-    ipcRenderer.invoke(fleetIpcChannels.start, payload) as Promise<
-      | FleetIpcSuccess<typeof fleetIpcChannels.start, FleetStartResponsePayload>
-      | FleetIpcFailure<typeof fleetIpcChannels.start>
-    >,
-  list: () =>
-    ipcRenderer.invoke(fleetIpcChannels.list) as Promise<
-      | FleetIpcSuccess<typeof fleetIpcChannels.list, FleetListResponsePayload>
-      | FleetIpcFailure<typeof fleetIpcChannels.list>
-    >,
-  get: (payload: FleetGetRequestPayload) =>
-    ipcRenderer.invoke(fleetIpcChannels.get, payload) as Promise<
-      | FleetIpcSuccess<typeof fleetIpcChannels.get, FleetGetResponsePayload>
-      | FleetIpcFailure<typeof fleetIpcChannels.get>
-    >,
-  abortLane: (payload: FleetAbortLaneRequestPayload) =>
-    ipcRenderer.invoke(fleetIpcChannels.abortLane, payload) as Promise<
-      | FleetIpcSuccess<typeof fleetIpcChannels.abortLane, FleetAbortLaneResponsePayload>
-      | FleetIpcFailure<typeof fleetIpcChannels.abortLane>
-    >,
-  abortRun: (payload: FleetAbortRunRequestPayload) =>
-    ipcRenderer.invoke(fleetIpcChannels.abortRun, payload) as Promise<
-      | FleetIpcSuccess<typeof fleetIpcChannels.abortRun, FleetAbortRunResponsePayload>
-      | FleetIpcFailure<typeof fleetIpcChannels.abortRun>
-    >,
-  compile: (payload: FleetCompileRequestPayload) =>
-    ipcRenderer.invoke(fleetIpcChannels.compile, payload) as Promise<
-      | FleetIpcSuccess<typeof fleetIpcChannels.compile, FleetCompileResponsePayload>
-      | FleetIpcFailure<typeof fleetIpcChannels.compile>
-    >,
-  parseSpec: (payload: FleetParseSpecRequestPayload) =>
-    ipcRenderer.invoke(fleetIpcChannels.parseSpec, payload) as Promise<
-      | FleetIpcSuccess<typeof fleetIpcChannels.parseSpec, FleetParseSpecResponsePayload>
-      | FleetIpcFailure<typeof fleetIpcChannels.parseSpec>
-    >,
-  onEvent: (listener: (payload: FleetEventPayload) => void) => {
-    const wrapped = (_event: unknown, payload: FleetEventPayload): void => listener(payload);
-    ipcRenderer.on(FLEET_EVENT_CHANNEL, wrapped);
-    return () => {
-      ipcRenderer.removeListener(FLEET_EVENT_CHANNEL, wrapped);
-    };
-  }
 };
 
 const executionRunApi: ExecutionRunPreloadApi = {
@@ -281,6 +109,22 @@ const executionRunApi: ExecutionRunPreloadApi = {
   listRuns: (payload) =>
     ipcRenderer.invoke(executionRunIpcChannels.listRuns, payload) as ReturnType<
       ExecutionRunPreloadApi["listRuns"]
+    >,
+  previewGitInit: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.previewGitInit, payload) as ReturnType<
+      ExecutionRunPreloadApi["previewGitInit"]
+    >,
+  initializeGit: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.initializeGit, payload) as ReturnType<
+      ExecutionRunPreloadApi["initializeGit"]
+    >,
+  compileFleetPlan: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.compileFleetPlan, payload) as ReturnType<
+      ExecutionRunPreloadApi["compileFleetPlan"]
+    >,
+  parseFleetPlan: (payload) =>
+    ipcRenderer.invoke(executionRunIpcChannels.parseFleetPlan, payload) as ReturnType<
+      ExecutionRunPreloadApi["parseFleetPlan"]
     >,
   startNode: (payload) =>
     ipcRenderer.invoke(executionRunIpcChannels.startNode, payload) as ReturnType<
@@ -332,22 +176,33 @@ const executionRunApi: ExecutionRunPreloadApi = {
   }
 };
 
+const executionActivityApi: ExecutionActivityPreloadApi = {
+  listProjectSummaries: (payload) =>
+    ipcRenderer.invoke(
+      executionActivityIpcChannels.listProjectSummaries,
+      payload
+    ) as ReturnType<ExecutionActivityPreloadApi["listProjectSummaries"]>,
+  getProjectActivity: (payload) =>
+    ipcRenderer.invoke(
+      executionActivityIpcChannels.getProjectActivity,
+      payload
+    ) as ReturnType<ExecutionActivityPreloadApi["getProjectActivity"]>
+};
+
 export interface AndromedaWindowApi extends AndromedaPreloadApi {
   readonly catalog: CatalogPreloadApi;
+  readonly executionActivity: ExecutionActivityPreloadApi;
   readonly executionRun: ExecutionRunPreloadApi;
-  readonly mission: MissionPreloadApi;
   readonly usage: UsagePreloadApi;
-  readonly fleet: FleetPreloadApi;
 }
 
 const andromedaApi: AndromedaWindowApi = {
   getEnvironment: () =>
     ipcRenderer.invoke(andromedaIpcChannels.getAppEnvironment) as Promise<AppEnvironment>,
   catalog: catalogApi,
+  executionActivity: executionActivityApi,
   executionRun: executionRunApi,
-  mission: missionApi,
-  usage: usageApi,
-  fleet: fleetApi
+  usage: usageApi
 };
 
 contextBridge.exposeInMainWorld("andromeda", andromedaApi);

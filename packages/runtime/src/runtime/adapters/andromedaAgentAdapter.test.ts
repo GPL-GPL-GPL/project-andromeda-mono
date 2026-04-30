@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { Mission } from "@andromeda/shared/domain/types";
+import {
+  DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_MODEL_SELECTION
+} from "@andromeda/shared/domain/types";
+import type { Mission, ModelSelection } from "@andromeda/shared/domain/types";
 
 import {
   ANDROMEDA_SESSION_CLOSED_MARKER,
@@ -84,6 +88,25 @@ function makeFakeSession(): { state: FakeSessionState; session: unknown } {
 
 const STREAM_DONE = Symbol("stream-done");
 
+const HAIKU_MODEL_SELECTION: ModelSelection = {
+  requested: {
+    ...DEFAULT_ANTHROPIC_MODEL,
+    id: "claude-haiku-4-5",
+    displayName: "Claude Haiku 4.5",
+    family: "claude-haiku",
+    version: "4.5"
+  },
+  effective: {
+    ...DEFAULT_ANTHROPIC_MODEL,
+    id: "claude-haiku-4-5",
+    displayName: "Claude Haiku 4.5",
+    family: "claude-haiku",
+    version: "4.5"
+  },
+  routingPolicy: "fixed",
+  fallbackModelIds: []
+};
+
 function pushMessage(state: FakeSessionState, message: unknown): void {
   const resolver = state.resolvers.shift();
   if (resolver !== undefined) {
@@ -158,6 +181,20 @@ describe("AndromedaAgentAdapter.spawn", () => {
     expect(payload.text).toBe("Reading files...");
     expect(payload.sessionId).toBe("sdk-session-fake");
     expect(payload.assistantMessageId).toBe("assistant-uuid-1");
+  });
+
+  it("passes the requested model identity into SDK session creation", async () => {
+    const { session } = makeFakeSession();
+    const sessionOptions: Array<{ readonly model?: string }> = [];
+    const factory = (options: { readonly model?: string }) => {
+      sessionOptions.push(options);
+      return session as never;
+    };
+    const adapter = new AndromedaAgentAdapter(factory as never);
+
+    await adapter.spawn(fakeMission({ modelSelection: HAIKU_MODEL_SELECTION }));
+
+    expect(sessionOptions[0]?.model).toBe("claude-haiku-4-5");
   });
 });
 
@@ -396,6 +433,7 @@ describe("AndromedaAgentAdapter sdkMessage projection", () => {
       projectId: "star-test",
       workerId: worker.id,
       occurredAt: "2026-04-26T12:00:00.000Z",
+      modelSelection: DEFAULT_MODEL_SELECTION,
       source: "live"
     });
     expect(recorded[0]?.result).toMatchObject({ uuid: "result-uuid-1" });
@@ -412,6 +450,8 @@ describe("AndromedaAgentAdapter sdkMessage projection", () => {
         input_tokens: 10,
         output_tokens: 5
       },
+      modelSelection: DEFAULT_MODEL_SELECTION,
+      requestedModelId: "claude-sonnet-4-6",
       modelUsage: {
         "claude-sonnet-4-6": {
           inputTokens: 10,
@@ -508,6 +548,7 @@ describe("AndromedaAgentAdapter sdkMessage projection", () => {
         occurredAt: "2026-04-26T12:00:00.000Z",
         sessionId: "sdk-session-fake",
         assistantMessageId: "assistant-uuid-1",
+        modelSelection: DEFAULT_MODEL_SELECTION,
         source: "live",
         toolCalls: [
           {
@@ -524,6 +565,8 @@ describe("AndromedaAgentAdapter sdkMessage projection", () => {
       sessionId: "sdk-session-fake",
       assistantMessageId: "assistant-uuid-1",
       observedAt: "2026-04-26T12:00:00.000Z",
+      modelSelection: DEFAULT_MODEL_SELECTION,
+      requestedModelId: "claude-sonnet-4-6",
       toolUses: [
         {
           id: "tool-use-1",

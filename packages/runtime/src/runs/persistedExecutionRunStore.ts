@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { Database, SqlValue } from "sql.js";
 
+import { DEFAULT_MODEL_SELECTION } from "@andromeda/shared/domain/types";
 import type {
   ExecutionNodeKind,
   ExecutionNodeStatus,
@@ -13,6 +14,7 @@ import type {
   ExecutionRunStatus,
   ExecutionRunTopology,
   FleetTarget,
+  ModelSelection,
   WorkerRole,
   WorkerRuntime
 } from "@andromeda/shared/domain/types";
@@ -35,6 +37,11 @@ const RUN_COLUMNS = `id, kind, status, title, target_json, topology_json,
 const NODE_COLUMNS = `id, execution_run_id, kind, status, target_star_id, prompt,
   runtime, role, sandbox_mode, worktree_path, wave_index, lane_id,
   depends_on_node_ids_json, legacy_mission_id, created_at, updated_at, finished_at`;
+
+const NODE_SELECT_COLUMNS = `n.id, n.execution_run_id, n.kind, n.status, n.target_star_id,
+  n.prompt, n.runtime, n.role, n.sandbox_mode, n.worktree_path, n.wave_index,
+  n.lane_id, n.depends_on_node_ids_json, n.legacy_mission_id, n.created_at,
+  n.updated_at, n.finished_at, m.selection_json AS model_selection_json`;
 
 function runWithBindings(db: Database, sql: string, params: readonly BindValue[]): void {
   const statement = db.prepare(sql);
@@ -113,6 +120,22 @@ function serializeJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
+function resolveModelSelection(selection: ModelSelection | undefined): ModelSelection {
+  return selection ?? DEFAULT_MODEL_SELECTION;
+}
+
+function rowModelSelection(row: Readonly<Record<string, SqlValue>>, nodeId: string): ModelSelection {
+  const raw = asNullableString(row["model_selection_json"]);
+  if (raw === null) {
+    return DEFAULT_MODEL_SELECTION;
+  }
+  try {
+    return parseJson<ModelSelection>(raw, `model_selection_json for ${nodeId}`);
+  } catch {
+    return DEFAULT_MODEL_SELECTION;
+  }
+}
+
 function rowToRun(row: Readonly<Record<string, SqlValue>>): ExecutionRun {
   const id = asString(row["id"], "id");
   const legacyMissionId = asNullableString(row["legacy_mission_id"]);
@@ -149,6 +172,7 @@ function rowToNode(row: Readonly<Record<string, SqlValue>>): ExecutionRunNode {
     prompt: asString(row["prompt"], "prompt"),
     runtime: asString(row["runtime"], "runtime") as WorkerRuntime,
     role: asString(row["role"], "role") as WorkerRole,
+    modelSelection: rowModelSelection(row, id),
     sandboxMode: asString(row["sandbox_mode"], "sandbox_mode") as ExecutionRunNode["sandboxMode"],
     worktreePath: asNullableString(row["worktree_path"]),
     waveIndex: asNullableNumber(row["wave_index"]),
@@ -308,6 +332,7 @@ export class SqlJsExecutionRunStore implements ExecutionRunStore {
       prompt: input.prompt,
       runtime: input.runtime,
       role: input.role,
+      modelSelection: resolveModelSelection(input.modelSelection),
       sandboxMode: input.sandboxMode,
       worktreePath: input.worktreePath,
       waveIndex: input.waveIndex,
@@ -341,6 +366,7 @@ export class SqlJsExecutionRunStore implements ExecutionRunStore {
         null
       ]
     );
+    this.upsertNodeModelAssignment(node);
     await this.persist();
     return node;
   }
@@ -348,7 +374,11 @@ export class SqlJsExecutionRunStore implements ExecutionRunStore {
   public async getNode(id: string): Promise<ExecutionRunNode | null> {
     const rows = selectRows(
       this.db,
-      `SELECT ${NODE_COLUMNS} FROM execution_run_nodes WHERE id = ?`,
+      `SELECT ${NODE_SELECT_COLUMNS}
+         FROM execution_run_nodes n
+         LEFT JOIN execution_node_model_assignments m
+           ON m.execution_node_id = n.id
+        WHERE n.id = ?`,
       [id]
     );
     const row = rows[0];
@@ -358,10 +388,12 @@ export class SqlJsExecutionRunStore implements ExecutionRunStore {
   public async listNodes(executionRunId: string): Promise<readonly ExecutionRunNode[]> {
     const rows = selectRows(
       this.db,
-      `SELECT ${NODE_COLUMNS}
-         FROM execution_run_nodes
-        WHERE execution_run_id = ?
-        ORDER BY rowid ASC`,
+      `SELECT ${NODE_SELECT_COLUMNS}
+         FROM execution_run_nodes n
+         LEFT JOIN execution_node_model_assignments m
+           ON m.execution_node_id = n.id
+        WHERE n.execution_run_id = ?
+        ORDER BY n.rowid ASC`,
       [executionRunId]
     );
     return rows.map((row) => rowToNode(row));
@@ -456,5 +488,37 @@ export class SqlJsExecutionRunStore implements ExecutionRunStore {
     if (this.persistDatabase !== undefined) {
       await this.persistDatabase();
     }
+  }
+
+  private upsertNodeModelAssignment(node: ExecutionRunNode): void {
+    const selection = node.modelSelection;
+    const effective = selection.effective ?? selection.requested;
+    runWithBindings(
+      this.db,
+      `INSERT OR REPLACE INTO execution_node_model_assignments (
+        execution_node_id,
+        provider,
+        requested_model_id,
+        effective_provider,
+        effective_model_id,
+        routing_policy,
+        fallback_model_ids_json,
+        selection_json,
+        created_at,
+        updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        node.id,
+        selection.requested.provider,
+        selection.requested.id,
+        effective.provider,
+        effective.id,
+        selection.routingPolicy,
+        serializeJson(selection.fallbackModelIds),
+        serializeJson(selection),
+        node.createdAt,
+        node.updatedAt
+      ]
+    );
   }
 }

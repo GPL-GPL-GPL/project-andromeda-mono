@@ -1,3 +1,5 @@
+import type { ModelSelection } from "@andromeda/shared/domain/types";
+
 export interface Lane {
   readonly id: string;
   readonly title: string;
@@ -8,6 +10,7 @@ export interface Lane {
   readonly rawScope: string;
   readonly sourceLine: number;
   readonly maxTurns?: number;
+  readonly modelSelection?: ModelSelection;
 }
 
 export interface Wave {

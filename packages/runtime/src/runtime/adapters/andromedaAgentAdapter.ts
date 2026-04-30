@@ -6,10 +6,12 @@ import {
   type SDKSession
 } from "@anthropic-ai/claude-agent-sdk";
 
+import { DEFAULT_MODEL_SELECTION } from "@andromeda/shared/domain/types";
 import type {
   AndromedaEvent,
   AndromedaEventKind,
   Mission,
+  ModelSelection,
   RuntimeAdapter,
   RuntimeCapabilities,
   WorkerUnit
@@ -19,7 +21,7 @@ import { commitTurn, type CommitTurnResult } from "./commitTurn";
 import { isBashCommandReadOnly, policyForMission } from "./sandboxToolPermissions";
 
 const LOG_SCOPE = "andromeda-agent";
-const DEFAULT_MODEL = "claude-sonnet-4-6";
+const DEFAULT_MODEL = DEFAULT_MODEL_SELECTION.requested.id;
 
 /**
  * Sentinel telemetry payload key signaling that an SDK turn ended (the model
@@ -42,6 +44,7 @@ export interface AndromedaAgentUsageRecordInput {
   readonly workerId: string | null;
   readonly occurredAt: string;
   readonly result: Readonly<Record<string, unknown>>;
+  readonly modelSelection?: ModelSelection;
   readonly source: "live";
 }
 
@@ -60,6 +63,7 @@ export interface AndromedaAgentToolCallUsageRecordInput {
   readonly sessionId: string | null;
   readonly assistantMessageId: string | null;
   readonly toolCalls: readonly AndromedaAgentToolCallRecord[];
+  readonly modelSelection?: ModelSelection;
   readonly source: "live";
 }
 
@@ -179,11 +183,12 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
   public async spawn(mission: Mission): Promise<WorkerUnit> {
     const policy = policyForMission(mission);
     const cwd = mission.worktreePath ?? process.cwd();
+    const model = modelIdForMission(mission);
 
     const session = this.sessionFactory(
       policy.bashReadOnlyMode
         ? {
-            model: DEFAULT_MODEL,
+            model,
             cwd,
             allowedTools: [...policy.allowedTools],
             disallowedTools: [...policy.disallowedTools],
@@ -192,7 +197,7 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
             canUseTool: readOnlyBashGuard
           }
         : {
-            model: DEFAULT_MODEL,
+            model,
             cwd,
             allowedTools: [...policy.allowedTools],
             disallowedTools: [...policy.disallowedTools],
@@ -431,6 +436,7 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
         workerId: handle.worker.id,
         occurredAt,
         result: message as unknown as Readonly<Record<string, unknown>>,
+        modelSelection: modelSelectionForMission(handle.mission),
         source: "live"
       });
     } catch (error) {
@@ -459,6 +465,7 @@ export class AndromedaAgentAdapter implements RuntimeAdapter {
         sessionId: sdkSessionId(message),
         assistantMessageId: sdkMessageUuid(message),
         toolCalls,
+        modelSelection: modelSelectionForMission(handle.mission),
         source: "live"
       });
     } catch (error) {
@@ -678,6 +685,8 @@ function sdkMessageToEvent(
         text: textChunks.join("\n"),
         sessionId: sdkSessionId(message),
         assistantMessageId: sdkMessageUuid(message),
+        modelSelection: modelSelectionForMission(handle.mission),
+        requestedModelId: modelSelectionForMission(handle.mission).requested.id,
         observedAt
       }, observedAt);
     }
@@ -701,6 +710,8 @@ function sdkMessageToEvent(
           resultUuid: message.uuid,
           usage: message.usage,
           modelUsage: message.modelUsage,
+          modelSelection: modelSelectionForMission(handle.mission),
+          requestedModelId: modelSelectionForMission(handle.mission).requested.id,
           ...modelMetadataFromModelUsage(message.modelUsage),
           turnEndedAt: occurredAt
         }, occurredAt);
@@ -717,6 +728,8 @@ function sdkMessageToEvent(
         resultUuid: message.uuid,
         usage: message.usage,
         modelUsage: message.modelUsage,
+        modelSelection: modelSelectionForMission(handle.mission),
+        requestedModelId: modelSelectionForMission(handle.mission).requested.id,
         ...modelMetadataFromModelUsage(message.modelUsage),
         turnEndedAt: occurredAt
       }, occurredAt);
@@ -774,4 +787,13 @@ function blockerEvent(
 
 function defaultNow(): string {
   return new Date().toISOString();
+}
+
+function modelSelectionForMission(mission: Mission): ModelSelection {
+  return mission.modelSelection ?? DEFAULT_MODEL_SELECTION;
+}
+
+function modelIdForMission(mission: Mission): string {
+  const requested = modelSelectionForMission(mission).requested.id.trim();
+  return requested.length > 0 ? requested : DEFAULT_MODEL;
 }

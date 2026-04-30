@@ -150,30 +150,15 @@ export const ANDROMEDA_TERMS = {
     title: "Catalog",
     body: "Every project Andromeda found under your scan root. Click a row to make it the current target. Lifecycle determines whether it appears in the galaxy."
   },
-  "tab:missions": {
-    category: "tab",
-    title: "Missions compatibility",
-    body: "Legacy compatibility view for spawning an agent against the current target and reviewing mission history. New operational oversight starts in Runs."
-  },
   "tab:operations": {
     category: "tab",
     title: "Operations",
-    body: "Unified run workspace for one-agent missions and multi-lane fleet runs. Opens on Runs by default; Missions and Fleets remain as compatibility views."
+    body: "Mission Control for launching single-agent runs or compiled fleet runs, then inspecting nodes, worktrees, and correlated audit events."
   },
   "tab:observatory": {
     category: "tab",
     title: "Observatory",
     body: "Token usage, cost, and project heat across Andromeda agent sessions."
-  },
-  "tab:fleets": {
-    category: "tab",
-    title: "Fleets compatibility",
-    body: "Legacy compatibility view for multi-mission parallel runs from a fleet spec. Execution-run oversight is now centered in Runs."
-  },
-  "tab:runs": {
-    category: "tab",
-    title: "Runs",
-    body: "Default execution-run governance view for inspecting run topology, node state, and the correlated audit stream across single missions and fleet waves."
   }
 } as const satisfies Readonly<Record<string, AndromedaTerm>>;
 

@@ -1,9 +1,11 @@
 import type {
   ExecutionRunNodeCreateInput,
   FleetTarget,
+  ModelSelection,
   WorkerRole,
   WorkerRuntime
 } from "@andromeda/shared/domain/types";
+import { DEFAULT_MODEL_SELECTION } from "@andromeda/shared/domain/types";
 
 import { planWaves } from "../fleets/dagPlanner";
 import type { DeployPlan, Lane, Wave } from "../fleets/types";
@@ -21,6 +23,7 @@ export interface ExecutionRunWorkerDefaults {
   readonly targetStarId?: string;
   readonly runtime?: WorkerRuntime;
   readonly role?: WorkerRole;
+  readonly modelSelection?: ModelSelection;
   readonly sandboxMode?: SandboxMode;
   readonly worktreePath?: string | null;
 }
@@ -88,6 +91,7 @@ export function buildSingleExecutionRunCommand(
         prompt,
         runtime: worker.runtime,
         role: worker.role,
+        modelSelection: worker.modelSelection,
         sandboxMode: worker.sandboxMode,
         worktreePath: worker.worktreePath,
         waveIndex: 0,
@@ -150,6 +154,7 @@ export function buildFleetExecutionRunCommand(
           prompt,
           runtime: worker.runtime,
           role: worker.role,
+          modelSelection: lane.modelSelection ?? worker.modelSelection,
           sandboxMode: worker.sandboxMode,
           worktreePath: resolveLaneWorktreePath(input, lane.id, worker.worktreePath),
           waveIndex: wave.index,
@@ -202,12 +207,14 @@ export function buildFleetTopologyPlan(
 function resolveWorkerDefaults(input: ExecutionRunWorkerDefaults): {
   readonly runtime: WorkerRuntime;
   readonly role: WorkerRole;
+  readonly modelSelection: ModelSelection;
   readonly sandboxMode: SandboxMode;
   readonly worktreePath: string | null;
 } {
   return {
     runtime: input.runtime ?? DEFAULT_RUNTIME,
     role: input.role ?? DEFAULT_ROLE,
+    modelSelection: input.modelSelection ?? DEFAULT_MODEL_SELECTION,
     sandboxMode: input.sandboxMode ?? DEFAULT_SANDBOX_MODE,
     worktreePath: input.worktreePath ?? null
   };

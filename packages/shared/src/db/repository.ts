@@ -570,8 +570,7 @@ class SqlJsEventRepository implements EventRepository {
     }
     if (filter?.since !== undefined) {
       // Strictly-greater so callers can pass the last seen timestamp without
-      // re-receiving the boundary entry. MissionDetailView's incremental
-      // poll relies on this.
+      // re-receiving the boundary entry during incremental audit fetches.
       clauses.push("occurred_at > ?");
       parameters.push(filter.since);
     }

@@ -160,6 +160,7 @@ function buildPayload(args: {
   readonly rawUsage: Readonly<Record<string, unknown>> | null;
   readonly missingTelemetry: boolean;
 }): Readonly<Record<string, unknown>> {
+  const modelSelection = args.input.modelSelection ?? args.input.result.modelSelection ?? null;
   const sdk = compactRecord({
     subtype: args.metadata.subtype,
     sessionId: args.metadata.sessionId,
@@ -178,6 +179,10 @@ function buildPayload(args: {
     workerId: args.input.workerId ?? null,
     auditEntryId: args.input.auditEntryId ?? null,
     model: args.model,
+    requestedModelId:
+      modelSelection?.requested.id ?? readString(args.input.result, "requestedModelId"),
+    effectiveModelId: modelSelection?.effective?.id ?? args.model,
+    modelSelection,
     usage: args.rawUsage,
     missingTelemetry: args.missingTelemetry ? true : null
   });
@@ -224,6 +229,9 @@ function buildToolCallUsageEvent(
         sessionId: input.sessionId ?? null,
         assistantMessageId: input.assistantMessageId ?? null
       }),
+      requestedModelId: input.modelSelection?.requested.id ?? null,
+      effectiveModelId: input.modelSelection?.effective?.id ?? null,
+      modelSelection: input.modelSelection ?? null,
       tool: compactRecord({
         id: toolId,
         index: toolIndex,

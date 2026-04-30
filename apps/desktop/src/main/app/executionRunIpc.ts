@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
 
 import { BrowserWindow, ipcMain, shell } from "electron";
 
@@ -6,22 +8,31 @@ import {
   buildFleetExecutionRunCommand,
   buildFleetExecutionRunCommandFromPlan,
   buildSingleExecutionRunCommand,
-  executionRunNodeWorktreeKey
+  executionRunNodeWorktreeKey,
+  parseSpec,
+  suggestGitignore
 } from "@andromeda/runtime";
+import { SpecParseError } from "@andromeda/runtime";
 import type {
   CreateExecutionRunCommand,
   ExecutionRunFilter,
   ExecutionRunService,
   ExecutionRunWithNodes,
   ExecutionSessionDriver,
+  FleetCompiler,
+  GitInitializer,
   MissionAuditLog,
   WorktreeManager,
   WorktreeMerger
 } from "@andromeda/runtime";
+import type { ProjectScanner } from "@andromeda/catalog";
+import type { CatalogRepository } from "@andromeda/shared/db";
 import type {
   ExecutionRun,
   ExecutionRunNode,
-  MissionAuditEntry
+  FleetTarget,
+  MissionAuditEntry,
+  ProjectCatalogEntry
 } from "@andromeda/shared/domain/types";
 import {
   EXECUTION_RUN_EVENT_CHANNEL,
@@ -34,14 +45,23 @@ import {
   type ExecutionRunCreateRunRequestPayload,
   type ExecutionRunCreateSingleRunRequestPayload,
   type ExecutionRunEventPayload,
+  type ExecutionRunFleetCompileLanePreview,
+  type ExecutionRunFleetCompileRequestPayload,
+  type ExecutionRunFleetCompileResponsePayload,
+  type ExecutionRunFleetParseSpecRequestPayload,
+  type ExecutionRunFleetParseSpecResponsePayload,
   type ExecutionRunFollowUpNodeRequestPayload,
   type ExecutionRunGetRunRequestPayload,
+  type ExecutionRunInitializeGitRequestPayload,
+  type ExecutionRunInitializeGitResponsePayload,
   type ExecutionRunInspectAuditRequestPayload,
   type ExecutionRunInspectAuditResponsePayload,
   type ExecutionRunIpcChannel,
   type ExecutionRunIpcFailure,
   type ExecutionRunIpcSuccess,
   type ExecutionRunListRunsRequestPayload,
+  type ExecutionRunPreviewGitInitRequestPayload,
+  type ExecutionRunPreviewGitInitResponsePayload,
   type ExecutionRunDiscardWorktreeResponsePayload,
   type ExecutionRunMergeWorktreeResponsePayload,
   type ExecutionRunNodeCommandRequestPayload,
@@ -57,6 +77,11 @@ export interface ExecutionRunIpcDependencies {
   readonly executionSessionDriver?: ExecutionRunSessionDriver;
   readonly worktreeManager?: WorktreeManager;
   readonly worktreeMerger?: WorktreeMerger;
+  readonly catalogRepository?: CatalogRepository;
+  readonly projectScanner?: ProjectScanner;
+  readonly gitInitializer?: GitInitializer;
+  readonly fleetCompiler?: Pick<FleetCompiler, "compile">;
+  readonly persistDatabase?: () => Promise<void> | void;
   readonly idFactory?: () => string;
   readonly now?: () => string;
 }
@@ -117,6 +142,26 @@ export class ExecutionRunIpc {
     ipcMain.handle(
       executionRunIpcChannels.listRuns,
       async (_e, payload?: ExecutionRunListRunsRequestPayload) => this.handleListRuns(payload)
+    );
+    ipcMain.handle(
+      executionRunIpcChannels.previewGitInit,
+      async (_e, payload: ExecutionRunPreviewGitInitRequestPayload) =>
+        this.handlePreviewGitInit(payload)
+    );
+    ipcMain.handle(
+      executionRunIpcChannels.initializeGit,
+      async (_e, payload: ExecutionRunInitializeGitRequestPayload) =>
+        this.handleInitializeGit(payload)
+    );
+    ipcMain.handle(
+      executionRunIpcChannels.compileFleetPlan,
+      async (_e, payload: ExecutionRunFleetCompileRequestPayload) =>
+        this.handleCompileFleetPlan(payload)
+    );
+    ipcMain.handle(
+      executionRunIpcChannels.parseFleetPlan,
+      async (_e, payload: ExecutionRunFleetParseSpecRequestPayload) =>
+        this.handleParseFleetPlan(payload)
     );
     ipcMain.handle(
       executionRunIpcChannels.startNode,
@@ -189,10 +234,15 @@ export class ExecutionRunIpc {
       >
     | ExecutionRunIpcFailure<typeof executionRunIpcChannels.createSingleRun>
   > {
-    return this.createExecutionRun(
-      executionRunIpcChannels.createSingleRun,
-      () => buildSingleExecutionRunCommand(payload)
-    );
+    try {
+      const preparedPayload = await this.prepareRunTargetPayload(payload);
+      return this.createExecutionRun(
+        executionRunIpcChannels.createSingleRun,
+        () => buildSingleExecutionRunCommand(preparedPayload)
+      );
+    } catch (error) {
+      return this.failure(executionRunIpcChannels.createSingleRun, error);
+    }
   }
 
   private async handleCreateFleetRun(
@@ -204,10 +254,15 @@ export class ExecutionRunIpc {
       >
     | ExecutionRunIpcFailure<typeof executionRunIpcChannels.createFleetRun>
   > {
-    return this.createExecutionRun(
-      executionRunIpcChannels.createFleetRun,
-      () => buildFleetExecutionRunCommand(payload)
-    );
+    try {
+      const preparedPayload = await this.prepareRunTargetPayload(payload);
+      return this.createExecutionRun(
+        executionRunIpcChannels.createFleetRun,
+        () => buildFleetExecutionRunCommand(preparedPayload)
+      );
+    } catch (error) {
+      return this.failure(executionRunIpcChannels.createFleetRun, error);
+    }
   }
 
   private async handleCreateFleetRunFromPlan(
@@ -219,10 +274,15 @@ export class ExecutionRunIpc {
       >
     | ExecutionRunIpcFailure<typeof executionRunIpcChannels.createFleetRunFromPlan>
   > {
-    return this.createExecutionRun(
-      executionRunIpcChannels.createFleetRunFromPlan,
-      () => buildFleetExecutionRunCommandFromPlan(payload)
-    );
+    try {
+      const preparedPayload = await this.prepareRunTargetPayload(payload);
+      return this.createExecutionRun(
+        executionRunIpcChannels.createFleetRunFromPlan,
+        () => buildFleetExecutionRunCommandFromPlan(preparedPayload)
+      );
+    } catch (error) {
+      return this.failure(executionRunIpcChannels.createFleetRunFromPlan, error);
+    }
   }
 
   private async handleCreateNode(
@@ -296,6 +356,165 @@ export class ExecutionRunIpc {
       };
     } catch (error) {
       return this.failure(executionRunIpcChannels.listRuns, error);
+    }
+  }
+
+  private async handlePreviewGitInit(
+    payload: ExecutionRunPreviewGitInitRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<
+        typeof executionRunIpcChannels.previewGitInit,
+        ExecutionRunPreviewGitInitResponsePayload
+      >
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.previewGitInit>
+  > {
+    try {
+      const initializer = this.requireGitInitializer("previewGitInit");
+      const project = await this.resolveProjectById(payload.projectId);
+      const suggestedGitignore =
+        payload.gitignoreContent.length > 0
+          ? payload.gitignoreContent
+          : suggestGitignore({ stack: project.stack });
+      const preview = await initializer.previewGitInit({
+        projectPath: project.absolutePath,
+        gitignoreContent: suggestedGitignore,
+        ...(payload.maxFiles !== undefined ? { maxFiles: payload.maxFiles } : {})
+      });
+      return {
+        ok: true,
+        channel: executionRunIpcChannels.previewGitInit,
+        data: {
+          projectId: project.id,
+          absolutePath: project.absolutePath,
+          suggestedGitignore,
+          filesToCommit: preview.filesToCommit,
+          totalBytes: preview.totalBytes,
+          truncated: preview.truncated
+        }
+      };
+    } catch (error) {
+      return this.failure(executionRunIpcChannels.previewGitInit, error);
+    }
+  }
+
+  private async handleInitializeGit(
+    payload: ExecutionRunInitializeGitRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<
+        typeof executionRunIpcChannels.initializeGit,
+        ExecutionRunInitializeGitResponsePayload
+      >
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.initializeGit>
+  > {
+    try {
+      const initializer = this.requireGitInitializer("initializeGit");
+      const project = await this.resolveProjectById(payload.projectId);
+      const commitMessage =
+        payload.commitMessage !== undefined && payload.commitMessage.length > 0
+          ? payload.commitMessage
+          : "Andromeda baseline (auto-init)";
+      const result = await initializer.initializeAsGitRepository({
+        projectPath: project.absolutePath,
+        gitignoreContent: payload.gitignoreContent,
+        commitMessage,
+        authorName: "Andromeda",
+        authorEmail: "andromeda@local"
+      });
+      return {
+        ok: true,
+        channel: executionRunIpcChannels.initializeGit,
+        data: {
+          projectId: project.id,
+          absolutePath: project.absolutePath,
+          initialCommitSha: result.initialCommitSha
+        }
+      };
+    } catch (error) {
+      return this.failure(executionRunIpcChannels.initializeGit, error);
+    }
+  }
+
+  private async handleParseFleetPlan(
+    payload: ExecutionRunFleetParseSpecRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<
+        typeof executionRunIpcChannels.parseFleetPlan,
+        ExecutionRunFleetParseSpecResponsePayload
+      >
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.parseFleetPlan>
+  > {
+    if (typeof payload.specMarkdown !== "string" || payload.specMarkdown.trim().length === 0) {
+      return {
+        ok: false,
+        channel: executionRunIpcChannels.parseFleetPlan,
+        error: "executionRun:parseFleetPlan requires non-empty specMarkdown."
+      };
+    }
+    try {
+      const lanes = parseSpec(payload.specMarkdown);
+      return {
+        ok: true,
+        channel: executionRunIpcChannels.parseFleetPlan,
+        data: { ok: true, lanesPreview: lanes.map(toFleetLanePreview) }
+      };
+    } catch (error) {
+      const data: ExecutionRunFleetParseSpecResponsePayload =
+        error instanceof SpecParseError
+          ? { ok: false, error: error.message, parseErrorLine: error.line }
+          : { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return {
+        ok: true,
+        channel: executionRunIpcChannels.parseFleetPlan,
+        data
+      };
+    }
+  }
+
+  private async handleCompileFleetPlan(
+    payload: ExecutionRunFleetCompileRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<
+        typeof executionRunIpcChannels.compileFleetPlan,
+        ExecutionRunFleetCompileResponsePayload
+      >
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.compileFleetPlan>
+  > {
+    if (typeof payload.prose !== "string" || payload.prose.trim().length === 0) {
+      return {
+        ok: false,
+        channel: executionRunIpcChannels.compileFleetPlan,
+        error: "executionRun:compileFleetPlan requires non-empty prose."
+      };
+    }
+    try {
+      const result = await this.requireFleetCompiler().compile({
+        prose: payload.prose,
+        ...(payload.model !== undefined ? { model: payload.model } : {})
+      });
+      const data: ExecutionRunFleetCompileResponsePayload = result.ok
+        ? {
+            ok: true,
+            specMarkdown: result.specMarkdown,
+            specPath: result.specPath,
+            promptVersion: result.promptVersion,
+            lanesPreview: result.lanes.map(toFleetLanePreview)
+          }
+        : {
+            ok: false,
+            error: result.error,
+            specMarkdown: result.specMarkdown,
+            promptVersion: result.promptVersion,
+            ...(result.parseErrorLine !== undefined
+              ? { parseErrorLine: result.parseErrorLine }
+              : {})
+          };
+      return {
+        ok: true,
+        channel: executionRunIpcChannels.compileFleetPlan,
+        data
+      };
+    } catch (error) {
+      return this.failure(executionRunIpcChannels.compileFleetPlan, error);
     }
   }
 
@@ -699,6 +918,152 @@ export class ExecutionRunIpc {
     }
   }
 
+  private async prepareRunTargetPayload<
+    TPayload extends { readonly target: FleetTarget; readonly targetStarId?: string }
+  >(payload: TPayload): Promise<TPayload> {
+    if (payload.target.kind !== "newProject") {
+      return payload;
+    }
+    const project = await this.provisionNewProject(payload.target);
+    return {
+      ...payload,
+      target: { kind: "project", starId: project.id },
+      targetStarId: project.id
+    } as TPayload;
+  }
+
+  private async provisionNewProject(
+    target: Extract<FleetTarget, { readonly kind: "newProject" }>
+  ): Promise<ProjectCatalogEntry> {
+    const dependencies = this.requireNewProjectProvisioningDependencies();
+    const name = normalizeNewProjectName(target.name);
+    const parentPath = normalizeNewProjectParentPath(target.repoLocation);
+    const projectPath = resolveNewProjectDirectory(parentPath, name);
+
+    await mkdir(projectPath, { recursive: false });
+
+    const scannedEntry = await this.scanProjectAtPath(
+      dependencies.projectScanner,
+      parentPath,
+      projectPath
+    );
+    await this.persistSelectedCatalogEntry(dependencies.catalogRepository, scannedEntry);
+
+    const gitignoreContent = suggestGitignore({ stack: scannedEntry.stack });
+    await dependencies.gitInitializer.initializeAsGitRepository({
+      projectPath,
+      gitignoreContent,
+      commitMessage: "Andromeda baseline (auto-init)",
+      authorName: "Andromeda",
+      authorEmail: "andromeda@local"
+    });
+
+    const refreshedEntry = await this.scanProjectAtPath(
+      dependencies.projectScanner,
+      parentPath,
+      projectPath
+    );
+    await this.persistSelectedCatalogEntry(dependencies.catalogRepository, refreshedEntry);
+    return { ...refreshedEntry, lifecycle: "selected" };
+  }
+
+  private requireNewProjectProvisioningDependencies(): {
+    readonly catalogRepository: CatalogRepository;
+    readonly projectScanner: ProjectScanner;
+    readonly gitInitializer: GitInitializer;
+  } {
+    if (this.deps.catalogRepository === undefined) {
+      throw new Error(
+        "executionRunIpc: catalogRepository is required to create a new project target."
+      );
+    }
+    if (this.deps.projectScanner === undefined) {
+      throw new Error(
+        "executionRunIpc: projectScanner is required to create a new project target."
+      );
+    }
+    const gitInitializer = this.resolveGitInitializer();
+    if (gitInitializer === null) {
+      throw new Error(
+        "executionRunIpc: GitInitializer is required to create and initialize a new project target."
+      );
+    }
+    return {
+      catalogRepository: this.deps.catalogRepository,
+      projectScanner: this.deps.projectScanner,
+      gitInitializer
+    };
+  }
+
+  private async scanProjectAtPath(
+    projectScanner: ProjectScanner,
+    parentPath: string,
+    projectPath: string
+  ): Promise<ProjectCatalogEntry> {
+    const entries = await projectScanner.scan(parentPath);
+    const normalizedProjectPath = normalizePathForComparison(projectPath);
+    const entry = entries.find(
+      (candidate) => normalizePathForComparison(candidate.absolutePath) === normalizedProjectPath
+    );
+    if (entry === undefined) {
+      throw new Error(
+        `executionRunIpc: scanner did not return a catalog entry for new project "${projectPath}".`
+      );
+    }
+    return entry;
+  }
+
+  private async persistSelectedCatalogEntry(
+    catalogRepository: CatalogRepository,
+    entry: ProjectCatalogEntry
+  ): Promise<void> {
+    await catalogRepository.upsert({ ...entry, lifecycle: "selected" });
+    await catalogRepository.setLifecycle(entry.id, "selected");
+    await this.deps.persistDatabase?.();
+  }
+
+  private resolveGitInitializer(): GitInitializer | null {
+    if (this.deps.gitInitializer !== undefined) {
+      return this.deps.gitInitializer;
+    }
+    const wm = this.deps.worktreeManager as unknown as Partial<GitInitializer>;
+    if (
+      typeof wm.previewGitInit === "function" &&
+      typeof wm.initializeAsGitRepository === "function"
+    ) {
+      return wm as GitInitializer;
+    }
+    return null;
+  }
+
+  private requireGitInitializer(commandName: string): GitInitializer {
+    const initializer = this.resolveGitInitializer();
+    if (initializer === null) {
+      throw new Error(
+        `executionRunIpc.${commandName}: no GitInitializer available for ExecutionRun git setup.`
+      );
+    }
+    return initializer;
+  }
+
+  private requireFleetCompiler(): Pick<FleetCompiler, "compile"> {
+    if (this.deps.fleetCompiler === undefined) {
+      throw new Error("executionRunIpc: no FleetCompiler available for ExecutionRun fleet planning.");
+    }
+    return this.deps.fleetCompiler;
+  }
+
+  private async resolveProjectById(projectId: string): Promise<ProjectCatalogEntry> {
+    if (this.deps.catalogRepository === undefined) {
+      throw new Error("executionRunIpc: catalogRepository is required to resolve a project.");
+    }
+    const project = await this.deps.catalogRepository.getById(projectId);
+    if (project === null) {
+      throw new Error(`executionRunIpc: project "${projectId}" was not found.`);
+    }
+    return project;
+  }
+
   private async createExecutionRun<TChannel extends ExecutionRunCreateChannel>(
     channel: TChannel,
     buildCommand: () => CreateExecutionRunCommand
@@ -980,6 +1345,73 @@ function defaultNow(): string {
   return new Date().toISOString();
 }
 
+function normalizeNewProjectName(rawName: string): string {
+  const name = rawName.trim();
+  if (name.length === 0) {
+    throw new Error("executionRunIpc: new project name cannot be empty.");
+  }
+  if (name === "." || name === "..") {
+    throw new Error(`executionRunIpc: "${name}" is not a valid new project name.`);
+  }
+  if (/[<>:"/\\|?*\u0000-\u001F]/u.test(name)) {
+    throw new Error(
+      "executionRunIpc: new project name cannot contain path separators or reserved filename characters."
+    );
+  }
+  const reservedDeviceNames = new Set([
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    "com1",
+    "com2",
+    "com3",
+    "com4",
+    "com5",
+    "com6",
+    "com7",
+    "com8",
+    "com9",
+    "lpt1",
+    "lpt2",
+    "lpt3",
+    "lpt4",
+    "lpt5",
+    "lpt6",
+    "lpt7",
+    "lpt8",
+    "lpt9"
+  ]);
+  if (reservedDeviceNames.has(name.toLowerCase())) {
+    throw new Error(`executionRunIpc: "${name}" is a reserved device name.`);
+  }
+  return name;
+}
+
+function normalizeNewProjectParentPath(rawRepoLocation: string): string {
+  const repoLocation = rawRepoLocation.trim();
+  if (repoLocation.length === 0) {
+    throw new Error("executionRunIpc: new project location cannot be empty.");
+  }
+  return path.resolve(repoLocation);
+}
+
+function resolveNewProjectDirectory(parentPath: string, name: string): string {
+  const projectPath = path.resolve(parentPath, name);
+  const relative = path.relative(parentPath, projectPath);
+  if (relative.length === 0 || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error(
+      `executionRunIpc: new project path "${projectPath}" must stay under "${parentPath}".`
+    );
+  }
+  return projectPath;
+}
+
+function normalizePathForComparison(rawPath: string): string {
+  const resolved = path.resolve(rawPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 function resolveAuditProjectId(run: ExecutionRun): string | null {
   return run.target.kind === "project" ? run.target.starId : null;
 }
@@ -989,4 +1421,28 @@ function worktreeIdentityForNode(node: ExecutionRunNode): string {
     return node.legacyMissionId;
   }
   return executionRunNodeWorktreeKey(node.executionRunId, node.id);
+}
+
+function toFleetLanePreview(lane: {
+  readonly id: string;
+  readonly title: string;
+  readonly dependsOn: readonly string[];
+  readonly softDeps: readonly string[];
+  readonly ownedPaths: readonly string[];
+  readonly agentBrief: string;
+  readonly rawScope: string;
+  readonly sourceLine: number;
+  readonly modelSelection?: ExecutionRunFleetCompileLanePreview["modelSelection"];
+}): ExecutionRunFleetCompileLanePreview {
+  return {
+    id: lane.id,
+    title: lane.title,
+    dependsOn: lane.dependsOn,
+    softDeps: lane.softDeps,
+    ownedPaths: lane.ownedPaths,
+    agentBrief: lane.agentBrief,
+    rawScope: lane.rawScope,
+    sourceLine: lane.sourceLine,
+    ...(lane.modelSelection !== undefined ? { modelSelection: lane.modelSelection } : {})
+  };
 }

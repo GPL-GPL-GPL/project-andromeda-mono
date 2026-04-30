@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { DEFAULT_MODEL_SELECTION } from "@andromeda/shared/domain/types";
 import type {
   ExecutionNodeStatus,
   ExecutionRun,
@@ -191,6 +192,7 @@ export class InMemoryExecutionRunStore implements ExecutionRunStore {
       prompt: input.prompt,
       runtime: input.runtime,
       role: input.role,
+      modelSelection: input.modelSelection ?? DEFAULT_MODEL_SELECTION,
       sandboxMode: input.sandboxMode,
       worktreePath: input.worktreePath,
       waveIndex: input.waveIndex,

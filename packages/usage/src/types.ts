@@ -1,4 +1,8 @@
-import type { WorkerProvider, WorkerRuntime } from "@andromeda/shared/domain/types";
+import type {
+  ModelSelection,
+  WorkerProvider,
+  WorkerRuntime
+} from "@andromeda/shared/domain/types";
 
 /**
  * Discriminator for the source of a recorded usage event.
@@ -117,6 +121,8 @@ export interface SdkTurnUsagePayload extends Readonly<Record<string, unknown>> {
   readonly totalCostUsd?: number;
   readonly usage?: Readonly<Record<string, unknown>> | null;
   readonly modelUsage?: Readonly<Record<string, Readonly<Record<string, unknown>>>> | null;
+  readonly modelSelection?: ModelSelection;
+  readonly requestedModelId?: string;
 }
 
 export type SdkUsageRecordSource = "live" | "audit-reconciliation";
@@ -128,6 +134,7 @@ export interface SdkUsageConversionInput {
   readonly auditEntryId?: string | null;
   readonly occurredAt: string;
   readonly result: SdkTurnUsagePayload;
+  readonly modelSelection?: ModelSelection;
   readonly source?: SdkUsageRecordSource;
 }
 
@@ -147,5 +154,6 @@ export interface SdkToolCallUsageConversionInput {
   readonly sessionId?: string | null;
   readonly assistantMessageId?: string | null;
   readonly toolCalls: readonly SdkToolCallUsagePayload[];
+  readonly modelSelection?: ModelSelection;
   readonly source?: SdkUsageRecordSource;
 }

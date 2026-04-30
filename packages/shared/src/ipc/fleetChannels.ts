@@ -1,7 +1,8 @@
 import type {
   FleetRun,
   FleetTarget,
-  Mission
+  Mission,
+  ModelSelection
 } from "@andromeda/shared/domain/types";
 
 /**
@@ -96,6 +97,7 @@ export interface FleetCompileLanePreview {
   readonly agentBrief: string;
   readonly rawScope: string;
   readonly sourceLine: number;
+  readonly modelSelection?: ModelSelection;
 }
 
 export interface FleetParseSpecRequestPayload {

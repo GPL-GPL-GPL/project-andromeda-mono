@@ -304,6 +304,40 @@ export const andromedaDesignTokens = {
       description: "Andromeda agent identity signal."
     }
   },
+  modelIdentity: {
+    requestedModel: {
+      kind: "color",
+      value: "#9BC2E6",
+      role: "support-30",
+      description: "Requested model identity used in execution summaries."
+    },
+    effectiveModel: {
+      kind: "color",
+      value: "#B8E986",
+      role: "signal-10",
+      description: "Effective model identity confirmed by runtime telemetry."
+    }
+  },
+  activitySignals: {
+    projectCloud: {
+      kind: "color",
+      value: "#6DA9C9",
+      role: "support-30",
+      description: "Low-density project activity cloud in the galaxy view."
+    },
+    fairyParticle: {
+      kind: "color",
+      value: "#E7D17E",
+      role: "signal-10",
+      description: "Sparse active-agent particle signal for aggregated galaxy activity."
+    },
+    transitionWarp: {
+      kind: "color",
+      value: "#D9F6F0",
+      role: "signal-10",
+      description: "Star-warp streaks used while entering a project observatory."
+    }
+  },
   safetyStates: {
     approved: {
       kind: "color",

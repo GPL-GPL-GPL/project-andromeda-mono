@@ -8,6 +8,7 @@ import type {
   ExecutionRunStatus,
   FleetTarget,
   MissionAuditEntry,
+  ModelSelection,
   WorkerRole,
   WorkerRuntime
 } from "@andromeda/shared/domain/types";
@@ -26,6 +27,10 @@ export const executionRunIpcChannels = {
   createNode: "andromeda:executionRun:createNode",
   getRun: "andromeda:executionRun:getRun",
   listRuns: "andromeda:executionRun:listRuns",
+  previewGitInit: "andromeda:executionRun:previewGitInit",
+  initializeGit: "andromeda:executionRun:initializeGit",
+  compileFleetPlan: "andromeda:executionRun:compileFleetPlan",
+  parseFleetPlan: "andromeda:executionRun:parseFleetPlan",
   startNode: "andromeda:executionRun:startNode",
   followUpNode: "andromeda:executionRun:followUpNode",
   completeNode: "andromeda:executionRun:completeNode",
@@ -49,6 +54,7 @@ export interface ExecutionRunWorkerDefaultsRequestPayload {
   readonly targetStarId?: string;
   readonly runtime?: WorkerRuntime;
   readonly role?: WorkerRole;
+  readonly modelSelection?: ModelSelection;
   readonly sandboxMode?: ExecutionRunNodeCreateInput["sandboxMode"];
   readonly worktreePath?: string | null;
 }
@@ -71,6 +77,7 @@ export interface ExecutionRunFleetLaneRequestPayload {
   readonly rawScope: string;
   readonly sourceLine: number;
   readonly maxTurns?: number;
+  readonly modelSelection?: ModelSelection;
 }
 
 export interface ExecutionRunFleetWaveRequestPayload {
@@ -113,6 +120,50 @@ export interface ExecutionRunListRunsRequestPayload {
   readonly legacyFleetRunId?: string;
 }
 
+export interface ExecutionRunPreviewGitInitRequestPayload {
+  readonly projectId: string;
+  readonly gitignoreContent: string;
+  readonly maxFiles?: number;
+}
+
+export interface ExecutionRunInitializeGitRequestPayload {
+  readonly projectId: string;
+  readonly gitignoreContent: string;
+  readonly commitMessage?: string;
+}
+
+export interface ExecutionRunFleetCompileRequestPayload {
+  readonly prose: string;
+  readonly model?: string;
+}
+
+export interface ExecutionRunFleetCompileLanePreview {
+  readonly id: string;
+  readonly title: string;
+  readonly dependsOn: readonly string[];
+  readonly softDeps: readonly string[];
+  readonly ownedPaths: readonly string[];
+  readonly agentBrief: string;
+  readonly rawScope: string;
+  readonly sourceLine: number;
+  readonly modelSelection?: ModelSelection;
+}
+
+export interface ExecutionRunFleetParseSpecRequestPayload {
+  readonly specMarkdown: string;
+}
+
+export type ExecutionRunFleetParseSpecResponsePayload =
+  | {
+      readonly ok: true;
+      readonly lanesPreview: readonly ExecutionRunFleetCompileLanePreview[];
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly parseErrorLine?: number;
+    };
+
 export interface ExecutionRunNodeCommandRequestPayload {
   readonly executionRunId: string;
   readonly executionNodeId: string;
@@ -153,6 +204,37 @@ export interface ExecutionRunAbortRunResponsePayload {
   readonly run: ExecutionRun;
   readonly abortedNodeIds: readonly string[];
 }
+
+export interface ExecutionRunPreviewGitInitResponsePayload {
+  readonly projectId: string;
+  readonly absolutePath: string;
+  readonly suggestedGitignore: string;
+  readonly filesToCommit: readonly string[];
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+}
+
+export interface ExecutionRunInitializeGitResponsePayload {
+  readonly projectId: string;
+  readonly absolutePath: string;
+  readonly initialCommitSha: string;
+}
+
+export type ExecutionRunFleetCompileResponsePayload =
+  | {
+      readonly ok: true;
+      readonly specMarkdown: string;
+      readonly specPath: string;
+      readonly lanesPreview: readonly ExecutionRunFleetCompileLanePreview[];
+      readonly promptVersion: string;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly specMarkdown: string;
+      readonly parseErrorLine?: number;
+      readonly promptVersion: string;
+    };
 
 export interface ExecutionRunRevealWorktreeResponsePayload {
   readonly executionRunId: string;
@@ -235,6 +317,22 @@ export type ExecutionRunIpcRequest =
       readonly payload: ExecutionRunListRunsRequestPayload;
     }
   | {
+      readonly channel: typeof executionRunIpcChannels.previewGitInit;
+      readonly payload: ExecutionRunPreviewGitInitRequestPayload;
+    }
+  | {
+      readonly channel: typeof executionRunIpcChannels.initializeGit;
+      readonly payload: ExecutionRunInitializeGitRequestPayload;
+    }
+  | {
+      readonly channel: typeof executionRunIpcChannels.compileFleetPlan;
+      readonly payload: ExecutionRunFleetCompileRequestPayload;
+    }
+  | {
+      readonly channel: typeof executionRunIpcChannels.parseFleetPlan;
+      readonly payload: ExecutionRunFleetParseSpecRequestPayload;
+    }
+  | {
       readonly channel: typeof executionRunIpcChannels.startNode;
       readonly payload: ExecutionRunNodeCommandRequestPayload;
     }
@@ -302,6 +400,14 @@ export type ExecutionRunIpcResponse =
   | ExecutionRunIpcFailure<typeof executionRunIpcChannels.getRun>
   | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.listRuns, { readonly runs: readonly ExecutionRun[] }>
   | ExecutionRunIpcFailure<typeof executionRunIpcChannels.listRuns>
+  | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.previewGitInit, ExecutionRunPreviewGitInitResponsePayload>
+  | ExecutionRunIpcFailure<typeof executionRunIpcChannels.previewGitInit>
+  | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.initializeGit, ExecutionRunInitializeGitResponsePayload>
+  | ExecutionRunIpcFailure<typeof executionRunIpcChannels.initializeGit>
+  | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.compileFleetPlan, ExecutionRunFleetCompileResponsePayload>
+  | ExecutionRunIpcFailure<typeof executionRunIpcChannels.compileFleetPlan>
+  | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.parseFleetPlan, ExecutionRunFleetParseSpecResponsePayload>
+  | ExecutionRunIpcFailure<typeof executionRunIpcChannels.parseFleetPlan>
   | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.startNode, ExecutionRunNodeCommandResponsePayload>
   | ExecutionRunIpcFailure<typeof executionRunIpcChannels.startNode>
   | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.followUpNode, ExecutionRunNodeCommandResponsePayload>
@@ -383,6 +489,30 @@ export interface ExecutionRunPreloadApi {
   ): Promise<
     | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.listRuns, { readonly runs: readonly ExecutionRun[] }>
     | ExecutionRunIpcFailure<typeof executionRunIpcChannels.listRuns>
+  >;
+  previewGitInit(
+    payload: ExecutionRunPreviewGitInitRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.previewGitInit, ExecutionRunPreviewGitInitResponsePayload>
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.previewGitInit>
+  >;
+  initializeGit(
+    payload: ExecutionRunInitializeGitRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.initializeGit, ExecutionRunInitializeGitResponsePayload>
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.initializeGit>
+  >;
+  compileFleetPlan(
+    payload: ExecutionRunFleetCompileRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.compileFleetPlan, ExecutionRunFleetCompileResponsePayload>
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.compileFleetPlan>
+  >;
+  parseFleetPlan(
+    payload: ExecutionRunFleetParseSpecRequestPayload
+  ): Promise<
+    | ExecutionRunIpcSuccess<typeof executionRunIpcChannels.parseFleetPlan, ExecutionRunFleetParseSpecResponsePayload>
+    | ExecutionRunIpcFailure<typeof executionRunIpcChannels.parseFleetPlan>
   >;
   startNode(
     payload: ExecutionRunNodeCommandRequestPayload

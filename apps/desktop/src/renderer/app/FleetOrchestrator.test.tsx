@@ -7,19 +7,10 @@ import {
   resolveFleetTargetStarId
 } from "./FleetOrchestrator";
 
-function stubFleetApi(overrides: Record<string, unknown> = {}): void {
-  const fleet = {
-    compile: vi.fn(),
-    parseSpec: vi.fn(),
-    start: vi.fn(),
-    list: vi.fn(),
-    get: vi.fn(),
-    abortLane: vi.fn(),
-    abortRun: vi.fn(),
-    onEvent: vi.fn(() => () => {}),
-    ...overrides
-  };
+function stubExecutionRunApi(overrides: Record<string, unknown> = {}): void {
   const executionRun = {
+    compileFleetPlan: vi.fn(),
+    parseFleetPlan: vi.fn(),
     createFleetRunFromPlan: vi.fn(),
     createRun: vi.fn(),
     createSingleRun: vi.fn(),
@@ -33,53 +24,50 @@ function stubFleetApi(overrides: Record<string, unknown> = {}): void {
     abortNode: vi.fn(),
     abortRun: vi.fn(),
     inspectAudit: vi.fn(),
-    onEvent: vi.fn(() => () => {})
+    onEvent: vi.fn(() => () => {}),
+    ...overrides
   };
-  // Bypass strict Window typing — we only need the fleet API to satisfy
-  // FleetOrchestrator's `window.andromeda?.fleet` access during render.
   (globalThis as { window?: unknown }).window = {
-    andromeda: { fleet, executionRun }
+    andromeda: { executionRun }
   };
 }
 
-function clearFleetApi(): void {
+function clearExecutionRunApi(): void {
   delete (globalThis as { window?: unknown }).window;
 }
 
 describe("FleetOrchestrator", () => {
   beforeEach(() => {
-    stubFleetApi();
+    stubExecutionRunApi();
   });
 
-  it("renders the input mode with prose textarea + file upload + compile button", () => {
+  it("renders the input mode with prose textarea, file upload, target picker, and compile button", () => {
     const html = renderToStaticMarkup(
       <FleetOrchestrator
         catalog={[]}
+        catalogRoot="C:/projects"
         composerStarId={null}
         onLaunched={() => {}}
       />
     );
 
-    expect(html).toContain("Fleet Orchestrator");
+    expect(html).toContain("Fleet deployment");
     expect(html).toContain("Describe the project");
     expect(html).toContain("Or upload a plan markdown");
     expect(html).toContain("data-testid=\"fleet-orchestrator-prose\"");
     expect(html).toContain("data-testid=\"fleet-orchestrator-compile\"");
-    // Default target = home
     expect(html).toContain("Home base");
-    // newProject radio exists but is disabled (attribute order may vary)
     expect(html).toContain("value=\"newProject\"");
-    expect(html).toContain("disabled");
   });
 
-  it("renders an unavailable card when window.andromeda.fleet is missing", () => {
-    clearFleetApi();
+  it("renders an unavailable card when ExecutionRun fleet planning is missing", () => {
+    clearExecutionRunApi();
 
     const html = renderToStaticMarkup(
       <FleetOrchestrator catalog={[]} composerStarId={null} onLaunched={() => {}} />
     );
 
-    expect(html).toContain("Fleet Orchestrator unavailable");
+    expect(html).toContain("Fleet deployment unavailable");
     expect(html).toContain("preload bundle");
   });
 
@@ -135,10 +123,39 @@ describe("FleetOrchestrator", () => {
     });
   });
 
-  it("resolves native fleet targets for home and project launches", () => {
+  it("omits targetStarId for new project launches so main provisions the project", () => {
+    expect(
+      buildExecutionRunFleetLaunchPayload({
+        title: "New project fleet",
+        target: { kind: "newProject", name: "nova", repoLocation: "C:/projects" },
+        specPath: "C:/repo/.claude/fleets/compile.md",
+        lanes: [
+          {
+            id: "A",
+            title: "Foundation",
+            dependsOn: [],
+            softDeps: [],
+            ownedPaths: ["packages/runtime"],
+            agentBrief: "Build the foundation.",
+            rawScope: "Runtime scope",
+            sourceLine: 3
+          }
+        ],
+        waves: [{ index: 0, laneIds: ["A"] }]
+      })
+    ).not.toHaveProperty("targetStarId");
+  });
+
+  it("resolves native fleet targets for home, project, and new-project launches", () => {
     expect(resolveFleetTargetStarId({ kind: "home" }, null)).toBe("andromeda-home");
     expect(resolveFleetTargetStarId({ kind: "project", starId: "project-1" }, null)).toBe(
       "project-1"
     );
+    expect(
+      resolveFleetTargetStarId(
+        { kind: "newProject", name: "nova", repoLocation: "C:/projects" },
+        "project-1"
+      )
+    ).toBeUndefined();
   });
 });

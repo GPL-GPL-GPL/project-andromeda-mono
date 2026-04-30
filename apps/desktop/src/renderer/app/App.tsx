@@ -8,7 +8,11 @@ import {
   type ReactElement
 } from "react";
 
-import { DefaultGalaxyScene, type GalaxyScene, type StarLabelPosition } from "@andromeda/renderer";
+import {
+  DefaultGalaxyScene,
+  type GalaxyScene,
+  type StarLabelPosition
+} from "@andromeda/renderer";
 import {
   DefaultWebgl2SupportProbe,
   Webgl2DiagnosticScreen,
@@ -18,6 +22,7 @@ import {
 import { ObservatoryShell, type ObservatoryDataset } from "@andromeda/usage/views";
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
 import type {
+  ProjectActivitySummary,
   ProjectCatalogEntry,
   ProjectLifecycleState,
   ProjectStar
@@ -36,11 +41,8 @@ import {
   type LayoutSettings
 } from "./layoutSettings";
 import { Onboarding, type OnboardingProps } from "./Onboarding";
-import {
-  DEFAULT_OPERATIONS_WORKSPACE_VIEW,
-  OperationsWorkspace,
-  type OperationsWorkspaceView
-} from "./OperationsWorkspace";
+import { OperationsWorkspace } from "./OperationsWorkspace";
+import { ProjectViewHost } from "./ProjectViewHost";
 import { TermTooltip } from "./TermTooltip";
 import { toProjectStar } from "./toProjectStar";
 
@@ -97,6 +99,7 @@ function buildLoadingStyle(): CSSProperties {
 
 function buildShellStyle(): CSSProperties {
   return {
+    position: "relative",
     backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
     color: readDesignTokenValue("appChrome.textPrimary"),
     // height (not minHeight) + overflow: hidden locks the shell to the
@@ -231,6 +234,17 @@ function buildCanvasContainerStyle(): CSSProperties {
     minWidth: 0,
     overflow: "hidden",
     backgroundColor: readDesignTokenValue("appChrome.shellSurface")
+  };
+}
+
+function buildCanvasTransitionStyle(active: boolean): CSSProperties {
+  if (!active) {
+    return {};
+  }
+  return {
+    filter: "blur(6px)",
+    transform: "scale(1.015)",
+    transition: "filter 260ms ease, transform 260ms ease"
   };
 }
 
@@ -565,6 +579,130 @@ function buildPlaceholderStyle(): CSSProperties {
   };
 }
 
+function buildGalaxyLabelStyle(label: StarLabelPosition): CSSProperties {
+  return {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    transform: `translate3d(${label.screenX}px, ${label.screenY}px, 0) translate(-50%, -100%)`,
+    fontFamily: MONO_FONT_STACK,
+    fontSize: "0.72rem",
+    fontWeight: 500,
+    letterSpacing: "0.18em",
+    textTransform: "uppercase",
+    color: readDesignTokenValue("appChrome.focusRing"),
+    textShadow: `0 0 6px ${readDesignTokenValue("appChrome.shellSurface")}`,
+    whiteSpace: "nowrap",
+    paddingBottom: "6px",
+    willChange: "transform",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: "3px"
+  };
+}
+
+function buildGalaxyActivityChipStyle(summary: ProjectActivitySummary): CSSProperties {
+  const color = summary.signal === "blocked"
+    ? readDesignTokenValue("safetyStates.denied")
+    : summary.signal === "attention"
+      ? readDesignTokenValue("safetyStates.approvalRequired")
+      : readDesignTokenValue("activitySignals.fairyParticle");
+  return {
+    minHeight: "18px",
+    paddingLeft: "6px",
+    paddingRight: "6px",
+    borderRadius: "4px",
+    border: `1px solid ${color}`,
+    backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+    color,
+    fontSize: "0.58rem",
+    letterSpacing: "0.08em",
+    textTransform: "uppercase",
+    boxShadow: `0 0 10px ${readDesignTokenValue("activitySignals.projectCloud")}`
+  };
+}
+
+function buildTransitionOverlayStyle(): CSSProperties {
+  return {
+    position: "absolute",
+    inset: 0,
+    zIndex: 20,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+    pointerEvents: "none",
+    backgroundColor: readDesignTokenValue("appChrome.shellSurface"),
+    opacity: 0.88,
+    backdropFilter: "blur(10px)",
+    animation: "andromedaProjectWarpFade 260ms ease-out both"
+  };
+}
+
+function buildWarpStreakStyle(index: number): CSSProperties {
+  const width = 18 + index * 12;
+  const rotate = -34 + index * 14;
+  return {
+    position: "absolute",
+    left: `${12 + index * 11}%`,
+    top: `${18 + (index % 5) * 13}%`,
+    width: `${width}%`,
+    height: "2px",
+    borderRadius: "999px",
+    backgroundColor: readDesignTokenValue("activitySignals.transitionWarp"),
+    boxShadow: `0 0 18px ${readDesignTokenValue("activitySignals.fairyParticle")}`,
+    opacity: 0.34 + (index % 4) * 0.1,
+    transform: `rotate(${rotate}deg)`,
+    animation: "andromedaProjectWarpStreak 260ms ease-out both"
+  };
+}
+
+function buildWarpCoreStyle(): CSSProperties {
+  return {
+    width: "116px",
+    aspectRatio: "1",
+    borderRadius: "50%",
+    border: `1px solid ${readDesignTokenValue("activitySignals.transitionWarp")}`,
+    backgroundColor: readDesignTokenValue("appChrome.controlSurface"),
+    boxShadow: `0 0 46px ${readDesignTokenValue("activitySignals.projectCloud")}`,
+    animation: "andromedaProjectWarpCore 260ms ease-out both"
+  };
+}
+
+function ProjectTransitionOverlay(): ReactElement {
+  return (
+    <div
+      data-component="andromeda-project-transition-overlay"
+      aria-hidden="true"
+      style={buildTransitionOverlayStyle()}
+    >
+      <style>
+        {`
+          @keyframes andromedaProjectWarpFade {
+            0% { opacity: 0; }
+            45% { opacity: 0.92; }
+            100% { opacity: 0; }
+          }
+          @keyframes andromedaProjectWarpStreak {
+            0% { translate: -18% 0; scale: 0.2 1; }
+            100% { translate: 18% 0; scale: 1.2 1; }
+          }
+          @keyframes andromedaProjectWarpCore {
+            0% { transform: scale(0.62); opacity: 0; }
+            50% { opacity: 1; }
+            100% { transform: scale(1.42); opacity: 0; }
+          }
+        `}
+      </style>
+      {Array.from({ length: 9 }).map((_, index) => (
+        <span key={index} style={buildWarpStreakStyle(index)} />
+      ))}
+      <span style={buildWarpCoreStyle()} />
+    </div>
+  );
+}
+
 interface MainShellProps {
   readonly catalogRoot: string;
   readonly usageIntervalMs: number;
@@ -665,6 +803,46 @@ export function renderFirstRunPhase(input: FirstRunPhaseInput): ReactElement {
 }
 
 type SidebarTab = "catalog" | "operations" | "observatory";
+export type ShellViewMode = "galaxy" | "project";
+
+export interface RendererModeState {
+  readonly mode: ShellViewMode;
+  readonly selectedProjectId: string | null;
+  readonly transitionProjectId: string | null;
+}
+
+export function beginProjectModeTransition(projectId: string): RendererModeState {
+  return {
+    mode: "galaxy",
+    selectedProjectId: projectId,
+    transitionProjectId: projectId
+  };
+}
+
+export function completeProjectModeTransition(
+  state: RendererModeState
+): RendererModeState {
+  if (state.selectedProjectId === null) {
+    return {
+      mode: "galaxy",
+      selectedProjectId: null,
+      transitionProjectId: null
+    };
+  }
+  return {
+    mode: "project",
+    selectedProjectId: state.selectedProjectId,
+    transitionProjectId: null
+  };
+}
+
+export function returnToGalaxyMode(state: RendererModeState): RendererModeState {
+  return {
+    mode: "galaxy",
+    selectedProjectId: state.selectedProjectId,
+    transitionProjectId: null
+  };
+}
 
 function MainShell(props: MainShellProps): ReactElement {
   const { catalogRoot, usageIntervalMs, sceneFactory } = props;
@@ -677,11 +855,14 @@ function MainShell(props: MainShellProps): ReactElement {
   const [dataset, setDataset] = useState<ObservatoryDataset>(initialDataset);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SidebarTab>("catalog");
-  const [operationsView, setOperationsView] = useState<OperationsWorkspaceView>(
-    DEFAULT_OPERATIONS_WORKSPACE_VIEW
-  );
+  const [viewMode, setViewMode] = useState<ShellViewMode>("galaxy");
   const [showDormantProjects, setShowDormantProjects] = useState<boolean>(false);
   const [composerStarId, setComposerStarId] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [transitionProjectId, setTransitionProjectId] = useState<string | null>(null);
+  const transitionTimeoutRef = useRef<number | null>(null);
+  const [projectActivitySummaries, setProjectActivitySummaries] =
+    useState<readonly ProjectActivitySummary[]>([]);
   const [starLabels, setStarLabels] = useState<readonly StarLabelPosition[]>([]);
   const [layoutSettings, setLayoutSettings] = useState<LayoutSettings>(() => loadLayoutSettings());
   const labelsRafRef = useRef<number | null>(null);
@@ -689,8 +870,38 @@ function MainShell(props: MainShellProps): ReactElement {
   const layoutSettingsRef = useRef<LayoutSettings>(layoutSettings);
   layoutSettingsRef.current = layoutSettings;
 
-  // Mount the galaxy scene exactly once; clean up on unmount.
   useEffect(() => {
+    return () => {
+      if (transitionTimeoutRef.current !== null) {
+        window.clearTimeout(transitionTimeoutRef.current);
+        transitionTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  const beginProjectTransition = useCallback((projectId: string): void => {
+    const pendingMode = beginProjectModeTransition(projectId);
+    setComposerStarId(projectId);
+    setViewMode(pendingMode.mode);
+    setSelectedProjectId(pendingMode.selectedProjectId);
+    setTransitionProjectId(pendingMode.transitionProjectId);
+    if (transitionTimeoutRef.current !== null) {
+      window.clearTimeout(transitionTimeoutRef.current);
+    }
+    transitionTimeoutRef.current = window.setTimeout(() => {
+      const projectMode = completeProjectModeTransition(pendingMode);
+      setViewMode(projectMode.mode);
+      setSelectedProjectId(projectMode.selectedProjectId);
+      setTransitionProjectId(projectMode.transitionProjectId);
+      transitionTimeoutRef.current = null;
+    }, 260);
+  }, []);
+
+  // Mount the galaxy scene while the global view is active.
+  useEffect(() => {
+    if (viewMode !== "galaxy") {
+      return;
+    }
     const canvas = canvasRef.current;
     if (canvas === null) {
       return;
@@ -705,18 +916,15 @@ function MainShell(props: MainShellProps): ReactElement {
         canvasId: GALAXY_CANVAS_ID,
         onStarClick: (starId: string) => {
           if (isMountedRef.current) {
-            setComposerStarId(starId);
-            setOperationsView("missions");
-            setActiveTab("operations");
+            beginProjectTransition(starId);
           }
         },
         onHomeClick: () => {
-          // Home anchor opens the default operations run view. Composer star
-          // id is cleared because the run workspace governs both single-agent
-          // missions and fleet waves.
+          // Home anchor opens Mission Control. Composer star id is cleared
+          // because the run workspace governs both single-agent missions and
+          // fleet waves.
           if (isMountedRef.current) {
             setComposerStarId(null);
-            setOperationsView(DEFAULT_OPERATIONS_WORKSPACE_VIEW);
             setActiveTab("operations");
           }
         },
@@ -764,7 +972,7 @@ function MainShell(props: MainShellProps): ReactElement {
       });
       sceneRef.current = null;
     };
-  }, [sceneFactory]);
+  }, [beginProjectTransition, sceneFactory, viewMode]);
 
   // Layout settings change → persist + push decoration settings to scene +
   // recompute every star's position/radius using the new size + ring-distance
@@ -814,7 +1022,7 @@ function MainShell(props: MainShellProps): ReactElement {
     scene.setStars(galaxyStars);
     // TODO(phase 7): scene.setCatalogEntries(...) for dormant outer-ring
     // markers once the GalaxyScene contract exposes that hook.
-  }, [stars]);
+  }, [stars, viewMode]);
 
   // Selection halo follows composerStarId — the same source-of-truth the
   // mission composer uses. Click a star or pick a catalog row, the halo
@@ -822,7 +1030,7 @@ function MainShell(props: MainShellProps): ReactElement {
   // effect re-runs when stars change to handle dormant->selected promotions.
   useEffect(() => {
     sceneRef.current?.setSelectedStarId(composerStarId);
-  }, [composerStarId, stars]);
+  }, [composerStarId, stars, viewMode]);
 
   // Periodically refresh the catalog so dormant -> selected lifecycle changes
   // (e.g. mission auto-promotion) flow back into the galaxy view without a
@@ -844,48 +1052,29 @@ function MainShell(props: MainShellProps): ReactElement {
     };
   }, []);
 
-  // Periodically refresh observatory rollups.
-  // Active-mission poll for the galaxy scene. Lives at App scope (not
-  // MissionsTab) so the scene receives ship-spawn signals regardless of
-  // which side-panel tab is currently open. Fleet-spawned missions only
-  // appear in MissionsTab as "other missions" — without this poll, the
-  // galaxy would never see them when the user is on the fleets tab.
+  // Periodically refresh the lightweight project activity projection used by
+  // the galaxy. The detailed agent models stay in the project observatory.
   useEffect(() => {
     let active = true;
-    const ACTIVE_MISSION_POLL_MS = 3000;
-    const refreshActiveMissions = async (): Promise<void> => {
-      if (typeof window.andromeda.mission.list !== "function") return;
-      const response = await window.andromeda.mission.list({});
+    const ACTIVITY_POLL_MS = 3000;
+    const refreshProjectActivity = async (): Promise<void> => {
+      const response = await window.andromeda.executionActivity.listProjectSummaries({});
       if (!active) return;
       if (!response.ok) return;
-      const live = response.data.missions.flatMap((mission) =>
-        mission.status === "running" ||
-        mission.status === "planned" ||
-        mission.status === "awaiting"
-          ? [
-              {
-                missionId: mission.id,
-                targetStarId: mission.targetStarId,
-                runtime: mission.runtime,
-                ...(mission.fleetRunId !== undefined
-                  ? { fleetRunId: mission.fleetRunId }
-                  : {})
-              }
-            ]
-          : []
-      );
-      sceneRef.current?.setActiveMissions(live);
+      setProjectActivitySummaries(response.data.summaries);
+      sceneRef.current?.setActiveMissions([]);
     };
-    void refreshActiveMissions();
+    void refreshProjectActivity();
     const handle = window.setInterval(() => {
-      void refreshActiveMissions();
-    }, ACTIVE_MISSION_POLL_MS);
+      void refreshProjectActivity();
+    }, ACTIVITY_POLL_MS);
     return () => {
       active = false;
       window.clearInterval(handle);
     };
   }, []);
 
+  // Periodically refresh observatory rollups.
   useEffect(() => {
     let active = true;
     const refreshUsage = async (): Promise<void> => {
@@ -974,6 +1163,21 @@ function MainShell(props: MainShellProps): ReactElement {
     setErrorMessage(null);
   }, []);
 
+  const handleBackToGalaxy = useCallback((): void => {
+    if (transitionTimeoutRef.current !== null) {
+      window.clearTimeout(transitionTimeoutRef.current);
+      transitionTimeoutRef.current = null;
+    }
+    const galaxyMode = returnToGalaxyMode({
+      mode: viewMode,
+      selectedProjectId,
+      transitionProjectId
+    });
+    setViewMode(galaxyMode.mode);
+    setSelectedProjectId(galaxyMode.selectedProjectId);
+    setTransitionProjectId(galaxyMode.transitionProjectId);
+  }, [selectedProjectId, transitionProjectId, viewMode]);
+
   const banner = errorMessage !== null
     ? (
       <div
@@ -988,6 +1192,11 @@ function MainShell(props: MainShellProps): ReactElement {
     : null;
 
   const catalogSections = buildCatalogProjectSections(stars, showDormantProjects);
+  const activityByProjectId = useMemo(
+    () => new Map(projectActivitySummaries.map((summary) => [summary.projectId, summary])),
+    [projectActivitySummaries]
+  );
+  const transitionActive = transitionProjectId !== null;
   const selectedCount = catalogSections.activeStars.length;
   const dormantCount = catalogSections.dormantStars.length;
   const projectCount = stars.length;
@@ -1040,8 +1249,22 @@ function MainShell(props: MainShellProps): ReactElement {
         </div>
       </header>
       {banner}
+      {viewMode === "project" && selectedProjectId !== null ? (
+        <ProjectViewHost
+          projectId={selectedProjectId}
+          projectStars={stars}
+          layoutMode="full"
+          onBack={handleBackToGalaxy}
+        />
+      ) : (
       <div data-component="andromeda-main-grid" style={buildMainGridStyle()}>
-        <div data-component="andromeda-galaxy-container" style={buildCanvasContainerStyle()}>
+        <div
+          data-component="andromeda-galaxy-container"
+          style={{
+            ...buildCanvasContainerStyle(),
+            ...buildCanvasTransitionStyle(transitionActive)
+          }}
+        >
           <LayoutAdjusterPanel
             settings={layoutSettings}
             onChange={setLayoutSettings}
@@ -1069,28 +1292,19 @@ function MainShell(props: MainShellProps): ReactElement {
               if (!label.visible) {
                 return null;
               }
+              const activity = activityByProjectId.get(label.starId);
               return (
                 <div
                   key={label.starId}
                   data-star-label-id={label.starId}
-                  style={{
-                    position: "absolute",
-                    left: 0,
-                    top: 0,
-                    transform: `translate3d(${label.screenX}px, ${label.screenY}px, 0) translate(-50%, -100%)`,
-                    fontFamily: MONO_FONT_STACK,
-                    fontSize: "0.72rem",
-                    fontWeight: 500,
-                    letterSpacing: "0.18em",
-                    textTransform: "uppercase",
-                    color: readDesignTokenValue("appChrome.focusRing"),
-                    textShadow: `0 0 6px ${readDesignTokenValue("appChrome.shellSurface")}`,
-                    whiteSpace: "nowrap",
-                    paddingBottom: "6px",
-                    willChange: "transform"
-                  }}
+                  style={buildGalaxyLabelStyle(label)}
                 >
-                  {label.name}
+                  <span>{label.name}</span>
+                  {activity !== undefined && activity.activeNodeCount > 0 ? (
+                    <span style={buildGalaxyActivityChipStyle(activity)}>
+                      {activity.activeNodeCount} active
+                    </span>
+                  ) : null}
                 </div>
               );
             })}
@@ -1233,33 +1447,7 @@ function MainShell(props: MainShellProps): ReactElement {
               <OperationsWorkspace
                 composerStarId={composerStarId}
                 stars={stars}
-                view={operationsView}
-                onViewChange={setOperationsView}
-                onMissionsChanged={(missions) => {
-                  // Active = running, planned, or awaiting. The new awaiting
-                  // state is reached when an SDK-backed agent finishes a turn
-                  // and parks at its planet for follow-ups; the ship stays
-                  // orbiting until the user clicks Complete (which transitions
-                  // the mission to a terminal state and removes it from this
-                  // active set).
-                  const active = missions.flatMap((mission) =>
-                    mission.status === "running" ||
-                    mission.status === "planned" ||
-                    mission.status === "awaiting"
-                      ? [
-                          {
-                            missionId: mission.id,
-                            targetStarId: mission.targetStarId,
-                            runtime: mission.runtime,
-                            ...(mission.fleetRunId !== undefined
-                              ? { fleetRunId: mission.fleetRunId }
-                              : {})
-                          }
-                        ]
-                      : []
-                  );
-                  sceneRef.current?.setActiveMissions(active);
-                }}
+                catalogRoot={catalogRoot}
               />
             </div>
           ) : null}
@@ -1270,6 +1458,8 @@ function MainShell(props: MainShellProps): ReactElement {
           ) : null}
         </aside>
       </div>
+      )}
+      {transitionActive ? <ProjectTransitionOverlay /> : null}
       <footer data-component="andromeda-footer" style={buildFooterStyle()}>
         <span data-component="andromeda-footer-status">
           {projectCount > 0 ? "scene · live" : "scene · idle"}

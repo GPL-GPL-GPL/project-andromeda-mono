@@ -19,7 +19,6 @@ import {
   ExecutionRunProjectPathResolver,
   FilesystemWorktreeManager,
   FleetCompiler,
-  FleetRunner,
   InMemoryRuntimeRegistry,
   LedgerTelemetryProjectionService,
   LedgerMissionAuditLog,
@@ -51,10 +50,9 @@ import {
 import { AppEnvironmentIpc } from "./app/appEnvironmentIpc";
 import { isDevelopmentMode, MainWindowFactory } from "./app/createMainWindow";
 import { installApplicationMenu } from "./app/devMenu";
+import { ExecutionActivityIpc } from "./app/executionActivityIpc";
 import { ExecutionRunIpc } from "./app/executionRunIpc";
 import { RuntimeRegistryExecutionNodeSessionPort } from "./app/executionRunSessionPort";
-import { FleetIpc } from "./app/fleetIpc";
-import { MissionIpc } from "./app/missionIpc";
 import { UsageIpc } from "./app/usageIpc";
 import {
   UsageAuditReconciler,
@@ -87,19 +85,6 @@ class AndromedaElectronApplication {
   private memoryVectorStore: SqlJsVectorStore | null = null;
   private retentionSweepTimer: ReturnType<typeof setInterval> | null = null;
   private shutdownHookRegistered = false;
-  /**
-   * MissionIpc is constructed during `bootstrapServices`, before the main
-   * window exists. We capture the instance here so that once the window is
-   * created we can inject the BrowserWindow ref for `mission:event` push
-   * broadcasts (skills strip live updates).
-   */
-  private missionIpc: MissionIpc | null = null;
-  /**
-   * FleetIpc, like MissionIpc, needs the BrowserWindow ref injected
-   * post-window-creation so its `fleet:event` push broadcasts can reach
-   * the renderer's FleetsTab.
-   */
-  private fleetIpc: FleetIpc | null = null;
 
   public async start(): Promise<void> {
     app.setName(andromedaAppDataPolicy.rootDirectoryName);
@@ -136,21 +121,9 @@ class AndromedaElectronApplication {
   ): Promise<void> {
     const mainWindow = await mainWindowFactory.create();
     this.mainWindow = mainWindow;
-    if (this.missionIpc !== null) {
-      this.missionIpc.setMainWindow(mainWindow);
-    }
-    if (this.fleetIpc !== null) {
-      this.fleetIpc.setMainWindow(mainWindow);
-    }
     mainWindow.on("closed", () => {
       if (this.mainWindow === mainWindow) {
         this.mainWindow = null;
-      }
-      if (this.missionIpc !== null) {
-        this.missionIpc.setMainWindow(null);
-      }
-      if (this.fleetIpc !== null) {
-        this.fleetIpc.setMainWindow(null);
       }
     });
   }
@@ -168,8 +141,9 @@ class AndromedaElectronApplication {
     const eventLedger = createEventLedger(handle.db);
 
     // ---- Catalog (Phase 1) -------------------------------------------------
+    const projectScanner = createProjectScanner();
     const refreshService = createCatalogRefreshService({
-      scanner: createProjectScanner(),
+      scanner: projectScanner,
       catalogRepository,
       scanRepository
     });
@@ -211,6 +185,11 @@ class AndromedaElectronApplication {
     const executionRunService = new ExecutionRunService({ store: executionRunStore });
     const runtimeRegistry = new InMemoryRuntimeRegistry();
     runtimeRegistry.register(new AndromedaAgentAdapter({ usageRecorder }));
+    // process.cwd() is unreliable in the Electron main bundle; walk up from
+    // __dirname looking for .git instead to anchor fleet spec compilation.
+    const repoRoot = findRepoRoot(__dirname) ?? process.cwd();
+    const fleetCompiler = new FleetCompiler({ repoRoot });
+    new ExecutionActivityIpc({ executionRunService }).register();
     new ExecutionRunIpc({
       executionRunService,
       auditLog,
@@ -220,68 +199,16 @@ class AndromedaElectronApplication {
         nodeSessions: new RuntimeRegistryExecutionNodeSessionPort({ runtimeRegistry })
       }),
       worktreeManager,
-      worktreeMerger: worktreeManager
+      worktreeMerger: worktreeManager,
+      catalogRepository,
+      projectScanner,
+      gitInitializer: worktreeManager,
+      fleetCompiler,
+      persistDatabase: () => handle.persist()
     }).register();
 
-    const missionIpc = new MissionIpc({
-      missionStore,
-      runtimeRegistry,
-      worktreeManager,
-      projectPathResolver,
-      auditLog,
-      catalogRepository,
-      persistDatabase: () => handle.persist(),
-      // mainWindow is wired in after `createMainWindow` returns. Until then
-      // broadcasts no-op (the renderer hasn't subscribed yet anyway).
-      mainWindow: null
-    });
-    missionIpc.register();
-    this.missionIpc = missionIpc;
-
-    // ---- Fleet runtime (multi-mission orchestration) ----------------------
-    // process.cwd() is unreliable in the Electron main bundle (npm workspace
-    // launch puts it at apps/desktop, not the monorepo root). Walk up from
-    // __dirname looking for .git instead — that's the actual repo root.
-    const repoRoot = findRepoRoot(__dirname) ?? process.cwd();
-    // Lane worktrees MUST live OUTSIDE repoRoot. If nested inside, git's
-    // path-walk-up resolution from a lane's cwd silently targets the parent
-    // repo (commitTurn captures parent's untracked files, lands them on
-    // parent's HEAD = the integration branch, agent's intended files
-    // never get committed to the lane branch). Bug found 2026-04-28 smoke.
-    // Mirrors FilesystemWorktreeManager.computeWorktreeRoot's sibling-of-
-    // projects pattern.
-    const fleetWorktreeRoot = path.join(
-      path.dirname(repoRoot),
-      "..",
-      "andromeda-worktrees",
-      path.basename(repoRoot),
-      "fleet"
-    );
-    console.log(
-      `andromedaMain: fleet repoRoot=${repoRoot} worktreeRoot=${fleetWorktreeRoot}`
-    );
+    // ---- Legacy fleet persistence (migration/recovery only) ---------------
     const fleetStore = new SqlJsFleetStore(handle.db, () => handle.persist());
-    const fleetRunner = new FleetRunner({
-      missionStore,
-      auditLog,
-      fleetStore,
-      worktreeManager,
-      runtimeRegistry,
-      repoRoot,
-      worktreeRoot: fleetWorktreeRoot
-    });
-    const fleetCompiler = new FleetCompiler({
-      repoRoot
-    });
-    const fleetIpc = new FleetIpc({
-      fleetRunner,
-      fleetStore,
-      missionStore,
-      fleetCompiler,
-      mainWindow: null
-    });
-    fleetIpc.register();
-    this.fleetIpc = fleetIpc;
 
     // ---- Phase 7: crash recovery (sub-task 107) ----------------------------
     // Detect missions left in `running`/`planned` from a previous app

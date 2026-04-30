@@ -95,8 +95,64 @@ export interface ProjectStar {
  */
 export type WorkerRuntime = "andromeda-agent";
 export type WorkerProvider = "anthropic";
+export type ModelProvider = WorkerProvider | "openai" | "local" | "custom";
 export type WorkerRole = "architect" | "implementer" | "reviewer" | "researcher" | "operator";
 export type WorkerStatus = "idle" | "planning" | "running" | "blocked" | "stopped" | "complete";
+
+export interface ModelCapabilityProfile {
+  readonly contextWindowTokens: number | null;
+  readonly supportsToolUse: boolean;
+  readonly supportsVision: boolean;
+  readonly supportsReasoningTokens: boolean;
+}
+
+export interface ModelPricingMetadata {
+  readonly inputUsdPerMillionTokens: number | null;
+  readonly outputUsdPerMillionTokens: number | null;
+  readonly cacheReadUsdPerMillionTokens: number | null;
+  readonly cacheWriteUsdPerMillionTokens: number | null;
+}
+
+export interface ModelIdentity {
+  readonly id: string;
+  readonly provider: ModelProvider;
+  readonly displayName: string;
+  readonly family: string;
+  readonly version: string | null;
+  readonly capabilities: ModelCapabilityProfile;
+  readonly pricing: ModelPricingMetadata | null;
+}
+
+export type ModelRoutingPolicy = "fixed" | "provider-default" | "fallback";
+
+export interface ModelSelection {
+  readonly requested: ModelIdentity;
+  readonly effective?: ModelIdentity;
+  readonly routingPolicy: ModelRoutingPolicy;
+  readonly fallbackModelIds: readonly string[];
+}
+
+export const DEFAULT_ANTHROPIC_MODEL: ModelIdentity = {
+  id: "claude-sonnet-4-6",
+  provider: "anthropic",
+  displayName: "Claude Sonnet 4.6",
+  family: "claude-sonnet",
+  version: "4.6",
+  capabilities: {
+    contextWindowTokens: null,
+    supportsToolUse: true,
+    supportsVision: false,
+    supportsReasoningTokens: false
+  },
+  pricing: null
+};
+
+export const DEFAULT_MODEL_SELECTION: ModelSelection = {
+  requested: DEFAULT_ANTHROPIC_MODEL,
+  effective: DEFAULT_ANTHROPIC_MODEL,
+  routingPolicy: "fixed",
+  fallbackModelIds: []
+};
 
 export interface WorkerUnit {
   readonly id: string;
@@ -135,6 +191,7 @@ export interface Mission {
   readonly prompt: string;
   readonly runtime: WorkerRuntime;
   readonly role: WorkerRole;
+  readonly modelSelection?: ModelSelection;
   readonly sandboxMode: "read-only" | "workspace-write" | "danger-full-access";
   readonly worktreePath: string | null;
   readonly status: MissionStatus;
@@ -329,6 +386,7 @@ export interface ExecutionRunNode {
   readonly prompt: string;
   readonly runtime: WorkerRuntime;
   readonly role: WorkerRole;
+  readonly modelSelection: ModelSelection;
   readonly sandboxMode: Mission["sandboxMode"];
   readonly worktreePath: string | null;
   readonly waveIndex: number | null;
@@ -356,12 +414,49 @@ export interface ExecutionRunNodeCreateInput {
   readonly prompt: string;
   readonly runtime: WorkerRuntime;
   readonly role: WorkerRole;
+  readonly modelSelection?: ModelSelection;
   readonly sandboxMode: Mission["sandboxMode"];
   readonly worktreePath: string | null;
   readonly waveIndex: number | null;
   readonly laneId: string | null;
   readonly dependsOnNodeIds: readonly string[];
   readonly legacyMissionId?: string;
+}
+
+export type ProjectActivitySignal = "idle" | "active" | "attention" | "blocked";
+
+export interface ProjectModelActivity {
+  readonly provider: ModelProvider;
+  readonly modelId: string;
+  readonly displayName: string;
+  readonly activeNodeCount: number;
+  readonly totalNodeCount: number;
+}
+
+export interface ProjectActivitySummary {
+  readonly projectId: string;
+  readonly activeRunCount: number;
+  readonly totalRunCount: number;
+  readonly activeNodeCount: number;
+  readonly totalNodeCount: number;
+  readonly blockedNodeCount: number;
+  readonly awaitingNodeCount: number;
+  readonly reviewingNodeCount: number;
+  readonly terminalNodeCount: number;
+  readonly modelBreakdown: readonly ProjectModelActivity[];
+  readonly signal: ProjectActivitySignal;
+  readonly updatedAt: string;
+}
+
+export interface ProjectExecutionRunActivity {
+  readonly run: ExecutionRun;
+  readonly nodes: readonly ExecutionRunNode[];
+}
+
+export interface ProjectExecutionActivity {
+  readonly projectId: string;
+  readonly summary: ProjectActivitySummary;
+  readonly runs: readonly ProjectExecutionRunActivity[];
 }
 
 export interface TelemetryCorrelation {

@@ -1,9 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ExecutionRunService,
   InMemoryExecutionRunStore,
   InMemoryMissionAuditLog,
+  type GitInitializer,
+  type InitializeAsGitRepositoryInput,
+  type InitializeAsGitRepositoryResult,
+  type PreviewGitInitInput,
+  type PreviewGitInitResult,
   type AbortExecutionNodeSessionCommand,
   type AbortExecutionRunSessionCommand,
   type CompleteExecutionNodeSessionCommand,
@@ -15,10 +24,14 @@ import {
   type WorktreeMerger
 } from "@andromeda/runtime";
 import { executionRunNodeWorktreeKey } from "@andromeda/runtime";
+import type { ProjectScanner, ScannerOptions } from "@andromeda/catalog";
+import type { CatalogListOptions, CatalogRepository } from "@andromeda/shared/db";
 import type {
   ExecutionRunCreateInput,
   ExecutionRunKind,
-  MissionAuditEntry
+  MissionAuditEntry,
+  ProjectCatalogEntry,
+  ProjectLifecycleState
 } from "@andromeda/shared/domain/types";
 import {
   EXECUTION_RUN_EVENT_CHANNEL,
@@ -76,6 +89,8 @@ const nodeInputBase = {
   laneId: null,
   dependsOnNodeIds: []
 };
+
+const tempRoots: string[] = [];
 
 class RecordingExecutionSessionDriver {
   public readonly starts: StartExecutionNodeSessionCommand[] = [];
@@ -163,6 +178,151 @@ function makeRunInput(
   };
 }
 
+function makeCatalogEntry(
+  overrides: Partial<ProjectCatalogEntry> = {}
+): ProjectCatalogEntry {
+  return {
+    id: overrides.id ?? "proj-nova",
+    name: overrides.name ?? "nova",
+    absolutePath: overrides.absolutePath ?? "C:/tmp/nova",
+    stack: overrides.stack ?? {
+      languages: ["TypeScript"],
+      frameworks: [],
+      packageManagers: ["npm"],
+      runtimes: ["node"]
+    },
+    gitState: overrides.gitState ?? {
+      branch: null,
+      remoteUrl: null,
+      hasUncommittedChanges: false,
+      aheadBy: 0,
+      behindBy: 0
+    },
+    metrics: overrides.metrics ?? {
+      linesOfCode: 0,
+      fileCount: 0,
+      lastScannedAt: "2026-04-28T10:00:00.000Z",
+      linesByLanguage: {}
+    },
+    readmeSummary: overrides.readmeSummary ?? null,
+    devActions: overrides.devActions ?? [],
+    localUrls: overrides.localUrls ?? [],
+    lifecycle: overrides.lifecycle ?? "dormant"
+  };
+}
+
+class MemoryCatalogRepository implements CatalogRepository {
+  public readonly entries = new Map<string, ProjectCatalogEntry>();
+
+  public async upsert(entry: ProjectCatalogEntry): Promise<void> {
+    const existing = this.entries.get(entry.id);
+    this.entries.set(entry.id, {
+      ...entry,
+      lifecycle: existing?.lifecycle ?? entry.lifecycle
+    });
+  }
+
+  public async getById(projectId: string): Promise<ProjectCatalogEntry | null> {
+    return this.entries.get(projectId) ?? null;
+  }
+
+  public async getByPath(absolutePath: string): Promise<ProjectCatalogEntry | null> {
+    for (const entry of this.entries.values()) {
+      if (entry.absolutePath === absolutePath) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  public async list(options?: CatalogListOptions): Promise<readonly ProjectCatalogEntry[]> {
+    const entries = [...this.entries.values()];
+    return options?.lifecycle === undefined
+      ? entries
+      : entries.filter((entry) => entry.lifecycle === options.lifecycle);
+  }
+
+  public async delete(projectId: string): Promise<void> {
+    this.entries.delete(projectId);
+  }
+
+  public async setLifecycle(
+    projectId: string,
+    lifecycle: ProjectLifecycleState
+  ): Promise<void> {
+    const entry = this.entries.get(projectId);
+    if (entry !== undefined) {
+      this.entries.set(projectId, { ...entry, lifecycle });
+    }
+  }
+}
+
+class SingleProjectScanner implements ProjectScanner {
+  public readonly roots: string[] = [];
+
+  public constructor(private readonly entryFactory: (root: string) => ProjectCatalogEntry) {}
+
+  public async scan(
+    root: string,
+    _options?: ScannerOptions
+  ): Promise<readonly ProjectCatalogEntry[]> {
+    this.roots.push(root);
+    return [this.entryFactory(root)];
+  }
+}
+
+class RecordingGitInitializer implements GitInitializer {
+  public readonly previews: {
+    readonly projectPath: string;
+    readonly gitignoreContent: string;
+  }[] = [];
+  public readonly initializations: {
+    readonly projectPath: string;
+    readonly gitignoreContent: string;
+    readonly commitMessage: string;
+    readonly authorName?: string;
+    readonly authorEmail?: string;
+  }[] = [];
+
+  public async previewGitInit(input: PreviewGitInitInput): Promise<PreviewGitInitResult> {
+    this.previews.push(input);
+    return { filesToCommit: [], totalBytes: 0, truncated: false };
+  }
+
+  public async initializeAsGitRepository(
+    input: InitializeAsGitRepositoryInput
+  ): Promise<InitializeAsGitRepositoryResult> {
+    this.initializations.push(input);
+    return { initialCommitSha: "abcdef1234567890" };
+  }
+}
+
+class RecordingFleetCompiler {
+  public readonly compiles: { readonly prose: string; readonly model?: string }[] = [];
+
+  public async compile(input: { readonly prose: string; readonly model?: string }) {
+    this.compiles.push(input);
+    return {
+      ok: true as const,
+      specMarkdown: fleetSpecMarkdown(),
+      specPath: "C:/tmp/compiled-fleet.md",
+      promptVersion: "test-prompt-v1",
+      lanes: [
+        {
+          id: "A",
+          title: "Lane A - Foundation",
+          dependsOn: [],
+          softDeps: [],
+          ownedPaths: ["packages/runtime"],
+          agentBrief: "Build the foundation.",
+          rawScope: "Runtime scope",
+          sourceLine: 1
+        }
+      ]
+    };
+  }
+}
+
 function auditEntry(overrides: {
   readonly id: string;
   readonly executionRunId?: string;
@@ -192,6 +352,21 @@ function auditEntry(overrides: {
     actor: { kind: "worker", id: "worker-1" },
     actionKind: "runtime.telemetry"
   };
+}
+
+function fleetSpecMarkdown(): string {
+  return [
+    "## Lane A - Foundation",
+    "### File boundary",
+    "Allowed:",
+    "- `packages/runtime`",
+    "### Dependencies",
+    "None.",
+    "### Scope",
+    "Runtime scope",
+    "### Agent brief",
+    "> Build the foundation."
+  ].join("\n");
 }
 
 function requireNode(state: ExecutionRunWithNodes, nodeId: string) {
@@ -304,6 +479,11 @@ describe("ExecutionRunIpc", () => {
     handleMock.mockClear();
     openPathMock.mockClear();
     sendMock.mockClear();
+  });
+
+  afterEach(async () => {
+    const roots = tempRoots.splice(0, tempRoots.length);
+    await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
   });
 
   it("registers command handlers and starts nodes through the service", async () => {
@@ -494,6 +674,270 @@ describe("ExecutionRunIpc", () => {
         })
       })
     ]);
+  });
+
+  it("provisions new project targets before creating native single runs", async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "andromeda-new-project-"));
+    tempRoots.push(tempRoot);
+    const repoLocation = path.join(tempRoot, "projects");
+    await mkdir(repoLocation);
+    const projectPath = path.join(repoLocation, "nova");
+    const catalogRepository = new MemoryCatalogRepository();
+    const scanner = new SingleProjectScanner(() =>
+      makeCatalogEntry({
+        id: "proj-nova",
+        name: "nova",
+        absolutePath: projectPath
+      })
+    );
+    const gitInitializer = new RecordingGitInitializer();
+    const persistDatabase = vi.fn();
+    const service = new ExecutionRunService({ store: new InMemoryExecutionRunStore() });
+    const auditLog = new InMemoryMissionAuditLog();
+    const ipc = new ExecutionRunIpc({
+      executionRunService: service,
+      auditLog,
+      catalogRepository,
+      projectScanner: scanner,
+      gitInitializer,
+      persistDatabase
+    });
+    ipc.register();
+
+    const createSingleRun = handlers.get(executionRunIpcChannels.createSingleRun);
+    expect(createSingleRun).toBeDefined();
+    if (createSingleRun === undefined) return;
+
+    const response = await createSingleRun(
+      {},
+      {
+        title: "Start nova",
+        target: { kind: "newProject", name: "nova", repoLocation },
+        prompt: "Build the initial app."
+      }
+    );
+
+    expect(response).toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.createSingleRun,
+      data: {
+        run: {
+          kind: "single",
+          target: { kind: "project", starId: "proj-nova" }
+        },
+        nodes: [
+          {
+            targetStarId: "proj-nova",
+            prompt: "Build the initial app."
+          }
+        ]
+      }
+    });
+    expect(catalogRepository.entries.get("proj-nova")).toMatchObject({
+      id: "proj-nova",
+      lifecycle: "selected",
+      absolutePath: projectPath
+    });
+    expect(gitInitializer.initializations).toHaveLength(1);
+    expect(gitInitializer.initializations[0]).toMatchObject({
+      projectPath,
+      commitMessage: "Andromeda baseline (auto-init)",
+      authorName: "Andromeda",
+      authorEmail: "andromeda@local"
+    });
+    expect(gitInitializer.initializations[0]?.gitignoreContent).toContain("TypeScript / Node");
+    expect(scanner.roots).toEqual([repoLocation, repoLocation]);
+    expect(persistDatabase).toHaveBeenCalledTimes(2);
+  });
+
+  it("provisions new project targets before creating native fleet runs", async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "andromeda-new-fleet-project-"));
+    tempRoots.push(tempRoot);
+    const repoLocation = path.join(tempRoot, "projects");
+    await mkdir(repoLocation);
+    const projectPath = path.join(repoLocation, "nova-fleet");
+    const catalogRepository = new MemoryCatalogRepository();
+    const scanner = new SingleProjectScanner(() =>
+      makeCatalogEntry({
+        id: "proj-nova-fleet",
+        name: "nova-fleet",
+        absolutePath: projectPath
+      })
+    );
+    const gitInitializer = new RecordingGitInitializer();
+    const service = new ExecutionRunService({ store: new InMemoryExecutionRunStore() });
+    const auditLog = new InMemoryMissionAuditLog();
+    const ipc = new ExecutionRunIpc({
+      executionRunService: service,
+      auditLog,
+      catalogRepository,
+      projectScanner: scanner,
+      gitInitializer
+    });
+    ipc.register();
+
+    const createFleetRunFromPlan = handlers.get(
+      executionRunIpcChannels.createFleetRunFromPlan
+    );
+    expect(createFleetRunFromPlan).toBeDefined();
+    if (createFleetRunFromPlan === undefined) return;
+
+    const response = await createFleetRunFromPlan(
+      {},
+      {
+        title: "Start nova fleet",
+        target: { kind: "newProject", name: "nova-fleet", repoLocation },
+        plan: {
+          specPath: "C:/tmp/native-fleet.md",
+          lanes: [
+            {
+              id: "A",
+              title: "Foundation",
+              dependsOn: [],
+              softDeps: [],
+              ownedPaths: ["packages/runtime"],
+              agentBrief: "Build the foundation.",
+              rawScope: "Runtime scope",
+              sourceLine: 1
+            }
+          ],
+          waves: [{ index: 0, laneIds: ["A"] }]
+        }
+      }
+    );
+
+    expect(response).toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.createFleetRunFromPlan,
+      data: {
+        run: {
+          kind: "fleet",
+          target: { kind: "project", starId: "proj-nova-fleet" }
+        },
+        nodes: [
+          {
+            kind: "fleet-lane",
+            targetStarId: "proj-nova-fleet",
+            laneId: "A"
+          }
+        ]
+      }
+    });
+    expect(gitInitializer.initializations).toHaveLength(1);
+    expect(catalogRepository.entries.get("proj-nova-fleet")).toMatchObject({
+      lifecycle: "selected",
+      absolutePath: projectPath
+    });
+  });
+
+  it("exposes git init preview and initialize through ExecutionRun IPC", async () => {
+    const catalogRepository = new MemoryCatalogRepository();
+    catalogRepository.entries.set(
+      "star-1",
+      makeCatalogEntry({
+        id: "star-1",
+        absolutePath: "C:/projects/star-1"
+      })
+    );
+    const gitInitializer = new RecordingGitInitializer();
+    const service = new ExecutionRunService({ store: new InMemoryExecutionRunStore() });
+    const auditLog = new InMemoryMissionAuditLog();
+    const ipc = new ExecutionRunIpc({
+      executionRunService: service,
+      auditLog,
+      catalogRepository,
+      gitInitializer
+    });
+    ipc.register();
+
+    const previewGitInit = handlers.get(executionRunIpcChannels.previewGitInit);
+    const initializeGit = handlers.get(executionRunIpcChannels.initializeGit);
+    expect(previewGitInit).toBeDefined();
+    expect(initializeGit).toBeDefined();
+    if (previewGitInit === undefined || initializeGit === undefined) return;
+
+    await expect(
+      previewGitInit({}, { projectId: "star-1", gitignoreContent: "", maxFiles: 20 })
+    ).resolves.toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.previewGitInit,
+      data: {
+        projectId: "star-1",
+        absolutePath: "C:/projects/star-1",
+        suggestedGitignore: expect.stringContaining("TypeScript / Node")
+      }
+    });
+    await expect(
+      initializeGit(
+        {},
+        {
+          projectId: "star-1",
+          gitignoreContent: "node_modules/",
+          commitMessage: "Initial commit"
+        }
+      )
+    ).resolves.toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.initializeGit,
+      data: {
+        projectId: "star-1",
+        absolutePath: "C:/projects/star-1",
+        initialCommitSha: "abcdef1234567890"
+      }
+    });
+    expect(gitInitializer.previews[0]).toMatchObject({
+      projectPath: "C:/projects/star-1",
+      maxFiles: 20
+    });
+    expect(gitInitializer.initializations[0]).toMatchObject({
+      projectPath: "C:/projects/star-1",
+      gitignoreContent: "node_modules/",
+      commitMessage: "Initial commit"
+    });
+  });
+
+  it("exposes fleet compile and parse through ExecutionRun IPC", async () => {
+    const fleetCompiler = new RecordingFleetCompiler();
+    const service = new ExecutionRunService({ store: new InMemoryExecutionRunStore() });
+    const auditLog = new InMemoryMissionAuditLog();
+    const ipc = new ExecutionRunIpc({
+      executionRunService: service,
+      auditLog,
+      fleetCompiler
+    });
+    ipc.register();
+
+    const compileFleetPlan = handlers.get(executionRunIpcChannels.compileFleetPlan);
+    const parseFleetPlan = handlers.get(executionRunIpcChannels.parseFleetPlan);
+    expect(compileFleetPlan).toBeDefined();
+    expect(parseFleetPlan).toBeDefined();
+    if (compileFleetPlan === undefined || parseFleetPlan === undefined) return;
+
+    await expect(
+      compileFleetPlan({}, { prose: "Build the foundation.", model: "test-model" })
+    ).resolves.toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.compileFleetPlan,
+      data: {
+        ok: true,
+        specPath: "C:/tmp/compiled-fleet.md",
+        lanesPreview: [{ id: "A", ownedPaths: ["packages/runtime"] }]
+      }
+    });
+    expect(fleetCompiler.compiles).toEqual([
+      { prose: "Build the foundation.", model: "test-model" }
+    ]);
+
+    await expect(
+      parseFleetPlan({}, { specMarkdown: fleetSpecMarkdown() })
+    ).resolves.toMatchObject({
+      ok: true,
+      channel: executionRunIpcChannels.parseFleetPlan,
+      data: {
+        ok: true,
+        lanesPreview: [{ id: "A", ownedPaths: ["packages/runtime"] }]
+      }
+    });
   });
 
   it("creates native fleet runs from deploy plans through the IPC helper", async () => {

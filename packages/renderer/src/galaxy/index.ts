@@ -1,5 +1,6 @@
 export {
   DefaultGalaxyScene,
+  type ActiveMissionDescriptor,
   type GalaxyScene,
   type GalaxySceneMountOptions,
   type GalaxySceneState,

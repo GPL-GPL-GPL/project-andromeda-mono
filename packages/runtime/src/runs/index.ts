@@ -60,6 +60,11 @@ export {
 export { SqlJsExecutionRunStore } from "./persistedExecutionRunStore";
 
 export {
+  buildProjectActivitySummaries,
+  buildProjectExecutionActivity
+} from "./executionActivityProjection";
+
+export {
   EXECUTION_RUN_WORKTREE_KEY_PREFIX,
   executionRunNodeWorktreeKey,
   parseExecutionRunNodeWorktreeKey,

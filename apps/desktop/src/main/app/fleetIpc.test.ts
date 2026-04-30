@@ -7,6 +7,7 @@ import type {
   FleetStore,
   MissionStore
 } from "@andromeda/runtime";
+import { DEFAULT_MODEL_SELECTION } from "@andromeda/shared/domain/types";
 import type {
   ExecutionRun,
   ExecutionRunNode,
@@ -102,7 +103,8 @@ function executionNode(overrides: Partial<ExecutionRunNode> = {}): ExecutionRunN
     dependsOnNodeIds: [],
     createdAt: "2026-04-26T12:00:00.000Z",
     updatedAt: "2026-04-26T12:00:00.000Z",
-    ...overrides
+    ...overrides,
+    modelSelection: overrides.modelSelection ?? DEFAULT_MODEL_SELECTION
   };
 }
 

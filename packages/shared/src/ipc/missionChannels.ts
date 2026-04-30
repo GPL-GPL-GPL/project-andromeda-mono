@@ -34,8 +34,7 @@ export const missionIpcChannels = {
   complete: "andromeda:mission:complete",
   // Per-mission audit log query. Returns the audit trail keyed by
   // missionId, optionally filtered to entries strictly newer than
-  // sinceIso. Used by the renderer's MissionDetailView to render a live
-  // activity feed (tool calls, model text, turn boundaries).
+  // sinceIso. Kept for legacy IPC consumers until the deletion gate passes.
   queryAudit: "andromeda:mission:queryAudit"
 } as const;
 
