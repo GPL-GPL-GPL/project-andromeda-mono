@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_MODEL_SELECTION } from "@andromeda/shared/domain/types";
 import type {
   ExecutionNodeStatus,
   ExecutionRun,
@@ -68,6 +69,7 @@ function executionNode(
     prompt: "Do work.",
     runtime: "andromeda-agent",
     role: "implementer",
+    modelSelection: DEFAULT_MODEL_SELECTION,
     sandboxMode: "workspace-write",
     worktreePath: null,
     waveIndex: 0,

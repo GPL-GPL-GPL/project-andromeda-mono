@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_MODEL_SELECTION } from "@andromeda/shared/domain/types";
 import type {
   ExecutionRun,
   ExecutionRunNode,
@@ -17,6 +18,7 @@ import {
   ExecutionRunDetailPanel,
   ExecutionRunsWorkspace,
   followUpExecutionRunNode,
+  isNotGitRepoError,
   loadExecutionRunWorkspaceSnapshot,
   resolveExecutionRunControlState,
   resolveExecutionNodeControlState,
@@ -51,6 +53,7 @@ function makeNode(overrides: Partial<ExecutionRunNode> = {}): ExecutionRunNode {
     prompt: "Build the UI",
     runtime: "andromeda-agent",
     role: "implementer",
+    modelSelection: DEFAULT_MODEL_SELECTION,
     sandboxMode: "workspace-write",
     worktreePath: "C:/work/project-one/.andromeda/node-1",
     waveIndex: 0,
@@ -107,6 +110,27 @@ function makeExecutionRunApi(
       ok: true as const,
       channel: executionRunIpcChannels.createSingleRun,
       data: { run, nodes: [node] }
+    })),
+    previewGitInit: vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.previewGitInit,
+      data: {
+        projectId: "project-1",
+        absolutePath: "C:/work/project-one",
+        suggestedGitignore: "node_modules/\n",
+        filesToCommit: [],
+        totalBytes: 0,
+        truncated: false
+      }
+    })),
+    initializeGit: vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.initializeGit,
+      data: {
+        projectId: "project-1",
+        absolutePath: "C:/work/project-one",
+        initialCommitSha: "initial-sha"
+      }
     })),
     startNode: vi.fn(async () => ({
       ok: true as const,
@@ -220,6 +244,7 @@ function renderDetailPanel(options: {
       onFollowUpSelectedNode={vi.fn()}
       onAbortSelectedRun={vi.fn()}
       onRefreshAudit={vi.fn()}
+      onCloseTelemetry={vi.fn()}
     />
   );
 }
@@ -229,7 +254,7 @@ describe("ExecutionRunsWorkspace", () => {
     delete (globalThis as { window?: unknown }).window;
   });
 
-  it("loads list, detail, and audit entries through the executionRun preload API", async () => {
+  it("loads the run list without opening telemetry by default", async () => {
     const run = makeRun();
     const node = makeNode();
     const audit = makeAuditEntry();
@@ -253,6 +278,39 @@ describe("ExecutionRunsWorkspace", () => {
     const snapshot = await loadExecutionRunWorkspaceSnapshot(api, { auditLimit: 2 });
 
     expect(listRuns).toHaveBeenCalledWith({});
+    expect(getRun).not.toHaveBeenCalled();
+    expect(inspectAudit).not.toHaveBeenCalled();
+    expect(snapshot.selectedRunId).toBeNull();
+    expect(snapshot.detail).toBeNull();
+    expect(snapshot.auditEntries).toEqual([]);
+  });
+
+  it("loads detail and audit entries when mission telemetry is requested", async () => {
+    const run = makeRun();
+    const node = makeNode();
+    const audit = makeAuditEntry();
+    const listRuns = vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.listRuns,
+      data: { runs: [run] }
+    }));
+    const getRun = vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.getRun,
+      data: { run, nodes: [node] }
+    }));
+    const inspectAudit = vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.inspectAudit,
+      data: { entries: [audit] }
+    }));
+    const api = makeExecutionRunApi({ listRuns, getRun, inspectAudit });
+
+    const snapshot = await loadExecutionRunWorkspaceSnapshot(api, {
+      executionRunId: "run-1",
+      auditLimit: 2
+    });
+
     expect(getRun).toHaveBeenCalledWith({ executionRunId: "run-1" });
     expect(inspectAudit).toHaveBeenCalledWith({ executionRunId: "run-1", limit: 2 });
     expect(snapshot.detail?.nodes).toEqual([node]);
@@ -289,6 +347,8 @@ describe("ExecutionRunsWorkspace", () => {
     expect(html).toContain("Patch renderer audit view");
     expect(html).toContain("Completed fleet migration");
     expect(html).toContain("data-input=\"execution-runs-create-title\"");
+    expect(html).toContain("data-action=\"execution-runs-target-existing-project\"");
+    expect(html).toContain("data-action=\"execution-runs-target-new-project\"");
     expect(findButtonTag(html, "execution-runs-create-single")).toContain("disabled");
     expect(html).toContain("data-execution-run-detail-id=\"run-1\"");
     expect(html).toContain("data-execution-node-id=\"node-1\"");
@@ -579,6 +639,47 @@ describe("ExecutionRunsWorkspace", () => {
         prompt: "   "
       })
     ).toThrow("prompt cannot be empty");
+  });
+
+  it("builds new-project single-run payloads without a placeholder star id", () => {
+    expect(
+      buildCreateSingleExecutionRunPayload({
+        title: "  Start a workspace  ",
+        targetMode: "newProject",
+        targetStarId: "",
+        newProjectName: "  fresh-app  ",
+        repoLocation: "  C:/Users/gabeb/projects  ",
+        prompt: "  Scaffold the project  "
+      })
+    ).toEqual({
+      title: "Start a workspace",
+      target: {
+        kind: "newProject",
+        name: "fresh-app",
+        repoLocation: "C:/Users/gabeb/projects"
+      },
+      prompt: "Scaffold the project"
+    });
+
+    expect(() =>
+      buildCreateSingleExecutionRunPayload({
+        title: "Start a workspace",
+        targetMode: "newProject",
+        targetStarId: "",
+        newProjectName: "fresh-app",
+        repoLocation: " ",
+        prompt: "Scaffold the project"
+      })
+    ).toThrow("new project location cannot be empty");
+  });
+
+  it("detects not-a-git-repository start failures for the guided init affordance", () => {
+    expect(
+      isNotGitRepoError(
+        'executionRun:startNode failed: WorktreeManager.allocate: project "C:/work/app" is not a git repository.'
+      )
+    ).toBe(true);
+    expect(isNotGitRepoError("executionRun:startNode failed: permission denied")).toBe(false);
   });
 
   it("creates native single runs through the executionRun API", async () => {

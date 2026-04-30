@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { FleetTarget } from "@andromeda/shared/domain/types";
+import {
+  DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_MODEL_SELECTION
+} from "@andromeda/shared/domain/types";
+import type { FleetTarget, ModelSelection } from "@andromeda/shared/domain/types";
 
 import { planWaves } from "../fleets/dagPlanner";
 import { parseSpec } from "../fleets/specParser";
@@ -16,6 +20,25 @@ import {
 import { ExecutionRunService } from "./executionRunService";
 
 const PROJECT_TARGET = { kind: "project", starId: "star-1" } satisfies FleetTarget;
+
+const HAIKU_MODEL_SELECTION: ModelSelection = {
+  requested: {
+    ...DEFAULT_ANTHROPIC_MODEL,
+    id: "claude-haiku-4-5",
+    displayName: "Claude Haiku 4.5",
+    family: "claude-haiku",
+    version: "4.5"
+  },
+  effective: {
+    ...DEFAULT_ANTHROPIC_MODEL,
+    id: "claude-haiku-4-5",
+    displayName: "Claude Haiku 4.5",
+    family: "claude-haiku",
+    version: "4.5"
+  },
+  routingPolicy: "fixed",
+  fallbackModelIds: []
+};
 
 function fleetSpec(): string {
   return `# Native execution fleet
@@ -122,6 +145,7 @@ describe("ExecutionRun native planner", () => {
         prompt: "Implement the task.",
         runtime: "andromeda-agent",
         role: "implementer",
+        modelSelection: DEFAULT_MODEL_SELECTION,
         sandboxMode: "workspace-write",
         worktreePath: null,
         waveIndex: 0,
@@ -173,6 +197,12 @@ describe("ExecutionRun native planner", () => {
     expect(command.nodes?.find((node) => node.laneId === "A")?.prompt).toContain(
       "Build the foundation."
     );
+    expect(command.nodes?.map((node) => node.modelSelection)).toEqual([
+      DEFAULT_MODEL_SELECTION,
+      DEFAULT_MODEL_SELECTION,
+      DEFAULT_MODEL_SELECTION,
+      DEFAULT_MODEL_SELECTION
+    ]);
 
     const service = new ExecutionRunService({ store: new InMemoryExecutionRunStore() });
     const created = await service.create(command);
@@ -212,6 +242,28 @@ describe("ExecutionRun native planner", () => {
       "Run lane C.",
       "Run lane D."
     ]);
+  });
+
+  it("propagates model defaults and lane overrides into execution nodes", () => {
+    const { lanes, waves } = parsedFleet();
+    const command = buildFleetExecutionRunCommand({
+      title: "Model-aware fleet",
+      target: PROJECT_TARGET,
+      modelSelection: HAIKU_MODEL_SELECTION,
+      lanes: lanes.map((lane) =>
+        lane.id === "B"
+          ? { ...lane, modelSelection: DEFAULT_MODEL_SELECTION }
+          : lane
+      ),
+      waves
+    });
+
+    expect(command.nodes?.find((node) => node.laneId === "A")?.modelSelection).toEqual(
+      HAIKU_MODEL_SELECTION
+    );
+    expect(command.nodes?.find((node) => node.laneId === "B")?.modelSelection).toEqual(
+      DEFAULT_MODEL_SELECTION
+    );
   });
 
   it("rejects invalid native fleet topology", () => {

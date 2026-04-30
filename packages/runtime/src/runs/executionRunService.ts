@@ -9,7 +9,7 @@ import type {
 
 import type { AgentSessionStatus } from "../runtime/agentSessionService";
 
-import type { ExecutionRunStore } from "./executionRunStore";
+import type { ExecutionRunFilter, ExecutionRunStore } from "./executionRunStore";
 
 export interface ExecutionRunWithNodes {
   readonly run: ExecutionRun;
@@ -58,7 +58,7 @@ export class ExecutionRunService {
     };
   }
 
-  public async list(filter: { readonly status?: ExecutionRunStatus } = {}): Promise<readonly ExecutionRun[]> {
+  public async list(filter: ExecutionRunFilter = {}): Promise<readonly ExecutionRun[]> {
     return this.deps.store.listRuns(filter);
   }
 

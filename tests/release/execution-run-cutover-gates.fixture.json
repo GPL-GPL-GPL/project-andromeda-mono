@@ -235,10 +235,6 @@
     "allowedProductionImporters": [
       "apps/desktop/src/main/app/fleetIpc.ts",
       "apps/desktop/src/main/app/missionIpc.ts",
-      "apps/desktop/src/preload/index.ts",
-      "apps/desktop/src/renderer/app/FleetOrchestrator.tsx",
-      "apps/desktop/src/renderer/app/MissionsTab.tsx",
-      "apps/desktop/src/renderer/global.d.ts",
       "packages/shared/src/ipc/executionRunChannels.ts",
       "packages/shared/src/ipc/index.ts"
     ],

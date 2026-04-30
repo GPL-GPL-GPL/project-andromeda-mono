@@ -1,12 +1,35 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectStar } from "@andromeda/shared/domain/types";
 
-import {
-  DEFAULT_OPERATIONS_WORKSPACE_VIEW,
-  OperationsWorkspace
-} from "./OperationsWorkspace";
+import { OperationsWorkspace } from "./OperationsWorkspace";
+
+function stubExecutionRunApi(): void {
+  (globalThis as { window?: unknown }).window = {
+    andromeda: {
+      executionRun: {
+        listRuns: vi.fn(),
+        getRun: vi.fn(),
+        inspectAudit: vi.fn(),
+        createSingleRun: vi.fn(),
+        previewGitInit: vi.fn(),
+        initializeGit: vi.fn(),
+        compileFleetPlan: vi.fn(),
+        parseFleetPlan: vi.fn(),
+        startNode: vi.fn(),
+        followUpNode: vi.fn(),
+        completeNode: vi.fn(),
+        abortNode: vi.fn(),
+        abortRun: vi.fn(),
+        revealWorktree: vi.fn(),
+        mergeWorktree: vi.fn(),
+        discardWorktree: vi.fn(),
+        onEvent: vi.fn(() => vi.fn())
+      }
+    }
+  };
+}
 
 function star(): ProjectStar {
   return {
@@ -51,52 +74,26 @@ function star(): ProjectStar {
   };
 }
 
-function findViewTab(html: string, view: string): string {
-  const match = html.match(new RegExp(`<button[^>]*data-view="${view}"[^>]*>`));
-  expect(match).not.toBeNull();
-  return match?.[0] ?? "";
-}
-
 describe("OperationsWorkspace", () => {
-  it("renders runs as the default operations view before compatibility views", () => {
+  beforeEach(() => {
+    delete (globalThis as { window?: unknown }).window;
+    stubExecutionRunApi();
+  });
+
+  it("renders one Mission Control surface without legacy mission or fleet tabs", () => {
     const html = renderToStaticMarkup(
-      <OperationsWorkspace
-        composerStarId="project-1"
-        stars={[star()]}
-        view={DEFAULT_OPERATIONS_WORKSPACE_VIEW}
-        onViewChange={() => {}}
-        onMissionsChanged={() => {}}
-      />
+      <OperationsWorkspace composerStarId="project-1" stars={[star()]} />
     );
 
     expect(html).toContain("andromeda-operations-workspace");
-    expect(DEFAULT_OPERATIONS_WORKSPACE_VIEW).toBe("runs");
-    expect(html).toContain("data-view=\"runs\"");
-    expect(html.indexOf("data-view=\"runs\"")).toBeLessThan(html.indexOf("data-view=\"missions\""));
-    expect(html.indexOf("data-view=\"missions\"")).toBeLessThan(html.indexOf("data-view=\"fleets\""));
-    expect(findViewTab(html, "runs")).toContain("data-default-view=\"true\"");
     expect(html).toContain("andromeda-execution-runs-workspace");
-    expect(html).toContain("Execution run API unavailable");
+    expect(html).toContain("Mission Control");
+    expect(html).toContain("Single agent");
+    expect(html).toContain("Fleet");
+    expect(html).not.toContain("data-view=\"missions\"");
+    expect(html).not.toContain("data-view=\"fleets\"");
+    expect(html).not.toContain("compat");
     expect(html).not.toContain("andromeda-missions-tab");
-  });
-
-  it("marks mission and fleet tabs as compatibility views", () => {
-    const html = renderToStaticMarkup(
-      <OperationsWorkspace
-        composerStarId="project-1"
-        stars={[star()]}
-        view="missions"
-        onViewChange={() => {}}
-        onMissionsChanged={() => {}}
-      />
-    );
-
-    expect(findViewTab(html, "missions")).toContain("aria-label=\"Missions compatibility view\"");
-    expect(findViewTab(html, "missions")).toContain("data-compatibility-view=\"true\"");
-    expect(findViewTab(html, "fleets")).toContain("aria-label=\"Fleets compatibility view\"");
-    expect(findViewTab(html, "fleets")).toContain("data-compatibility-view=\"true\"");
-    expect(findViewTab(html, "runs")).toContain("data-compatibility-view=\"false\"");
-    expect(html).toContain("andromeda-operations-compatibility-badge");
-    expect(html).toContain("andromeda-missions-tab");
+    expect(html).not.toContain("andromeda-fleets-tab");
   });
 });

@@ -3,7 +3,7 @@
  * so the migration runner can execute them sequentially without parsing
  * compound statements.
  */
-export const CATALOG_DB_SCHEMA_VERSION = 3 as const;
+export const CATALOG_DB_SCHEMA_VERSION = 4 as const;
 
 export const CATALOG_DB_MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS catalog_entries (
@@ -187,6 +187,40 @@ export const CATALOG_DB_MIGRATIONS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_execution_run_nodes_status ON execution_run_nodes (status)`,
   `CREATE INDEX IF NOT EXISTS idx_execution_run_nodes_legacy_mission_id ON execution_run_nodes (legacy_mission_id)`,
   `CREATE INDEX IF NOT EXISTS idx_execution_run_nodes_lane ON execution_run_nodes (execution_run_id, lane_id)`,
+  `CREATE TABLE IF NOT EXISTS model_catalog (
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    identity_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (provider, model_id)
+  )`,
+  `INSERT OR IGNORE INTO model_catalog (
+    provider,
+    model_id,
+    identity_json,
+    created_at,
+    updated_at
+  ) VALUES (
+    'anthropic',
+    'claude-sonnet-4-6',
+    '{"id":"claude-sonnet-4-6","provider":"anthropic","displayName":"Claude Sonnet 4.6","family":"claude-sonnet","version":"4.6","capabilities":{"contextWindowTokens":null,"supportsToolUse":true,"supportsVision":false,"supportsReasoningTokens":false},"pricing":null}',
+    '1970-01-01T00:00:00.000Z',
+    '1970-01-01T00:00:00.000Z'
+  )`,
+  `CREATE TABLE IF NOT EXISTS execution_node_model_assignments (
+    execution_node_id TEXT PRIMARY KEY NOT NULL,
+    provider TEXT NOT NULL,
+    requested_model_id TEXT NOT NULL,
+    effective_provider TEXT,
+    effective_model_id TEXT,
+    routing_policy TEXT NOT NULL,
+    fallback_model_ids_json TEXT NOT NULL,
+    selection_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_execution_node_model_assignments_requested ON execution_node_model_assignments (provider, requested_model_id)`,
   `CREATE TABLE IF NOT EXISTS usage_events (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL,

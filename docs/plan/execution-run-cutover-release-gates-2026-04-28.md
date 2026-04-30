@@ -110,8 +110,8 @@ Acceptance checklist:
   inventoried with owner, facade role, deletion issue, and cutover condition.
 - [ ] Any facade mutation is paired with an ExecutionRun correlation or a
   documented rollback-only reason.
-- [ ] Renderer and preload compatibility views are labeled read-only or
-  transition-only where ExecutionRun owns the command path.
+- [ ] Renderer compatibility views are removed; preload compatibility bridges
+  remain only for migration and deletion-readiness work.
 - [ ] No new Mission/Fleet write path is introduced after evidence capture, and
   the scan output records zero unknown production imports.
 - [ ] Compatibility aliases for `legacyMissionId` and `legacyFleetRunId` are
@@ -125,12 +125,13 @@ Executable confinement allowlist:
 | --- | --- |
 | `apps/desktop/src/main/app/missionIpc.ts` | Mission IPC compatibility facade. |
 | `apps/desktop/src/main/app/fleetIpc.ts` | Fleet IPC compatibility facade. |
-| `apps/desktop/src/preload/index.ts` | Preload compatibility bridge while legacy APIs remain exposed. |
-| `apps/desktop/src/renderer/app/MissionsTab.tsx` | Mission compatibility view. |
-| `apps/desktop/src/renderer/app/FleetOrchestrator.tsx` | Fleet compatibility view. |
+| `apps/desktop/src/preload/index.ts` | Preload bridge for fleet compile/parse and mission git-init compatibility until those IPCs move under ExecutionRun. |
+| `apps/desktop/src/renderer/app/ExecutionRunsWorkspace.tsx` | Mission Control compatibility bridge for project git-init before starting ExecutionRun nodes. |
+| `apps/desktop/src/renderer/app/FleetOrchestrator.tsx` | Fleet compiler bridge used by Mission Control until compile IPC moves under ExecutionRun. |
 | `apps/desktop/src/renderer/global.d.ts` | Renderer compatibility API typing. |
 | `packages/shared/src/ipc/executionRunChannels.ts` | Shared type reuse for diff payload compatibility. |
 | `packages/shared/src/ipc/index.ts` | Shared compatibility contract barrel. |
+| `packages/shared/src/ipc/preloadApi.ts` | Shared preload typing for compatibility bridges exposed to the renderer. |
 
 Required artifact fields:
 

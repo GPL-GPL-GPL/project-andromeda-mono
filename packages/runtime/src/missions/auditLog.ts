@@ -67,8 +67,8 @@ export class InMemoryMissionAuditLog implements MissionAuditLog {
           }
           if (filter.since !== undefined && entry.occurredAt <= filter.since) {
             // Strictly-greater so callers can pass the last seen timestamp
-            // and not re-receive that boundary entry. MissionDetailView's
-            // poll relies on this for incremental fetches.
+            // and not re-receive that boundary entry during incremental
+            // audit fetches.
             continue;
           }
           if (filter.until !== undefined && entry.occurredAt > filter.until) {

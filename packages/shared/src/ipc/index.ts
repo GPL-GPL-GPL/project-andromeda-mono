@@ -5,6 +5,7 @@
  */
 
 export * from "@andromeda/shared/ipc/catalogChannels";
+export * from "@andromeda/shared/ipc/executionActivityChannels";
 export * from "@andromeda/shared/ipc/executionRunChannels";
 export * from "@andromeda/shared/ipc/missionChannels";
 export * from "@andromeda/shared/ipc/usageChannels";

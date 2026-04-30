@@ -61,6 +61,7 @@ export function executionNodeToMission(
     prompt: node.prompt,
     runtime: node.runtime,
     role: node.role,
+    modelSelection: node.modelSelection,
     sandboxMode: node.sandboxMode,
     worktreePath: node.worktreePath,
     status: executionNodeStatusToMissionStatus(node.status),

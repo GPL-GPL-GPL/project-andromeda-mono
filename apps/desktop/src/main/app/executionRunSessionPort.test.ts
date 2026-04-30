@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { InMemoryRuntimeRegistry } from "@andromeda/runtime";
+import { DEFAULT_MODEL_SELECTION } from "@andromeda/shared/domain/types";
 import type {
   AndromedaEvent,
   ExecutionRun,
@@ -45,6 +46,7 @@ const node: ExecutionRunNode = {
   prompt: "Do work",
   runtime: "andromeda-agent",
   role: "implementer",
+  modelSelection: DEFAULT_MODEL_SELECTION,
   sandboxMode: "workspace-write",
   worktreePath: "/tmp/execution-node",
   waveIndex: 2,
@@ -131,6 +133,7 @@ describe("RuntimeRegistryExecutionNodeSessionPort", () => {
       prompt: "Do work",
       runtime: "andromeda-agent",
       role: "implementer",
+      modelSelection: DEFAULT_MODEL_SELECTION,
       sandboxMode: "workspace-write",
       worktreePath: "/tmp/execution-node",
       status: "running",

@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ReactElement
@@ -14,18 +15,23 @@ import type {
   ExecutionRunNode,
   ExecutionRunStatus,
   FleetTarget,
-  MissionAuditEntry
+  MissionAuditEntry,
+  ProjectCatalogEntry
 } from "@andromeda/shared/domain/types";
 import type {
   ExecutionRunAbortRunRequestPayload,
   ExecutionRunCreateSingleRunRequestPayload,
   ExecutionRunFollowUpNodeRequestPayload,
+  ExecutionRunPreviewGitInitResponsePayload,
   ExecutionRunInspectAuditRequestPayload,
   ExecutionRunEventPayload,
   ExecutionRunNodeCommandRequestPayload,
+  ExecutionRunNodeCommandResponsePayload,
   ExecutionRunPreloadApi,
   ExecutionRunWithNodesPayload
 } from "@andromeda/shared/ipc/executionRunChannels";
+
+import { FleetOrchestrator, type FleetLaunchResult } from "./FleetOrchestrator";
 
 const DEFAULT_REFRESH_INTERVAL_MS = 4_000;
 const DEFAULT_AUDIT_LIMIT = 120;
@@ -37,6 +43,8 @@ export type ExecutionRunWorkspaceApi = Pick<
   | "getRun"
   | "inspectAudit"
   | "createSingleRun"
+  | "previewGitInit"
+  | "initializeGit"
   | "startNode"
   | "followUpNode"
   | "completeNode"
@@ -48,6 +56,11 @@ export type ExecutionRunWorkspaceApi = Pick<
   | "onEvent"
 >;
 
+type ExecutionRunGitInitApi = Pick<
+  ExecutionRunPreloadApi,
+  "previewGitInit" | "initializeGit"
+>;
+
 type ExecutionNodeLifecycleCommandKind = "start" | "complete" | "abort";
 type ExecutionNodeWorktreeCommandKind = "revealWorktree" | "mergeWorktree" | "discardWorktree";
 type ExecutionNodeCommandKind =
@@ -55,12 +68,29 @@ type ExecutionNodeCommandKind =
   | ExecutionNodeWorktreeCommandKind
   | "followUp";
 type ExecutionRunCommandKind = "create" | "abort";
+type DeploymentMode = "single" | "fleet";
+type SingleRunTargetMode = "existingProject" | "newProject";
 
 export interface CreateSingleExecutionRunDraft {
   readonly title: string;
+  readonly targetMode?: SingleRunTargetMode;
   readonly targetStarId: string;
+  readonly newProjectName?: string;
+  readonly repoLocation?: string;
   readonly prompt: string;
 }
+
+type GitInitPhase =
+  | { readonly kind: "idle" }
+  | { readonly kind: "needsInit"; readonly projectId: string; readonly rawError: string }
+  | { readonly kind: "previewing"; readonly projectId: string }
+  | {
+      readonly kind: "previewLoaded";
+      readonly projectId: string;
+      readonly preview: ExecutionRunPreviewGitInitResponsePayload;
+    }
+  | { readonly kind: "initializing"; readonly projectId: string }
+  | { readonly kind: "retrying"; readonly projectId: string; readonly commitSha: string };
 
 export interface ExecutionRunWorkspaceSnapshot {
   readonly runs: readonly ExecutionRun[];
@@ -77,6 +107,10 @@ export interface ExecutionRunWorkspaceLoadOptions {
 
 export interface ExecutionRunsWorkspaceProps {
   readonly executionRunApi?: ExecutionRunWorkspaceApi;
+  readonly gitInitApi?: ExecutionRunGitInitApi;
+  readonly catalog?: readonly ProjectCatalogEntry[];
+  readonly composerStarId?: string | null;
+  readonly catalogRoot?: string;
   readonly refreshIntervalMs?: number;
   readonly auditLimit?: number;
   readonly initialRuns?: readonly ExecutionRun[];
@@ -97,7 +131,10 @@ export async function loadExecutionRunWorkspaceSnapshot(
   }
 
   const runs = sortRuns(listResponse.data.runs);
-  const selectedRunId = resolveSelectedRunId(runs, options.executionRunId ?? null);
+  const selectedRunId =
+    options.executionRunId === undefined
+      ? null
+      : resolveSelectedRunId(runs, options.executionRunId);
   if (selectedRunId === null) {
     return { runs, selectedRunId: null, detail: null, auditEntries: [] };
   }
@@ -129,6 +166,7 @@ export async function loadExecutionRunWorkspaceSnapshot(
 
 export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): ReactElement {
   const api = props.executionRunApi ?? resolveWindowExecutionRunApi();
+  const gitInitApi = props.gitInitApi ?? resolveWindowGitInitApi();
   const initialRuns = props.initialRuns ?? [];
   const hasInitialSnapshot =
     initialRuns.length > 0 ||
@@ -139,7 +177,7 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
   const [selectedRunId, setSelectedRunId] = useState<string | null>(() =>
     props.initialSelectedRunId ??
     props.initialDetail?.run.id ??
-    resolveSelectedRunId(initialRuns, null)
+    null
   );
   const [detail, setDetail] = useState<ExecutionRunWithNodesPayload | null>(
     props.initialDetail ?? null
@@ -152,10 +190,19 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
   );
   const [createDraft, setCreateDraft] = useState<CreateSingleExecutionRunDraft>({
     title: "",
-    targetStarId: "",
+    targetMode: "existingProject",
+    targetStarId: props.composerStarId ?? "",
+    newProjectName: "",
+    repoLocation: props.catalogRoot ?? "",
     prompt: ""
   });
+  const selectedRunIdRef = useRef<string | null>(
+    props.initialSelectedRunId ?? props.initialDetail?.run.id ?? null
+  );
+  const [deploymentMode, setDeploymentMode] = useState<DeploymentMode>("single");
   const [followUpPrompt, setFollowUpPrompt] = useState<string>("");
+  const [gitInit, setGitInit] = useState<GitInitPhase>({ kind: "idle" });
+  const [gitInitError, setGitInitError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(() => api !== null && !hasInitialSnapshot);
   const [nodeCommandInFlight, setNodeCommandInFlight] =
     useState<ExecutionNodeCommandKind | null>(null);
@@ -165,12 +212,22 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
   const [auditRefreshing, setAuditRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    selectedRunIdRef.current = selectedRunId;
+  }, [selectedRunId]);
+
   const refresh = useCallback(
-    async (requestedRunId: string | null = selectedRunId): Promise<void> => {
+    async (
+      requestedRunId: string | null = selectedRunIdRef.current,
+      options: { readonly showLoading?: boolean } = {}
+    ): Promise<void> => {
       if (api === null) {
         return;
       }
-      setLoading(true);
+      const showLoading = options.showLoading ?? true;
+      if (showLoading) {
+        setLoading(true);
+      }
       try {
         const loadOptions: ExecutionRunWorkspaceLoadOptions =
           requestedRunId === null
@@ -192,7 +249,7 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
         setLoading(false);
       }
     },
-    [api, props.auditLimit, selectedRunId]
+    [api, props.auditLimit]
   );
 
   const refreshAudit = useCallback(async (): Promise<void> => {
@@ -227,7 +284,7 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
   }, [detail, selectedNodeId]);
 
   const runSelectedNodeCommand = useCallback(
-    async (command: ExecutionNodeLifecycleCommandKind): Promise<void> => {
+    async (command: ExecutionNodeLifecycleCommandKind): Promise<boolean> => {
       if (
         api === null ||
         detail === null ||
@@ -237,7 +294,7 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
         runCommandInFlight !== null ||
         auditRefreshing
       ) {
-        return;
+        return false;
       }
       const payload: ExecutionRunNodeCommandRequestPayload = {
         executionRunId: detail.run.id,
@@ -256,9 +313,21 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
         }
         setError(null);
         await refresh(detail.run.id);
+        return true;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setError(message);
+        if (command === "start" && isNotGitRepoError(message)) {
+          setGitInit({
+            kind: "needsInit",
+            projectId: selectedNode.targetStarId,
+            rawError: message
+          });
+          setGitInitError(null);
+          setError(null);
+        } else {
+          setError(message);
+        }
+        return false;
       } finally {
         setNodeCommandInFlight(null);
       }
@@ -274,6 +343,96 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
       selectedNode
     ]
   );
+
+  const handleLoadGitInitPreview = useCallback(async (): Promise<void> => {
+    if (gitInit.kind !== "needsInit") {
+      return;
+    }
+    if (gitInitApi === null) {
+      setGitInitError("ExecutionRun preload API is unavailable. Restart the desktop app.");
+      return;
+    }
+    const projectId = gitInit.projectId;
+    setGitInit({ kind: "previewing", projectId });
+    setGitInitError(null);
+    try {
+      const response = await gitInitApi.previewGitInit({
+        projectId,
+        gitignoreContent: ""
+      });
+      if (!response.ok) {
+        setGitInitError(`Preview failed: ${response.error}`);
+        setGitInit({ kind: "needsInit", projectId, rawError: gitInit.rawError });
+        return;
+      }
+      setGitInit({ kind: "previewLoaded", projectId, preview: response.data });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setGitInitError(`Unexpected preview error: ${message}`);
+      setGitInit({ kind: "needsInit", projectId, rawError: gitInit.rawError });
+    }
+  }, [gitInit, gitInitApi]);
+
+  const handleConfirmGitInit = useCallback(async (): Promise<void> => {
+    if (gitInit.kind !== "needsInit" && gitInit.kind !== "previewLoaded") {
+      return;
+    }
+    if (gitInitApi === null) {
+      setGitInitError("ExecutionRun preload API is unavailable. Restart the desktop app.");
+      return;
+    }
+    const projectId = gitInit.projectId;
+    setGitInit({ kind: "initializing", projectId });
+    setGitInitError(null);
+    try {
+      let gitignoreContent =
+        gitInit.kind === "previewLoaded" ? gitInit.preview.suggestedGitignore : "";
+      if (gitignoreContent.length === 0) {
+        const previewResponse = await gitInitApi.previewGitInit({
+          projectId,
+          gitignoreContent: ""
+        });
+        if (!previewResponse.ok) {
+          setGitInitError(`Could not load .gitignore suggestion: ${previewResponse.error}`);
+          setGitInit({ kind: "needsInit", projectId, rawError: "" });
+          return;
+        }
+        gitignoreContent = previewResponse.data.suggestedGitignore;
+      }
+
+      const initResponse = await gitInitApi.initializeGit({
+        projectId,
+        gitignoreContent
+      });
+      if (!initResponse.ok) {
+        setGitInitError(`git init failed: ${initResponse.error}`);
+        setGitInit({ kind: "needsInit", projectId, rawError: "" });
+        return;
+      }
+
+      setGitInit({
+        kind: "retrying",
+        projectId,
+        commitSha: initResponse.data.initialCommitSha
+      });
+      const started = await runSelectedNodeCommand("start");
+      if (started) {
+        setGitInit({ kind: "idle" });
+        setGitInitError(null);
+      } else {
+        setGitInit((current) => (current.kind === "retrying" ? { kind: "idle" } : current));
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setGitInitError(`Unexpected init error: ${message}`);
+      setGitInit({ kind: "needsInit", projectId, rawError: "" });
+    }
+  }, [gitInit, gitInitApi, runSelectedNodeCommand]);
+
+  const handleCancelGitInit = useCallback((): void => {
+    setGitInit({ kind: "idle" });
+    setGitInitError(null);
+  }, []);
 
   const runSelectedNodeWorktreeCommand = useCallback(
     async (command: ExecutionNodeWorktreeCommandKind): Promise<void> => {
@@ -408,6 +567,25 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
     runCommandInFlight
   ]);
 
+  const openRunTelemetry = useCallback(
+    (executionRunId: string): void => {
+      setSelectedRunId(executionRunId);
+      setDetail(null);
+      setAuditEntries([]);
+      setSelectedNodeId(null);
+      void refresh(executionRunId);
+    },
+    [refresh]
+  );
+
+  const closeRunTelemetry = useCallback((): void => {
+    setSelectedRunId(null);
+    setDetail(null);
+    setAuditEntries([]);
+    setSelectedNodeId(null);
+    setFollowUpPrompt("");
+  }, []);
+
   const createSingleRun = useCallback(async (): Promise<void> => {
     if (
       api === null ||
@@ -421,14 +599,49 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
     setRunCommandInFlight("create");
     try {
       const state = await createSingleExecutionRun(api, createDraft);
-      setCreateDraft({ title: "", targetStarId: "", prompt: "" });
-      setRuns((current) => sortRuns([...current.filter((run) => run.id !== state.run.id), state.run]));
-      setSelectedRunId(state.run.id);
-      setDetail(state);
-      setSelectedNodeId(state.nodes[0]?.id ?? null);
+      let effectiveState = state;
+      const firstNode = state.nodes[0] ?? null;
+      let startError: string | null = null;
+      if (firstNode !== null) {
+        const startResponse = await api.startNode({
+          executionRunId: state.run.id,
+          executionNodeId: firstNode.id
+        });
+        if (startResponse.ok) {
+          effectiveState = applyNodeCommandResponseToState(state, startResponse.data);
+        } else {
+          startError = `executionRun:startNode failed: ${startResponse.error}`;
+          if (isNotGitRepoError(startError)) {
+            setGitInit({
+              kind: "needsInit",
+              projectId: firstNode.targetStarId,
+              rawError: startError
+            });
+            setGitInitError(null);
+            startError = null;
+          }
+        }
+      }
+      setCreateDraft({
+        title: "",
+        targetMode: "existingProject",
+        targetStarId: props.composerStarId ?? "",
+        newProjectName: "",
+        repoLocation: createDraft.repoLocation ?? props.catalogRoot ?? "",
+        prompt: ""
+      });
+      setRuns((current) =>
+        sortRuns([
+          ...current.filter((run) => run.id !== effectiveState.run.id),
+          effectiveState.run
+        ])
+      );
+      setSelectedRunId(effectiveState.run.id);
+      setDetail(effectiveState);
+      setSelectedNodeId(effectiveState.nodes[0]?.id ?? null);
       setAuditEntries([]);
-      setError(null);
-      await refresh(state.run.id);
+      setError(startError);
+      await refresh(effectiveState.run.id, { showLoading: false });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
@@ -441,9 +654,26 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
     createDraft,
     loading,
     nodeCommandInFlight,
+    props.catalogRoot,
+    props.composerStarId,
     refresh,
     runCommandInFlight
   ]);
+
+  const handleFleetLaunched = useCallback(
+    (result: FleetLaunchResult): void => {
+      if (result.kind !== "executionRun") {
+        return;
+      }
+      setSelectedRunId(result.id);
+      setDetail(null);
+      setAuditEntries([]);
+      setSelectedNodeId(null);
+      setDeploymentMode("single");
+      void refresh(result.id);
+    },
+    [refresh]
+  );
 
   useEffect(() => {
     if (api === null) {
@@ -454,9 +684,9 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
       if (cancelled) {
         return;
       }
-      await refresh();
+      await refresh(selectedRunIdRef.current, { showLoading: false });
     };
-    void tick();
+    void refresh(selectedRunIdRef.current, { showLoading: !hasInitialSnapshot });
     const handle = setInterval(() => {
       void tick();
     }, props.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS);
@@ -464,7 +694,7 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
       cancelled = true;
       clearInterval(handle);
     };
-  }, [api, props.refreshIntervalMs, refresh]);
+  }, [api, hasInitialSnapshot, props.refreshIntervalMs, refresh]);
 
   useEffect(() => {
     setSelectedNodeId((current) => {
@@ -480,7 +710,31 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
 
   useEffect(() => {
     setFollowUpPrompt("");
+    setGitInit({ kind: "idle" });
+    setGitInitError(null);
   }, [selectedNodeId]);
+
+  useEffect(() => {
+    if (props.composerStarId === undefined || props.composerStarId === null) {
+      return;
+    }
+    setCreateDraft((current) =>
+      current.targetMode === "existingProject" && current.targetStarId.trim().length === 0
+        ? { ...current, targetStarId: props.composerStarId ?? "" }
+        : current
+    );
+  }, [props.composerStarId]);
+
+  useEffect(() => {
+    if (props.catalogRoot === undefined || props.catalogRoot.trim().length === 0) {
+      return;
+    }
+    setCreateDraft((current) =>
+      (current.repoLocation ?? "").trim().length === 0
+        ? { ...current, repoLocation: props.catalogRoot ?? "" }
+        : current
+    );
+  }, [props.catalogRoot]);
 
   useEffect(() => {
     if (api === null) {
@@ -489,11 +743,11 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
     return api.onEvent((event) => {
       setRuns((current) => applyExecutionRunEventToRuns(current, event));
       setDetail((current) => applyExecutionRunEventToDetail(current, event));
-      if (event.type === "node.changed") {
+      if (event.type === "node.changed" && event.executionRunId === selectedRunId) {
         setSelectedNodeId((current) => current ?? event.executionNodeId);
       }
     });
-  }, [api]);
+  }, [api, selectedRunId]);
 
   const sortedRuns = useMemo(() => sortRuns(runs), [runs]);
   const activeRunCount = sortedRuns.filter((run) => !isTerminalRunStatus(run.status)).length;
@@ -518,7 +772,7 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
     <div data-component="andromeda-execution-runs-workspace" style={ROOT_STYLE}>
       <header style={HEADER_STYLE}>
         <div style={TITLE_GROUP_STYLE}>
-          <h2 style={WORKSPACE_TITLE_STYLE}>Execution runs</h2>
+          <h2 style={WORKSPACE_TITLE_STYLE}>Mission Control</h2>
           <span style={SUMMARY_STYLE}>
             {activeRunCount} active / {sortedRuns.length} total
           </span>
@@ -542,42 +796,54 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
         </div>
       ) : null}
 
-      <div style={WORKSPACE_GRID_STYLE}>
+      <div style={MISSION_CONTROL_STACK_STYLE}>
         <section aria-label="Execution run list" style={LIST_PANEL_STYLE}>
           <div style={SECTION_HEADER_STYLE}>
             <h3 style={SECTION_HEADING_STYLE}>Runs</h3>
             <span style={SUMMARY_STYLE}>{loading ? "loading" : `${sortedRuns.length} records`}</span>
           </div>
-          <CreateSingleRunForm
-            draft={createDraft}
+          <MissionControlDeploymentPanel
+            mode={deploymentMode}
+            catalog={props.catalog ?? []}
+            composerStarId={props.composerStarId ?? null}
+            catalogRoot={props.catalogRoot ?? ""}
+            singleDraft={createDraft}
             disabled={api === null || anyOperationBusy}
-            submitting={runCommandInFlight === "create"}
-            onChange={setCreateDraft}
-            onSubmit={() => {
+            submittingSingle={runCommandInFlight === "create"}
+            onModeChange={setDeploymentMode}
+            onSingleDraftChange={setCreateDraft}
+            onSingleSubmit={() => {
               void createSingleRun();
             }}
+            onFleetLaunched={handleFleetLaunched}
           />
+          {gitInit.kind !== "idle" ? (
+            <GitInitAffordance
+              phase={gitInit}
+              error={gitInitError}
+              onLoadPreview={() => {
+                void handleLoadGitInitPreview();
+              }}
+              onConfirm={() => {
+                void handleConfirmGitInit();
+              }}
+              onCancel={handleCancelGitInit}
+            />
+          ) : null}
           {sortedRuns.length === 0 ? (
             <p style={EMPTY_HINT_STYLE}>No execution runs yet.</p>
           ) : (
-            <ul style={LIST_RESET_STYLE}>
+            <ul style={RUN_LIST_STYLE}>
               {sortedRuns.map((run) => {
                 const active = run.id === selectedRunId;
                 return (
-                  <li key={run.id}>
-                    <button
-                      type="button"
-                      data-execution-run-id={run.id}
-                      data-active={active}
-                      onClick={() => {
-                        setSelectedRunId(run.id);
-                        setDetail(null);
-                        setAuditEntries([]);
-                        setSelectedNodeId(null);
-                        void refresh(run.id);
-                      }}
-                      style={buildRunRowStyle(run.status, active)}
-                    >
+                  <li
+                    key={run.id}
+                    data-execution-run-id={run.id}
+                    data-active={active}
+                    style={buildRunRowStyle(run.status, active)}
+                  >
+                    <div style={RUN_ROW_MAIN_STYLE}>
                       <span style={RUN_TITLE_STYLE}>{run.title}</span>
                       <span style={RUN_META_STYLE}>
                         <StatusBadge status={run.status} />
@@ -588,6 +854,17 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
                         <span>{formatTopology(run)}</span>
                         <span>updated {formatCompactDate(run.updatedAt)}</span>
                       </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-action="execution-runs-open-telemetry"
+                      data-execution-run-id={run.id}
+                      onClick={() => {
+                        openRunTelemetry(run.id);
+                      }}
+                      style={buildActionButtonStyle(false, active ? "primary" : "neutral")}
+                    >
+                      Telemetry
                     </button>
                   </li>
                 );
@@ -596,51 +873,54 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
           )}
         </section>
 
-        <ExecutionRunDetailPanel
-          selectedRunId={selectedRunId}
-          detail={detail}
-          apiAvailable={api !== null}
-          auditEntries={auditEntries}
-          selectedNode={selectedNode}
-          selectedNodeId={selectedNodeId}
-          loading={loading}
-          nodeCommandInFlight={nodeCommandInFlight}
-          runCommandInFlight={runCommandInFlight}
-          auditRefreshing={auditRefreshing}
-          followUpPrompt={followUpPrompt}
-          onSelectNode={setSelectedNodeId}
-          onFollowUpPromptChange={setFollowUpPrompt}
-          onRefreshRun={() => {
-            void refresh(selectedRunId);
-          }}
-          onStartSelectedNode={() => {
-            void runSelectedNodeCommand("start");
-          }}
-          onCompleteSelectedNode={() => {
-            void runSelectedNodeCommand("complete");
-          }}
-          onAbortSelectedNode={() => {
-            void runSelectedNodeCommand("abort");
-          }}
-          onRevealSelectedNodeWorktree={() => {
-            void runSelectedNodeWorktreeCommand("revealWorktree");
-          }}
-          onMergeSelectedNodeWorktree={() => {
-            void runSelectedNodeWorktreeCommand("mergeWorktree");
-          }}
-          onDiscardSelectedNodeWorktree={() => {
-            void runSelectedNodeWorktreeCommand("discardWorktree");
-          }}
-          onFollowUpSelectedNode={() => {
-            void followUpSelectedNode(followUpPrompt);
-          }}
-          onAbortSelectedRun={() => {
-            void abortSelectedRun();
-          }}
-          onRefreshAudit={() => {
-            void refreshAudit();
-          }}
-        />
+        {selectedRunId !== null ? (
+          <ExecutionRunDetailPanel
+            selectedRunId={selectedRunId}
+            detail={detail}
+            apiAvailable={api !== null}
+            auditEntries={auditEntries}
+            selectedNode={selectedNode}
+            selectedNodeId={selectedNodeId}
+            loading={loading}
+            nodeCommandInFlight={nodeCommandInFlight}
+            runCommandInFlight={runCommandInFlight}
+            auditRefreshing={auditRefreshing}
+            followUpPrompt={followUpPrompt}
+            onSelectNode={setSelectedNodeId}
+            onFollowUpPromptChange={setFollowUpPrompt}
+            onRefreshRun={() => {
+              void refresh(selectedRunId);
+            }}
+            onStartSelectedNode={() => {
+              void runSelectedNodeCommand("start");
+            }}
+            onCompleteSelectedNode={() => {
+              void runSelectedNodeCommand("complete");
+            }}
+            onAbortSelectedNode={() => {
+              void runSelectedNodeCommand("abort");
+            }}
+            onRevealSelectedNodeWorktree={() => {
+              void runSelectedNodeWorktreeCommand("revealWorktree");
+            }}
+            onMergeSelectedNodeWorktree={() => {
+              void runSelectedNodeWorktreeCommand("mergeWorktree");
+            }}
+            onDiscardSelectedNodeWorktree={() => {
+              void runSelectedNodeWorktreeCommand("discardWorktree");
+            }}
+            onFollowUpSelectedNode={() => {
+              void followUpSelectedNode(followUpPrompt);
+            }}
+            onAbortSelectedRun={() => {
+              void abortSelectedRun();
+            }}
+            onRefreshAudit={() => {
+              void refreshAudit();
+            }}
+            onCloseTelemetry={closeRunTelemetry}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -670,6 +950,7 @@ interface ExecutionRunDetailPanelProps {
   readonly onFollowUpSelectedNode: () => void;
   readonly onAbortSelectedRun: () => void;
   readonly onRefreshAudit: () => void;
+  readonly onCloseTelemetry: () => void;
 }
 
 export interface ExecutionNodeControlState {
@@ -800,20 +1081,48 @@ export function applyExecutionRunEventToDetail(
   };
 }
 
+function applyNodeCommandResponseToState(
+  state: ExecutionRunWithNodesPayload,
+  response: ExecutionRunNodeCommandResponsePayload
+): ExecutionRunWithNodesPayload {
+  return {
+    run: response.run,
+    nodes: [
+      ...state.nodes.filter((node) => node.id !== response.node.id),
+      response.node
+    ].sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+  };
+}
+
 export function buildCreateSingleExecutionRunPayload(
   draft: CreateSingleExecutionRunDraft
 ): ExecutionRunCreateSingleRunRequestPayload {
   const title = draft.title.trim();
   const targetStarId = draft.targetStarId.trim();
+  const newProjectName = (draft.newProjectName ?? "").trim();
+  const repoLocation = (draft.repoLocation ?? "").trim();
   const prompt = draft.prompt.trim();
   if (title.length === 0) {
     throw new Error("executionRun:createSingleRun failed: title cannot be empty");
   }
-  if (targetStarId.length === 0) {
-    throw new Error("executionRun:createSingleRun failed: targetStarId cannot be empty");
-  }
   if (prompt.length === 0) {
     throw new Error("executionRun:createSingleRun failed: prompt cannot be empty");
+  }
+  if (draft.targetMode === "newProject") {
+    if (newProjectName.length === 0) {
+      throw new Error("executionRun:createSingleRun failed: new project name cannot be empty");
+    }
+    if (repoLocation.length === 0) {
+      throw new Error("executionRun:createSingleRun failed: new project location cannot be empty");
+    }
+    return {
+      title,
+      target: { kind: "newProject", name: newProjectName, repoLocation },
+      prompt
+    };
+  }
+  if (targetStarId.length === 0) {
+    throw new Error("executionRun:createSingleRun failed: targetStarId cannot be empty");
   }
   return {
     title,
@@ -834,8 +1143,73 @@ export async function createSingleExecutionRun(
   return response.data;
 }
 
+interface MissionControlDeploymentPanelProps {
+  readonly mode: DeploymentMode;
+  readonly catalog: readonly ProjectCatalogEntry[];
+  readonly composerStarId: string | null;
+  readonly catalogRoot: string;
+  readonly singleDraft: CreateSingleExecutionRunDraft;
+  readonly disabled: boolean;
+  readonly submittingSingle: boolean;
+  readonly onModeChange: (mode: DeploymentMode) => void;
+  readonly onSingleDraftChange: (draft: CreateSingleExecutionRunDraft) => void;
+  readonly onSingleSubmit: () => void;
+  readonly onFleetLaunched: (result: FleetLaunchResult) => void;
+}
+
+function MissionControlDeploymentPanel(props: MissionControlDeploymentPanelProps): ReactElement {
+  return (
+    <section aria-label="Mission deployment" style={DEPLOYMENT_PANEL_STYLE}>
+      <div role="tablist" aria-label="Deployment mode" style={DEPLOYMENT_MODE_SWITCHER_STYLE}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.mode === "single"}
+          data-action="mission-control-mode-single"
+          data-active={props.mode === "single"}
+          onClick={() => props.onModeChange("single")}
+          style={buildDeploymentModeButtonStyle(props.mode === "single")}
+        >
+          Single agent
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.mode === "fleet"}
+          data-action="mission-control-mode-fleet"
+          data-active={props.mode === "fleet"}
+          onClick={() => props.onModeChange("fleet")}
+          style={buildDeploymentModeButtonStyle(props.mode === "fleet")}
+        >
+          Fleet
+        </button>
+      </div>
+      {props.mode === "single" ? (
+        <CreateSingleRunForm
+          draft={props.singleDraft}
+          catalog={props.catalog}
+          catalogRoot={props.catalogRoot}
+          disabled={props.disabled}
+          submitting={props.submittingSingle}
+          onChange={props.onSingleDraftChange}
+          onSubmit={props.onSingleSubmit}
+        />
+      ) : (
+        <FleetOrchestrator
+          catalog={props.catalog}
+          catalogRoot={props.catalogRoot}
+          composerStarId={props.composerStarId}
+          onLaunched={props.onFleetLaunched}
+        />
+      )}
+    </section>
+  );
+}
+
 interface CreateSingleRunFormProps {
   readonly draft: CreateSingleExecutionRunDraft;
+  readonly catalog: readonly ProjectCatalogEntry[];
+  readonly catalogRoot: string;
   readonly disabled: boolean;
   readonly submitting: boolean;
   readonly onChange: (draft: CreateSingleExecutionRunDraft) => void;
@@ -844,15 +1218,31 @@ interface CreateSingleRunFormProps {
 
 function CreateSingleRunForm(props: CreateSingleRunFormProps): ReactElement {
   const title = props.draft.title.trim();
+  const targetMode = props.draft.targetMode ?? "existingProject";
   const targetStarId = props.draft.targetStarId.trim();
+  const newProjectName = (props.draft.newProjectName ?? "").trim();
+  const repoLocation = (props.draft.repoLocation ?? props.catalogRoot).trim();
   const prompt = props.draft.prompt.trim();
+  const projectOptions = props.catalog.filter((project) => project.lifecycle !== "dormant");
+  const targetReady =
+    targetMode === "existingProject"
+      ? targetStarId.length > 0
+      : newProjectName.length > 0 && repoLocation.length > 0;
   const submitDisabled =
-    props.disabled || title.length === 0 || targetStarId.length === 0 || prompt.length === 0;
+    props.disabled || title.length === 0 || !targetReady || prompt.length === 0;
+  const submitLabel =
+    targetMode === "newProject"
+      ? props.submitting
+        ? "Creating project"
+        : "Create project and launch"
+      : props.submitting
+        ? "Launching"
+        : "Launch single agent";
 
   return (
     <form
       aria-label="Create execution run"
-      style={CREATE_RUN_FORM_STYLE}
+      style={SINGLE_RUN_FORM_STYLE}
       onSubmit={(event) => {
         event.preventDefault();
         props.onSubmit();
@@ -872,20 +1262,117 @@ function CreateSingleRunForm(props: CreateSingleRunFormProps): ReactElement {
             style={buildTextInputStyle(props.disabled)}
           />
         </label>
-        <label style={FIELD_LABEL_STYLE}>
+        <div style={FIELD_LABEL_STYLE}>
           <span>Target</span>
-          <input
-            aria-label="Target star id"
-            data-input="execution-runs-create-target"
-            value={props.draft.targetStarId}
-            disabled={props.disabled}
-            onChange={(event) =>
-              props.onChange({ ...props.draft, targetStarId: event.currentTarget.value })
-            }
-            style={buildTextInputStyle(props.disabled)}
-          />
-        </label>
+          <div role="tablist" aria-label="Single agent target" style={TARGET_MODE_SWITCHER_STYLE}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={targetMode === "existingProject"}
+              data-action="execution-runs-target-existing-project"
+              data-active={targetMode === "existingProject"}
+              disabled={props.disabled}
+              onClick={() =>
+                props.onChange({ ...props.draft, targetMode: "existingProject" })
+              }
+              style={buildTargetModeButtonStyle(
+                targetMode === "existingProject",
+                props.disabled
+              )}
+            >
+              Existing
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={targetMode === "newProject"}
+              data-action="execution-runs-target-new-project"
+              data-active={targetMode === "newProject"}
+              disabled={props.disabled}
+              onClick={() =>
+                props.onChange({
+                  ...props.draft,
+                  targetMode: "newProject",
+                  repoLocation:
+                    (props.draft.repoLocation ?? "").trim().length > 0
+                      ? props.draft.repoLocation ?? props.catalogRoot
+                      : props.catalogRoot
+                })
+              }
+              style={buildTargetModeButtonStyle(
+                targetMode === "newProject",
+                props.disabled
+              )}
+            >
+              New
+            </button>
+          </div>
+        </div>
       </div>
+      {targetMode === "existingProject" ? (
+        <label style={FIELD_LABEL_STYLE}>
+          <span>Project</span>
+          {projectOptions.length > 0 ? (
+            <select
+              aria-label="Project target"
+              data-input="execution-runs-create-target"
+              value={props.draft.targetStarId}
+              disabled={props.disabled}
+              onChange={(event) =>
+                props.onChange({ ...props.draft, targetStarId: event.currentTarget.value })
+              }
+              style={buildTextInputStyle(props.disabled)}
+            >
+              <option value="">Select...</option>
+              {projectOptions.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label="Target star id"
+              data-input="execution-runs-create-target"
+              value={props.draft.targetStarId}
+              disabled={props.disabled}
+              onChange={(event) =>
+                props.onChange({ ...props.draft, targetStarId: event.currentTarget.value })
+              }
+              style={buildTextInputStyle(props.disabled)}
+            />
+          )}
+        </label>
+      ) : (
+        <div style={CREATE_RUN_FIELD_GRID_STYLE}>
+          <label style={FIELD_LABEL_STYLE}>
+            <span>Project name</span>
+            <input
+              aria-label="New project name"
+              data-input="execution-runs-create-new-project-name"
+              value={props.draft.newProjectName ?? ""}
+              disabled={props.disabled}
+              onChange={(event) =>
+                props.onChange({ ...props.draft, newProjectName: event.currentTarget.value })
+              }
+              style={buildTextInputStyle(props.disabled)}
+            />
+          </label>
+          <label style={FIELD_LABEL_STYLE}>
+            <span>Parent folder</span>
+            <input
+              aria-label="New project parent folder"
+              data-input="execution-runs-create-new-project-location"
+              value={props.draft.repoLocation ?? props.catalogRoot}
+              disabled={props.disabled}
+              onChange={(event) =>
+                props.onChange({ ...props.draft, repoLocation: event.currentTarget.value })
+              }
+              style={buildTextInputStyle(props.disabled)}
+            />
+          </label>
+        </div>
+      )}
       <label style={FIELD_LABEL_STYLE}>
         <span>Prompt</span>
         <input
@@ -905,27 +1392,129 @@ function CreateSingleRunForm(props: CreateSingleRunFormProps): ReactElement {
         disabled={submitDisabled}
         style={buildActionButtonStyle(submitDisabled, "primary")}
       >
-        {props.submitting ? "Creating" : "Create run"}
+        {submitLabel}
       </button>
     </form>
+  );
+}
+
+function GitInitAffordance(props: {
+  readonly phase: Exclude<GitInitPhase, { readonly kind: "idle" }>;
+  readonly error: string | null;
+  readonly onLoadPreview: () => void;
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+}): ReactElement {
+  const busy =
+    props.phase.kind === "previewing" ||
+    props.phase.kind === "initializing" ||
+    props.phase.kind === "retrying";
+  const headline = gitInitHeadline(props.phase);
+  const description = gitInitDescription(props.phase);
+
+  return (
+    <section
+      aria-label="Initialize git for project"
+      data-component="andromeda-execution-run-git-init"
+      data-phase={props.phase.kind}
+      style={GIT_INIT_PANEL_STYLE}
+    >
+      <div style={RUN_ROW_MAIN_STYLE}>
+        <strong style={NODE_TITLE_STYLE}>{headline}</strong>
+        <span style={BODY_COPY_STYLE}>{description}</span>
+      </div>
+
+      {props.phase.kind === "previewLoaded" && props.phase.preview.filesToCommit.length > 0 ? (
+        <ul style={GIT_INIT_FILE_LIST_STYLE}>
+          {props.phase.preview.filesToCommit.map((file) => (
+            <li key={file} style={GIT_INIT_FILE_ROW_STYLE}>
+              {file}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {props.phase.kind === "previewLoaded" ? (
+        <details style={SUMMARY_STYLE}>
+          <summary style={DETAILS_SUMMARY_STYLE}>Suggested .gitignore</summary>
+          <pre style={GITIGNORE_PREVIEW_STYLE}>{props.phase.preview.suggestedGitignore}</pre>
+        </details>
+      ) : null}
+
+      <div style={RUN_CONTROL_BUTTONS_STYLE}>
+        {props.phase.kind === "needsInit" || props.phase.kind === "previewLoaded" ? (
+          <>
+            <button
+              type="button"
+              data-action="execution-runs-git-init-confirm"
+              onClick={props.onConfirm}
+              disabled={busy}
+              style={buildActionButtonStyle(busy, "primary")}
+            >
+              Initialize git and retry start
+            </button>
+            {props.phase.kind === "needsInit" ? (
+              <button
+                type="button"
+                data-action="execution-runs-git-init-preview"
+                onClick={props.onLoadPreview}
+                disabled={busy}
+                style={buildActionButtonStyle(busy, "neutral")}
+              >
+                Preview commit
+              </button>
+            ) : null}
+            <button
+              type="button"
+              data-action="execution-runs-git-init-cancel"
+              onClick={props.onCancel}
+              disabled={busy}
+              style={buildActionButtonStyle(busy, "neutral")}
+            >
+              Cancel
+            </button>
+          </>
+        ) : null}
+      </div>
+
+      {props.error !== null ? (
+        <div role="alert" style={ERROR_STYLE}>
+          {props.error}
+        </div>
+      ) : null}
+    </section>
   );
 }
 
 export function ExecutionRunDetailPanel(props: ExecutionRunDetailPanelProps): ReactElement {
   if (props.selectedRunId === null) {
     return (
-      <section aria-label="Execution run detail" style={DETAIL_PANEL_STYLE}>
-        <h3 style={SECTION_HEADING_STYLE}>Detail</h3>
-        <p style={EMPTY_HINT_STYLE}>Select a run to inspect its nodes and audit stream.</p>
+      <section aria-label="Mission telemetry" style={DETAIL_PANEL_STYLE}>
+        <h3 style={SECTION_HEADING_STYLE}>Mission telemetry</h3>
+        <p style={EMPTY_HINT_STYLE}>Open telemetry from a run to inspect nodes and audit events.</p>
       </section>
     );
   }
 
   if (props.detail === null) {
     return (
-      <section aria-label="Execution run detail" style={DETAIL_PANEL_STYLE}>
-        <h3 style={SECTION_HEADING_STYLE}>Detail</h3>
-        <p style={EMPTY_HINT_STYLE}>Run {shortId(props.selectedRunId)} is no longer available.</p>
+      <section aria-label="Mission telemetry" style={DETAIL_PANEL_STYLE}>
+        <div style={DETAIL_HEADER_STYLE}>
+          <h3 style={SECTION_HEADING_STYLE}>Mission telemetry</h3>
+          <button
+            type="button"
+            data-action="execution-runs-close-telemetry"
+            onClick={props.onCloseTelemetry}
+            style={buildActionButtonStyle(false, "neutral")}
+          >
+            Close
+          </button>
+        </div>
+        <p style={EMPTY_HINT_STYLE}>
+          {props.loading
+            ? "Loading mission telemetry..."
+            : `Run ${shortId(props.selectedRunId)} is no longer available.`}
+        </p>
       </section>
     );
   }
@@ -975,12 +1564,23 @@ export function ExecutionRunDetailPanel(props: ExecutionRunDetailPanelProps): Re
     >
       <header style={DETAIL_HEADER_STYLE}>
         <div style={TITLE_GROUP_STYLE}>
-          <h3 style={DETAIL_TITLE_STYLE}>{run.title}</h3>
+          <h3 style={SECTION_HEADING_STYLE}>Mission telemetry</h3>
+          <span style={DETAIL_TITLE_STYLE}>{run.title}</span>
           <span style={SUMMARY_STYLE}>
             {formatTarget(run.target)} / {formatCompactDate(run.createdAt)}
           </span>
         </div>
-        <StatusBadge status={run.status} />
+        <div style={TELEMETRY_HEADER_ACTIONS_STYLE}>
+          <StatusBadge status={run.status} />
+          <button
+            type="button"
+            data-action="execution-runs-close-telemetry"
+            onClick={props.onCloseTelemetry}
+            style={buildActionButtonStyle(false, "neutral")}
+          >
+            Close
+          </button>
+        </div>
       </header>
 
       <div style={RUN_CONTROL_BAR_STYLE} aria-label="Execution run controls">
@@ -1240,6 +1840,8 @@ function resolveWindowExecutionRunApi(): ExecutionRunWorkspaceApi | null {
     typeof api.getRun !== "function" ||
     typeof api.inspectAudit !== "function" ||
     typeof api.createSingleRun !== "function" ||
+    typeof api.previewGitInit !== "function" ||
+    typeof api.initializeGit !== "function" ||
     typeof api.startNode !== "function" ||
     typeof api.followUpNode !== "function" ||
     typeof api.completeNode !== "function" ||
@@ -1255,6 +1857,24 @@ function resolveWindowExecutionRunApi(): ExecutionRunWorkspaceApi | null {
   return api;
 }
 
+function resolveWindowGitInitApi(): ExecutionRunGitInitApi | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const api = window.andromeda?.executionRun;
+  if (
+    api === undefined ||
+    typeof api.previewGitInit !== "function" ||
+    typeof api.initializeGit !== "function"
+  ) {
+    return null;
+  }
+  return {
+    previewGitInit: api.previewGitInit,
+    initializeGit: api.initializeGit
+  };
+}
+
 function sortRuns(runs: readonly ExecutionRun[]): readonly ExecutionRun[] {
   return [...runs].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
@@ -1266,7 +1886,7 @@ function resolveSelectedRunId(
   if (requestedRunId !== null && runs.some((run) => run.id === requestedRunId)) {
     return requestedRunId;
   }
-  return runs[0]?.id ?? null;
+  return null;
 }
 
 interface NodeWaveGroup {
@@ -1369,6 +1989,40 @@ function formatTarget(target: FleetTarget): string {
   }
 }
 
+export function isNotGitRepoError(rawError: string): boolean {
+  return /is not a git repository/iu.test(rawError);
+}
+
+function gitInitHeadline(phase: Exclude<GitInitPhase, { readonly kind: "idle" }>): string {
+  switch (phase.kind) {
+    case "previewing":
+      return "Loading git baseline preview";
+    case "previewLoaded":
+      return "Review baseline commit";
+    case "initializing":
+      return "Initializing git";
+    case "retrying":
+      return "git initialized, retrying start";
+    case "needsInit":
+      return "This project is not a git repository";
+  }
+}
+
+function gitInitDescription(phase: Exclude<GitInitPhase, { readonly kind: "idle" }>): string {
+  switch (phase.kind) {
+    case "needsInit":
+      return "Agent runs need git worktrees. Andromeda can write a stack-aware .gitignore, create the initial commit, then retry this node.";
+    case "previewing":
+      return "Walking the project filesystem with the suggested .gitignore.";
+    case "previewLoaded":
+      return `${phase.preview.filesToCommit.length} file(s), ${formatBytes(phase.preview.totalBytes)} would be committed.${phase.preview.truncated ? " Preview is truncated." : ""}`;
+    case "initializing":
+      return "Running git init, writing .gitignore, staging files, and creating the baseline commit.";
+    case "retrying":
+      return `Initial commit ${phase.commitSha.slice(0, 7)} created. Restarting the selected execution node.`;
+  }
+}
+
 function formatTopology(run: ExecutionRun): string {
   return `${run.topology.waves.length} wave(s), ${run.topology.rootNodeIds.length} root(s)`;
 }
@@ -1394,6 +2048,12 @@ function shortId(id: string): string {
 function shortPath(path: string): string {
   const parts = path.split(/[/\\]/u);
   return parts.length <= 3 ? path : `.../${parts.slice(-2).join("/")}`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function summarizeAuditEntry(entry: MissionAuditEntry): string {
@@ -1482,12 +2142,12 @@ const WORKSPACE_TITLE_STYLE: CSSProperties = {
   letterSpacing: 0
 };
 
-const WORKSPACE_GRID_STYLE: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(240px, 0.38fr) minmax(0, 0.62fr)",
+const MISSION_CONTROL_STACK_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
   gap: TOKEN_ROW_GAP,
   minWidth: 0,
-  alignItems: "start"
+  alignItems: "stretch"
 };
 
 const LIST_PANEL_STYLE: CSSProperties = {
@@ -1534,6 +2194,14 @@ const DETAIL_HEADER_STYLE: CSSProperties = {
   gap: TOKEN_ROW_GAP
 };
 
+const TELEMETRY_HEADER_ACTIONS_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  flexWrap: "wrap",
+  gap: "6px"
+};
+
 const RUN_CONTROL_BAR_STYLE: CSSProperties = {
   display: "flex",
   justifyContent: "space-between",
@@ -1565,14 +2233,84 @@ const RUN_CONTROL_BUTTONS_STYLE: CSSProperties = {
   gap: "6px"
 };
 
-const CREATE_RUN_FORM_STYLE: CSSProperties = {
+const DEPLOYMENT_PANEL_STYLE: CSSProperties = {
   display: "flex",
   flexDirection: "column",
-  gap: "7px",
+  gap: "8px",
   padding: "8px",
   border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${TOKEN_HAIRLINE}`,
   borderRadius: "4px",
   backgroundColor: TOKEN_SHELL_SURFACE
+};
+
+const GIT_INIT_PANEL_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "8px",
+  padding: "10px",
+  border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${TOKEN_APPROVAL_REQUIRED}`,
+  borderLeftWidth: "3px",
+  borderRadius: "4px",
+  backgroundColor: TOKEN_PANEL_SURFACE
+};
+
+const GIT_INIT_FILE_LIST_STYLE: CSSProperties = {
+  listStyle: "none",
+  margin: 0,
+  padding: "6px 8px",
+  maxHeight: "180px",
+  overflow: "auto",
+  border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${TOKEN_HAIRLINE}`,
+  borderRadius: "4px",
+  backgroundColor: TOKEN_CONTROL_SURFACE
+};
+
+const GIT_INIT_FILE_ROW_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY,
+  fontFamily: MONO_FONT_STACK,
+  fontSize: TOKEN_CAPTION_SIZE,
+  paddingTop: "1px",
+  paddingBottom: "1px"
+};
+
+const DETAILS_SUMMARY_STYLE: CSSProperties = {
+  cursor: "pointer",
+  color: TOKEN_TEXT_SECONDARY
+};
+
+const GITIGNORE_PREVIEW_STYLE: CSSProperties = {
+  marginTop: "6px",
+  maxHeight: "160px",
+  overflow: "auto",
+  whiteSpace: "pre",
+  padding: "8px",
+  border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${TOKEN_HAIRLINE}`,
+  borderRadius: "4px",
+  backgroundColor: TOKEN_CONTROL_SURFACE,
+  color: TOKEN_TEXT_PRIMARY,
+  fontFamily: MONO_FONT_STACK,
+  fontSize: "0.72rem"
+};
+
+const DEPLOYMENT_MODE_SWITCHER_STYLE: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+  gap: "4px",
+  padding: "3px",
+  border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${TOKEN_PANEL_BORDER}`,
+  borderRadius: "4px",
+  backgroundColor: TOKEN_CONTROL_SURFACE
+};
+
+const TARGET_MODE_SWITCHER_STYLE: CSSProperties = {
+  ...DEPLOYMENT_MODE_SWITCHER_STYLE,
+  minHeight: "30px"
+};
+
+const SINGLE_RUN_FORM_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "7px"
 };
 
 const CREATE_RUN_FIELD_GRID_STYLE: CSSProperties = {
@@ -1651,6 +2389,18 @@ const LIST_RESET_STYLE: CSSProperties = {
   gap: "6px"
 };
 
+const RUN_LIST_STYLE: CSSProperties = {
+  ...LIST_RESET_STYLE,
+  gap: "8px"
+};
+
+const RUN_ROW_MAIN_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "4px",
+  minWidth: 0
+};
+
 const RUN_TITLE_STYLE: CSSProperties = {
   display: "block",
   color: TOKEN_TEXT_PRIMARY,
@@ -1674,7 +2424,7 @@ const RUN_META_STYLE: CSSProperties = {
 
 const METRIC_GRID_STYLE: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
   gap: "6px",
   margin: 0
 };
@@ -1796,6 +2546,28 @@ const AUDIT_SUMMARY_STYLE: CSSProperties = {
 
 type ActionButtonTone = "primary" | "neutral" | "danger";
 
+function buildDeploymentModeButtonStyle(active: boolean): CSSProperties {
+  return {
+    minHeight: "28px",
+    border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${active ? TOKEN_FOCUS_RING : TOKEN_PANEL_BORDER}`,
+    borderRadius: "3px",
+    backgroundColor: active ? TOKEN_STATUS_READY_SURFACE : TOKEN_CONTROL_SURFACE,
+    color: active ? TOKEN_STATUS_READY_TEXT : TOKEN_TEXT_SECONDARY,
+    cursor: "pointer",
+    fontFamily: "inherit",
+    fontSize: TOKEN_CAPTION_SIZE,
+    fontWeight: 700
+  };
+}
+
+function buildTargetModeButtonStyle(active: boolean, disabled: boolean): CSSProperties {
+  return {
+    ...buildDeploymentModeButtonStyle(active),
+    color: disabled ? TOKEN_TEXT_SECONDARY : active ? TOKEN_STATUS_READY_TEXT : TOKEN_TEXT_SECONDARY,
+    cursor: disabled ? "not-allowed" : "pointer"
+  };
+}
+
 function buildActionButtonStyle(disabled: boolean, tone: ActionButtonTone): CSSProperties {
   const borderColor =
     tone === "danger" ? TOKEN_DENIED : tone === "primary" ? TOKEN_FOCUS_RING : TOKEN_PANEL_BORDER;
@@ -1842,15 +2614,15 @@ function buildTextInputStyle(disabled: boolean): CSSProperties {
 function buildRunRowStyle(status: ExecutionRunStatus, active: boolean): CSSProperties {
   return {
     width: "100%",
-    display: "flex",
-    flexDirection: "column",
-    gap: "4px",
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 1fr) auto",
+    alignItems: "center",
+    gap: "10px",
     padding: "8px 10px",
     border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${active ? TOKEN_FOCUS_RING : statusAccent(status)}`,
     borderLeftWidth: "3px",
     borderRadius: "4px",
     backgroundColor: active ? TOKEN_CONTROL_SURFACE_HOVER : TOKEN_CONTROL_SURFACE,
-    cursor: "pointer",
     textAlign: "left"
   };
 }

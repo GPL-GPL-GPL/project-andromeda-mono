@@ -17,10 +17,13 @@ import type {
 } from "@andromeda/shared/domain/types";
 
 import {
+  beginProjectModeTransition,
   buildCatalogProjectSections,
+  completeProjectModeTransition,
   removeProjectFromViewInStars,
   renderFirstRunPhase,
   renderProbePhase,
+  returnToGalaxyMode,
   restoreProjectToViewInStars,
   type ProbeState
 } from "./App";
@@ -245,6 +248,40 @@ describe("catalog project view state", () => {
       "gamma",
       "beta"
     ]);
+  });
+});
+
+describe("renderer mode controller", () => {
+  it("starts a tokenized project transition before mounting the project view", () => {
+    expect(beginProjectModeTransition("project-1")).toEqual({
+      mode: "galaxy",
+      selectedProjectId: "project-1",
+      transitionProjectId: "project-1"
+    });
+  });
+
+  it("mounts the project view after transition completion", () => {
+    const pending = beginProjectModeTransition("project-1");
+
+    expect(completeProjectModeTransition(pending)).toEqual({
+      mode: "project",
+      selectedProjectId: "project-1",
+      transitionProjectId: null
+    });
+  });
+
+  it("returns to galaxy mode without discarding the selected project context", () => {
+    expect(
+      returnToGalaxyMode({
+        mode: "project",
+        selectedProjectId: "project-1",
+        transitionProjectId: null
+      })
+    ).toEqual({
+      mode: "galaxy",
+      selectedProjectId: "project-1",
+      transitionProjectId: null
+    });
   });
 });
 
