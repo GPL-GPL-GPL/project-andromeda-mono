@@ -33,7 +33,16 @@ describe("ExecutionActivityIpc", () => {
       list: vi.fn(async () => [state.run]),
       get: vi.fn(async (id: string) => (id === state.run.id ? state : null))
     } as unknown as ExecutionRunService;
-    new ExecutionActivityIpc({ executionRunService: service }).register();
+    const executionSessionDriver = {
+      listActiveSessions: vi.fn(() => [
+        {
+          executionRunId: "run-1",
+          executionNodeId: "node-1",
+          workerId: "worker-1"
+        }
+      ])
+    };
+    new ExecutionActivityIpc({ executionRunService: service, executionSessionDriver }).register();
 
     const summaryHandler = handlers.get(executionActivityIpcChannels.listProjectSummaries);
     const detailHandler = handlers.get(executionActivityIpcChannels.getProjectActivity);
@@ -61,6 +70,7 @@ describe("ExecutionActivityIpc", () => {
       data: {
         activity: {
           projectId: "project-1",
+          liveSessionNodeIds: ["node-1"],
           runs: [
             {
               run: { id: "run-1" },

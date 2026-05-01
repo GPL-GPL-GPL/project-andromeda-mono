@@ -1,0 +1,77 @@
+flowchart TD
+  subgraph R["Renderer"]
+    A["App.tsx"]
+    B["OperationsWorkspace"]
+    C["ExecutionRunsWorkspace"]
+    D["FleetOrchestrator"]
+    V["ProjectViewHost"]
+    T["Session transcript and Files pane"]
+  end
+
+  subgraph P["Preload"]
+    P1["window.andromeda.executionRun"]
+    P2["window.andromeda.executionActivity"]
+    PE["EXECUTION_RUN_EVENT_CHANNEL listener"]
+  end
+
+  subgraph M["Main process IPC"]
+    I1["ExecutionRunIpc"]
+    I2["ExecutionActivityIpc"]
+    BC["broadcast execution run events"]
+  end
+
+  subgraph Dm["Execution domain"]
+    S["ExecutionRunService"]
+    ST["SqlJsExecutionRunStore"]
+    PL["ExecutionRunPlanner"]
+    LM["LegacyExecutionRunMigrator"]
+  end
+
+  subgraph W["Worktree and project state"]
+    WM["FilesystemWorktreeManager"]
+    CR["CatalogRepository / ProjectScanner"]
+  end
+
+  subgraph Rt["Runtime session"]
+    DR["ExecutionSessionDriver"]
+    RP["RuntimeRegistryExecutionNodeSessionPort"]
+    RR["InMemoryRuntimeRegistry"]
+    AA["AndromedaAgentAdapter"]
+    SDK["Claude Agent SDK session"]
+  end
+
+  subgraph E["Events and projections"]
+    AS["AgentSessionService"]
+    AL["LedgerMissionAuditLog"]
+    UR["Usage recorder"]
+    AP["executionActivity projection"]
+  end
+
+  A --> B --> C
+  C -->|"single run draft: title + target + prompt"| P1
+  C -->|"fleet mode"| D
+  D -->|"compileFleetPlan(prose)"| P1
+  D -->|"parseFleetPlan(specMarkdown)"| P1
+  D -->|"createFleetRunFromPlan(plan)"| P1
+  C -->|"start/followUp/complete/abort/merge/discard/inspect"| P1
+  C -->|"open project visuals"| V
+  V -->|"getProjectActivity(projectId)"| P2
+  P1 --> I1
+  P2 --> I2
+  I1 -->|"create commands"| PL
+  PL --> S
+  I1 --> S
+  S --> ST
+  I1 -->|"ensure worktree on start"| WM
+  I1 -->|"new project target"| CR
+  I1 -->|"live node command"| DR
+  DR -->|"adapt node input"| RP -->|"resolve runtime"| RR -->|"create adapter session"| AA -->|"open SDK stream"| SDK
+  SDK -->|"SDKMessage stream"| AA
+  AA -->|"AndromedaEvent stream"| DR
+  DR -->|"record session events"| AS
+  DR -->|"onSessionEvent"| BC --> PE --> T
+  AS --> AL
+  AA -->|"record usage"| UR
+  I1 -->|"state events"| BC
+  I2 --> S --> AP --> V
+  ST -.->|"boot backfill inputs"| LM

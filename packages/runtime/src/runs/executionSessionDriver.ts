@@ -81,7 +81,19 @@ export interface ExecutionSessionDriverDependencies {
   readonly agentSessions: Pick<AgentSessionService, "consume">;
   readonly nodeSessions: ExecutionNodeSessionPort;
   readonly auditContext?: ExecutionSessionAuditContextFactory;
+  readonly onSessionEvent?: ExecutionSessionEventObserver;
 }
+
+export interface ExecutionSessionEventObserverInput {
+  readonly run: ExecutionRun;
+  readonly node: ExecutionRunNode;
+  readonly workerId: string;
+  readonly event: AndromedaEvent;
+}
+
+export type ExecutionSessionEventObserver = (
+  input: ExecutionSessionEventObserverInput
+) => void | Promise<void>;
 
 export interface StartExecutionNodeSessionCommand {
   readonly executionRunId: string;
@@ -329,11 +341,35 @@ export class ExecutionSessionDriver {
     stream: AsyncIterable<AndromedaEvent>
   ): Promise<ConsumeAgentSessionResult> {
     return this.deps.agentSessions.consume({
-      stream,
+      stream: this.observeNodeSessionStream(run, node, workerId, stream),
       status: this.createStatusController(run.id, node.id),
       stopOnSessionClosed: true,
       audit: this.auditContext({ run, node, workerId })
     });
+  }
+
+  private observeNodeSessionStream(
+    run: ExecutionRun,
+    node: ExecutionRunNode,
+    workerId: string,
+    stream: AsyncIterable<AndromedaEvent>
+  ): AsyncIterable<AndromedaEvent> {
+    const observer = this.deps.onSessionEvent;
+    if (observer === undefined) {
+      return stream;
+    }
+    return {
+      [Symbol.asyncIterator]: async function* (): AsyncGenerator<AndromedaEvent> {
+        for await (const event of stream) {
+          try {
+            await observer({ run, node, workerId, event });
+          } catch (error) {
+            console.error("ExecutionSessionDriver: session event observer failed", error);
+          }
+          yield event;
+        }
+      }
+    };
   }
 
   private createStatusController(

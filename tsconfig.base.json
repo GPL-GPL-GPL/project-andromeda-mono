@@ -33,7 +33,9 @@
       "@andromeda/memory": ["./packages/memory/src/index.ts"],
       "@andromeda/memory/*": ["./packages/memory/src/*"],
       "@andromeda/usage": ["./packages/usage/src/index.ts"],
-      "@andromeda/usage/*": ["./packages/usage/src/*"]
+      "@andromeda/usage/*": ["./packages/usage/src/*"],
+      "@andromeda/workflow-atlas": ["./packages/workflow-atlas/src/index.ts"],
+      "@andromeda/workflow-atlas/*": ["./packages/workflow-atlas/src/*"]
     }
   }
 }

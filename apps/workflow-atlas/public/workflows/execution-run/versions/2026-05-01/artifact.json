@@ -1,0 +1,2258 @@
+{
+  "schemaVersion": 1,
+  "workflowId": "execution-run",
+  "versionId": "2026-05-01",
+  "source": {
+    "mermaidPath": "versions/2026-05-01/flow.mmd",
+    "metadataPath": "versions/2026-05-01/metadata.json"
+  },
+  "mermaid": "flowchart TD\n  subgraph R[\"Renderer\"]\n    A[\"App.tsx\"]\n    B[\"OperationsWorkspace\"]\n    C[\"ExecutionRunsWorkspace\"]\n    D[\"FleetOrchestrator\"]\n    V[\"ProjectViewHost\"]\n    T[\"Session transcript and Files pane\"]\n  end\n\n  subgraph P[\"Preload\"]\n    P1[\"window.andromeda.executionRun\"]\n    P2[\"window.andromeda.executionActivity\"]\n    PE[\"EXECUTION_RUN_EVENT_CHANNEL listener\"]\n  end\n\n  subgraph M[\"Main process IPC\"]\n    I1[\"ExecutionRunIpc\"]\n    I2[\"ExecutionActivityIpc\"]\n    BC[\"broadcast execution run events\"]\n  end\n\n  subgraph Dm[\"Execution domain\"]\n    S[\"ExecutionRunService\"]\n    ST[\"SqlJsExecutionRunStore\"]\n    PL[\"ExecutionRunPlanner\"]\n    LM[\"LegacyExecutionRunMigrator\"]\n  end\n\n  subgraph W[\"Worktree and project state\"]\n    WM[\"FilesystemWorktreeManager\"]\n    CR[\"CatalogRepository / ProjectScanner\"]\n  end\n\n  subgraph Rt[\"Runtime session\"]\n    DR[\"ExecutionSessionDriver\"]\n    RP[\"RuntimeRegistryExecutionNodeSessionPort\"]\n    RR[\"InMemoryRuntimeRegistry\"]\n    AA[\"AndromedaAgentAdapter\"]\n    SDK[\"Claude Agent SDK session\"]\n  end\n\n  subgraph E[\"Events and projections\"]\n    AS[\"AgentSessionService\"]\n    AL[\"LedgerMissionAuditLog\"]\n    UR[\"Usage recorder\"]\n    AP[\"executionActivity projection\"]\n  end\n\n  A --> B --> C\n  C -->|\"single run draft: title + target + prompt\"| P1\n  C -->|\"fleet mode\"| D\n  D -->|\"compileFleetPlan(prose)\"| P1\n  D -->|\"parseFleetPlan(specMarkdown)\"| P1\n  D -->|\"createFleetRunFromPlan(plan)\"| P1\n  C -->|\"start/followUp/complete/abort/merge/discard/inspect\"| P1\n  C -->|\"open project visuals\"| V\n  V -->|\"getProjectActivity(projectId)\"| P2\n  P1 --> I1\n  P2 --> I2\n  I1 -->|\"create commands\"| PL\n  PL --> S\n  I1 --> S\n  S --> ST\n  I1 -->|\"ensure worktree on start\"| WM\n  I1 -->|\"new project target\"| CR\n  I1 -->|\"live node command\"| DR\n  DR -->|\"adapt node input\"| RP -->|\"resolve runtime\"| RR -->|\"create adapter session\"| AA -->|\"open SDK stream\"| SDK\n  SDK -->|\"SDKMessage stream\"| AA\n  AA -->|\"AndromedaEvent stream\"| DR\n  DR -->|\"record session events\"| AS\n  DR -->|\"onSessionEvent\"| BC --> PE --> T\n  AS --> AL\n  AA -->|\"record usage\"| UR\n  I1 -->|\"state events\"| BC\n  I2 --> S --> AP --> V\n  ST -.->|\"boot backfill inputs\"| LM\n",
+  "metadata": {
+    "schemaVersion": 1,
+    "workflowId": "execution-run",
+    "versionId": "2026-05-01",
+    "nodes": {
+      "A": {
+        "layer": "renderer",
+        "sourceRefs": [
+          "apps/desktop/src/renderer/app/App.tsx"
+        ],
+        "liveWired": true
+      },
+      "B": {
+        "layer": "renderer",
+        "sourceRefs": [
+          "apps/desktop/src/renderer/app/OperationsWorkspace.tsx"
+        ],
+        "liveWired": true
+      },
+      "C": {
+        "layer": "renderer",
+        "sourceRefs": [
+          "apps/desktop/src/renderer/app/ExecutionRunsWorkspace.tsx"
+        ],
+        "promptRefs": [
+          "single-run raw user prompt",
+          "follow-up prompt"
+        ],
+        "sideEffects": [
+          "worktree summary polling"
+        ],
+        "liveWired": true
+      },
+      "D": {
+        "layer": "renderer",
+        "sourceRefs": [
+          "apps/desktop/src/renderer/app/FleetOrchestrator.tsx"
+        ],
+        "promptRefs": [
+          "fleet compiler prose",
+          "fleet spec lane agentBrief"
+        ],
+        "liveWired": true
+      },
+      "V": {
+        "layer": "renderer",
+        "sourceRefs": [
+          "apps/desktop/src/renderer/app/ProjectViewHost.tsx"
+        ],
+        "liveWired": true
+      },
+      "T": {
+        "layer": "renderer",
+        "sourceRefs": [
+          "apps/desktop/src/renderer/app/ExecutionRunsWorkspace.tsx"
+        ],
+        "liveWired": true
+      },
+      "P1": {
+        "layer": "preload",
+        "sourceRefs": [
+          "apps/desktop/src/preload/index.ts"
+        ],
+        "liveWired": true
+      },
+      "P2": {
+        "layer": "preload",
+        "sourceRefs": [
+          "apps/desktop/src/preload/index.ts"
+        ],
+        "liveWired": true
+      },
+      "PE": {
+        "layer": "preload",
+        "sourceRefs": [
+          "apps/desktop/src/preload/index.ts"
+        ],
+        "liveWired": true
+      },
+      "I1": {
+        "layer": "ipc",
+        "sourceRefs": [
+          "apps/desktop/src/main/app/executionRunIpc.ts"
+        ],
+        "sideEffects": [
+          "run/node state changes",
+          "worktree allocation",
+          "merge",
+          "discard"
+        ],
+        "liveWired": true
+      },
+      "I2": {
+        "layer": "ipc",
+        "sourceRefs": [
+          "apps/desktop/src/main/app/executionActivityIpc.ts"
+        ],
+        "liveWired": true
+      },
+      "BC": {
+        "layer": "event",
+        "sourceRefs": [
+          "apps/desktop/src/main/app/executionRunIpc.ts"
+        ],
+        "liveWired": true
+      },
+      "S": {
+        "layer": "domain",
+        "sourceRefs": [
+          "packages/runtime/src/runs/executionRunService.ts"
+        ],
+        "sideEffects": [
+          "durable run and node transitions"
+        ],
+        "liveWired": true
+      },
+      "ST": {
+        "layer": "storage",
+        "sourceRefs": [
+          "packages/runtime/src/runs/sqlJsExecutionRunStore.ts"
+        ],
+        "sideEffects": [
+          "execution run persistence"
+        ],
+        "liveWired": true
+      },
+      "PL": {
+        "layer": "domain",
+        "sourceRefs": [
+          "packages/runtime/src/runs/executionRunPlanner.ts"
+        ],
+        "promptRefs": [
+          "buildDefaultFleetLanePrompt"
+        ],
+        "liveWired": true
+      },
+      "LM": {
+        "layer": "legacy",
+        "sourceRefs": [
+          "packages/runtime/src/runs/legacyExecutionRunMigrator.ts"
+        ],
+        "liveWired": false,
+        "notes": "Boot backfill and compatibility context only."
+      },
+      "WM": {
+        "layer": "worktree",
+        "sourceRefs": [
+          "packages/runtime/src/runs/filesystemWorktreeManager.ts"
+        ],
+        "sideEffects": [
+          "allocate worktree",
+          "summarize diff",
+          "merge",
+          "discard"
+        ],
+        "liveWired": true
+      },
+      "CR": {
+        "layer": "domain",
+        "sourceRefs": [
+          "packages/catalog/src"
+        ],
+        "sideEffects": [
+          "project catalog resolution"
+        ],
+        "liveWired": true
+      },
+      "DR": {
+        "layer": "runtime",
+        "sourceRefs": [
+          "packages/runtime/src/runs/executionSessionDriver.ts"
+        ],
+        "sideEffects": [
+          "active session lifecycle",
+          "audit/live events"
+        ],
+        "liveWired": true
+      },
+      "RP": {
+        "layer": "runtime",
+        "sourceRefs": [
+          "packages/runtime/src/runs/runtimeRegistryExecutionNodeSessionPort.ts"
+        ],
+        "sideEffects": [
+          "runtime session input adaptation"
+        ],
+        "liveWired": true
+      },
+      "RR": {
+        "layer": "runtime",
+        "sourceRefs": [
+          "packages/runtime/src/runtime"
+        ],
+        "sideEffects": [
+          "runtime adapter resolution"
+        ],
+        "liveWired": true
+      },
+      "AA": {
+        "layer": "runtime",
+        "sourceRefs": [
+          "packages/runtime/src/runtime/adapters/andromedaAgentAdapter.ts"
+        ],
+        "promptRefs": [
+          "initial node prompt",
+          "follow-up prompt"
+        ],
+        "sideEffects": [
+          "usage recording",
+          "SDK event stream"
+        ],
+        "liveWired": true
+      },
+      "SDK": {
+        "layer": "external",
+        "sourceRefs": [
+          "@anthropic-ai/claude-agent-sdk"
+        ],
+        "promptRefs": [
+          "SDK session initial prompt",
+          "SDK session follow-up prompt"
+        ],
+        "sideEffects": [
+          "Claude SDK session stream"
+        ],
+        "liveWired": true
+      },
+      "AS": {
+        "layer": "event",
+        "sourceRefs": [
+          "packages/runtime/src/runs"
+        ],
+        "sideEffects": [
+          "audit projection"
+        ],
+        "liveWired": true
+      },
+      "AL": {
+        "layer": "event",
+        "sourceRefs": [
+          "packages/runtime/src/runs"
+        ],
+        "sideEffects": [
+          "audit ledger writes"
+        ],
+        "liveWired": true
+      },
+      "UR": {
+        "layer": "event",
+        "sourceRefs": [
+          "packages/usage/src"
+        ],
+        "sideEffects": [
+          "usage event writes"
+        ],
+        "liveWired": true
+      },
+      "AP": {
+        "layer": "event",
+        "sourceRefs": [
+          "packages/runtime/src/runs/executionActivityProjection.ts"
+        ],
+        "liveWired": true
+      }
+    },
+    "edges": {}
+  },
+  "graph": {
+    "diagramType": "flowchart",
+    "direction": "TD",
+    "nodes": [
+      {
+        "id": "A",
+        "label": "App.tsx",
+        "line": 3,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "B",
+        "label": "OperationsWorkspace",
+        "line": 4,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "C",
+        "label": "ExecutionRunsWorkspace",
+        "line": 5,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "D",
+        "label": "FleetOrchestrator",
+        "line": 6,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "V",
+        "label": "ProjectViewHost",
+        "line": 7,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "T",
+        "label": "Session transcript and Files pane",
+        "line": 8,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "P1",
+        "label": "window.andromeda.executionRun",
+        "line": 12,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "P"
+        ]
+      },
+      {
+        "id": "P2",
+        "label": "window.andromeda.executionActivity",
+        "line": 13,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "P"
+        ]
+      },
+      {
+        "id": "PE",
+        "label": "EXECUTION_RUN_EVENT_CHANNEL listener",
+        "line": 14,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "P"
+        ]
+      },
+      {
+        "id": "I1",
+        "label": "ExecutionRunIpc",
+        "line": 18,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "M"
+        ]
+      },
+      {
+        "id": "I2",
+        "label": "ExecutionActivityIpc",
+        "line": 19,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "M"
+        ]
+      },
+      {
+        "id": "BC",
+        "label": "broadcast execution run events",
+        "line": 20,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "M"
+        ]
+      },
+      {
+        "id": "S",
+        "label": "ExecutionRunService",
+        "line": 24,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Dm"
+        ]
+      },
+      {
+        "id": "ST",
+        "label": "SqlJsExecutionRunStore",
+        "line": 25,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Dm"
+        ]
+      },
+      {
+        "id": "PL",
+        "label": "ExecutionRunPlanner",
+        "line": 26,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Dm"
+        ]
+      },
+      {
+        "id": "LM",
+        "label": "LegacyExecutionRunMigrator",
+        "line": 27,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Dm"
+        ]
+      },
+      {
+        "id": "WM",
+        "label": "FilesystemWorktreeManager",
+        "line": 31,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "W"
+        ]
+      },
+      {
+        "id": "CR",
+        "label": "CatalogRepository / ProjectScanner",
+        "line": 32,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "W"
+        ]
+      },
+      {
+        "id": "DR",
+        "label": "ExecutionSessionDriver",
+        "line": 36,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "RP",
+        "label": "RuntimeRegistryExecutionNodeSessionPort",
+        "line": 37,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "RR",
+        "label": "InMemoryRuntimeRegistry",
+        "line": 38,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "AA",
+        "label": "AndromedaAgentAdapter",
+        "line": 39,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "SDK",
+        "label": "Claude Agent SDK session",
+        "line": 40,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "AS",
+        "label": "AgentSessionService",
+        "line": 44,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "E"
+        ]
+      },
+      {
+        "id": "AL",
+        "label": "LedgerMissionAuditLog",
+        "line": 45,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "E"
+        ]
+      },
+      {
+        "id": "UR",
+        "label": "Usage recorder",
+        "line": 46,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "E"
+        ]
+      },
+      {
+        "id": "AP",
+        "label": "executionActivity projection",
+        "line": 47,
+        "declared": true,
+        "declarationCount": 1,
+        "subgraphIds": [
+          "E"
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": "A->B@50:1",
+        "from": "A",
+        "to": "B",
+        "label": "",
+        "line": 50,
+        "operator": "-->"
+      },
+      {
+        "id": "B->C@50:2",
+        "from": "B",
+        "to": "C",
+        "label": "",
+        "line": 50,
+        "operator": "-->"
+      },
+      {
+        "id": "C->P1@51:3",
+        "from": "C",
+        "to": "P1",
+        "label": "single run draft: title + target + prompt",
+        "line": 51,
+        "operator": "-->"
+      },
+      {
+        "id": "C->D@52:4",
+        "from": "C",
+        "to": "D",
+        "label": "fleet mode",
+        "line": 52,
+        "operator": "-->"
+      },
+      {
+        "id": "D->P1@53:5",
+        "from": "D",
+        "to": "P1",
+        "label": "compileFleetPlan(prose)",
+        "line": 53,
+        "operator": "-->"
+      },
+      {
+        "id": "D->P1@54:6",
+        "from": "D",
+        "to": "P1",
+        "label": "parseFleetPlan(specMarkdown)",
+        "line": 54,
+        "operator": "-->"
+      },
+      {
+        "id": "D->P1@55:7",
+        "from": "D",
+        "to": "P1",
+        "label": "createFleetRunFromPlan(plan)",
+        "line": 55,
+        "operator": "-->"
+      },
+      {
+        "id": "C->P1@56:8",
+        "from": "C",
+        "to": "P1",
+        "label": "start/followUp/complete/abort/merge/discard/inspect",
+        "line": 56,
+        "operator": "-->"
+      },
+      {
+        "id": "C->V@57:9",
+        "from": "C",
+        "to": "V",
+        "label": "open project visuals",
+        "line": 57,
+        "operator": "-->"
+      },
+      {
+        "id": "V->P2@58:10",
+        "from": "V",
+        "to": "P2",
+        "label": "getProjectActivity(projectId)",
+        "line": 58,
+        "operator": "-->"
+      },
+      {
+        "id": "P1->I1@59:11",
+        "from": "P1",
+        "to": "I1",
+        "label": "",
+        "line": 59,
+        "operator": "-->"
+      },
+      {
+        "id": "P2->I2@60:12",
+        "from": "P2",
+        "to": "I2",
+        "label": "",
+        "line": 60,
+        "operator": "-->"
+      },
+      {
+        "id": "I1->PL@61:13",
+        "from": "I1",
+        "to": "PL",
+        "label": "create commands",
+        "line": 61,
+        "operator": "-->"
+      },
+      {
+        "id": "PL->S@62:14",
+        "from": "PL",
+        "to": "S",
+        "label": "",
+        "line": 62,
+        "operator": "-->"
+      },
+      {
+        "id": "I1->S@63:15",
+        "from": "I1",
+        "to": "S",
+        "label": "",
+        "line": 63,
+        "operator": "-->"
+      },
+      {
+        "id": "S->ST@64:16",
+        "from": "S",
+        "to": "ST",
+        "label": "",
+        "line": 64,
+        "operator": "-->"
+      },
+      {
+        "id": "I1->WM@65:17",
+        "from": "I1",
+        "to": "WM",
+        "label": "ensure worktree on start",
+        "line": 65,
+        "operator": "-->"
+      },
+      {
+        "id": "I1->CR@66:18",
+        "from": "I1",
+        "to": "CR",
+        "label": "new project target",
+        "line": 66,
+        "operator": "-->"
+      },
+      {
+        "id": "I1->DR@67:19",
+        "from": "I1",
+        "to": "DR",
+        "label": "live node command",
+        "line": 67,
+        "operator": "-->"
+      },
+      {
+        "id": "DR->RP@68:20",
+        "from": "DR",
+        "to": "RP",
+        "label": "adapt node input",
+        "line": 68,
+        "operator": "-->"
+      },
+      {
+        "id": "RP->RR@68:21",
+        "from": "RP",
+        "to": "RR",
+        "label": "resolve runtime",
+        "line": 68,
+        "operator": "-->"
+      },
+      {
+        "id": "RR->AA@68:22",
+        "from": "RR",
+        "to": "AA",
+        "label": "create adapter session",
+        "line": 68,
+        "operator": "-->"
+      },
+      {
+        "id": "AA->SDK@68:23",
+        "from": "AA",
+        "to": "SDK",
+        "label": "open SDK stream",
+        "line": 68,
+        "operator": "-->"
+      },
+      {
+        "id": "SDK->AA@69:24",
+        "from": "SDK",
+        "to": "AA",
+        "label": "SDKMessage stream",
+        "line": 69,
+        "operator": "-->"
+      },
+      {
+        "id": "AA->DR@70:25",
+        "from": "AA",
+        "to": "DR",
+        "label": "AndromedaEvent stream",
+        "line": 70,
+        "operator": "-->"
+      },
+      {
+        "id": "DR->AS@71:26",
+        "from": "DR",
+        "to": "AS",
+        "label": "record session events",
+        "line": 71,
+        "operator": "-->"
+      },
+      {
+        "id": "DR->BC@72:27",
+        "from": "DR",
+        "to": "BC",
+        "label": "onSessionEvent",
+        "line": 72,
+        "operator": "-->"
+      },
+      {
+        "id": "BC->PE@72:28",
+        "from": "BC",
+        "to": "PE",
+        "label": "",
+        "line": 72,
+        "operator": "-->"
+      },
+      {
+        "id": "PE->T@72:29",
+        "from": "PE",
+        "to": "T",
+        "label": "",
+        "line": 72,
+        "operator": "-->"
+      },
+      {
+        "id": "AS->AL@73:30",
+        "from": "AS",
+        "to": "AL",
+        "label": "",
+        "line": 73,
+        "operator": "-->"
+      },
+      {
+        "id": "AA->UR@74:31",
+        "from": "AA",
+        "to": "UR",
+        "label": "record usage",
+        "line": 74,
+        "operator": "-->"
+      },
+      {
+        "id": "I1->BC@75:32",
+        "from": "I1",
+        "to": "BC",
+        "label": "state events",
+        "line": 75,
+        "operator": "-->"
+      },
+      {
+        "id": "I2->S@76:33",
+        "from": "I2",
+        "to": "S",
+        "label": "",
+        "line": 76,
+        "operator": "-->"
+      },
+      {
+        "id": "S->AP@76:34",
+        "from": "S",
+        "to": "AP",
+        "label": "",
+        "line": 76,
+        "operator": "-->"
+      },
+      {
+        "id": "AP->V@76:35",
+        "from": "AP",
+        "to": "V",
+        "label": "",
+        "line": 76,
+        "operator": "-->"
+      },
+      {
+        "id": "ST->LM@77:36",
+        "from": "ST",
+        "to": "LM",
+        "label": "boot backfill inputs",
+        "line": 77,
+        "operator": "-.->"
+      }
+    ],
+    "subgraphs": [
+      {
+        "id": "R",
+        "label": "Renderer",
+        "line": 2,
+        "nodeIds": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "V",
+          "T"
+        ]
+      },
+      {
+        "id": "P",
+        "label": "Preload",
+        "line": 11,
+        "nodeIds": [
+          "P1",
+          "P2",
+          "PE"
+        ]
+      },
+      {
+        "id": "M",
+        "label": "Main process IPC",
+        "line": 17,
+        "nodeIds": [
+          "I1",
+          "I2",
+          "BC"
+        ]
+      },
+      {
+        "id": "Dm",
+        "label": "Execution domain",
+        "line": 23,
+        "nodeIds": [
+          "S",
+          "ST",
+          "PL",
+          "LM"
+        ]
+      },
+      {
+        "id": "W",
+        "label": "Worktree and project state",
+        "line": 30,
+        "nodeIds": [
+          "WM",
+          "CR"
+        ]
+      },
+      {
+        "id": "Rt",
+        "label": "Runtime session",
+        "line": 35,
+        "nodeIds": [
+          "DR",
+          "RP",
+          "RR",
+          "AA",
+          "SDK"
+        ]
+      },
+      {
+        "id": "E",
+        "label": "Events and projections",
+        "line": 43,
+        "nodeIds": [
+          "AS",
+          "AL",
+          "UR",
+          "AP"
+        ]
+      }
+    ]
+  },
+  "layout": {
+    "engine": "elk",
+    "direction": "TD",
+    "bounds": {
+      "x": -24,
+      "y": -24,
+      "width": 1572.7619047619048,
+      "height": 2436
+    },
+    "nodes": [
+      {
+        "id": "A",
+        "label": "App.tsx",
+        "line": 3,
+        "layer": "renderer",
+        "bounds": {
+          "x": 1292.7619047619048,
+          "y": 12,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "B",
+        "label": "OperationsWorkspace",
+        "line": 4,
+        "layer": "renderer",
+        "bounds": {
+          "x": 1292.7619047619048,
+          "y": 160,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "C",
+        "label": "ExecutionRunsWorkspace",
+        "line": 5,
+        "layer": "renderer",
+        "bounds": {
+          "x": 1292.7619047619048,
+          "y": 308,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "D",
+        "label": "FleetOrchestrator",
+        "line": 6,
+        "layer": "renderer",
+        "bounds": {
+          "x": 1204.7619047619048,
+          "y": 528,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "V",
+        "label": "ProjectViewHost",
+        "line": 7,
+        "layer": "renderer",
+        "bounds": {
+          "x": 96.33333333333326,
+          "y": 824,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "T",
+        "label": "Session transcript and Files pane",
+        "line": 8,
+        "layer": "renderer",
+        "bounds": {
+          "x": 1246.6666666666667,
+          "y": 1860,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "R"
+        ]
+      },
+      {
+        "id": "P1",
+        "label": "window.andromeda.executionRun",
+        "line": 12,
+        "layer": "preload",
+        "bounds": {
+          "x": 1204.7619047619048,
+          "y": 824,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "P"
+        ]
+      },
+      {
+        "id": "P2",
+        "label": "window.andromeda.executionActivity",
+        "line": 13,
+        "layer": "preload",
+        "bounds": {
+          "x": 96.33333333333326,
+          "y": 1120,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "P"
+        ]
+      },
+      {
+        "id": "PE",
+        "label": "EXECUTION_RUN_EVENT_CHANNEL listener",
+        "line": 14,
+        "layer": "preload",
+        "bounds": {
+          "x": 1246.6666666666667,
+          "y": 1712,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "P"
+        ]
+      },
+      {
+        "id": "I1",
+        "label": "ExecutionRunIpc",
+        "line": 18,
+        "layer": "ipc",
+        "bounds": {
+          "x": 1204.7619047619048,
+          "y": 972,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "M"
+        ]
+      },
+      {
+        "id": "I2",
+        "label": "ExecutionActivityIpc",
+        "line": 19,
+        "layer": "ipc",
+        "bounds": {
+          "x": 96.33333333333326,
+          "y": 1268,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "M"
+        ]
+      },
+      {
+        "id": "BC",
+        "label": "broadcast execution run events",
+        "line": 20,
+        "layer": "event",
+        "bounds": {
+          "x": 1246.6666666666667,
+          "y": 1564,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "M"
+        ]
+      },
+      {
+        "id": "S",
+        "label": "ExecutionRunService",
+        "line": 24,
+        "layer": "domain",
+        "bounds": {
+          "x": 338.33333333333337,
+          "y": 1416,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Dm"
+        ]
+      },
+      {
+        "id": "ST",
+        "label": "SqlJsExecutionRunStore",
+        "line": 25,
+        "layer": "storage",
+        "bounds": {
+          "x": 338.33333333333337,
+          "y": 1564,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Dm"
+        ]
+      },
+      {
+        "id": "PL",
+        "label": "ExecutionRunPlanner",
+        "line": 26,
+        "layer": "domain",
+        "bounds": {
+          "x": 360.33333333333337,
+          "y": 1268,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Dm"
+        ]
+      },
+      {
+        "id": "LM",
+        "label": "LegacyExecutionRunMigrator",
+        "line": 27,
+        "layer": "legacy",
+        "bounds": {
+          "x": 338.33333333333337,
+          "y": 1860,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Dm"
+        ]
+      },
+      {
+        "id": "WM",
+        "label": "FilesystemWorktreeManager",
+        "line": 31,
+        "layer": "worktree",
+        "bounds": {
+          "x": 601.3333333333334,
+          "y": 1268,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "W"
+        ]
+      },
+      {
+        "id": "CR",
+        "label": "CatalogRepository / ProjectScanner",
+        "line": 32,
+        "layer": "domain",
+        "bounds": {
+          "x": 865.3333333333334,
+          "y": 1268,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "W"
+        ]
+      },
+      {
+        "id": "DR",
+        "label": "ExecutionSessionDriver",
+        "line": 36,
+        "layer": "runtime",
+        "bounds": {
+          "x": 1129.3333333333335,
+          "y": 1268,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "RP",
+        "label": "RuntimeRegistryExecutionNodeSessionPort",
+        "line": 37,
+        "layer": "runtime",
+        "bounds": {
+          "x": 707.6666666666667,
+          "y": 1564,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "RR",
+        "label": "InMemoryRuntimeRegistry",
+        "line": 38,
+        "layer": "runtime",
+        "bounds": {
+          "x": 707.6666666666667,
+          "y": 1860,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "AA",
+        "label": "AndromedaAgentAdapter",
+        "line": 39,
+        "layer": "runtime",
+        "bounds": {
+          "x": 791,
+          "y": 2080,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "SDK",
+        "label": "Claude Agent SDK session",
+        "line": 40,
+        "layer": "external",
+        "bounds": {
+          "x": 582,
+          "y": 2300,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "Rt"
+        ]
+      },
+      {
+        "id": "AS",
+        "label": "AgentSessionService",
+        "line": 44,
+        "layer": "event",
+        "bounds": {
+          "x": 982.6666666666667,
+          "y": 1564,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "E"
+        ]
+      },
+      {
+        "id": "AL",
+        "label": "LedgerMissionAuditLog",
+        "line": 45,
+        "layer": "event",
+        "bounds": {
+          "x": 982.6666666666667,
+          "y": 1712,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "E"
+        ]
+      },
+      {
+        "id": "UR",
+        "label": "Usage recorder",
+        "line": 46,
+        "layer": "event",
+        "bounds": {
+          "x": 846,
+          "y": 2300,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "E"
+        ]
+      },
+      {
+        "id": "AP",
+        "label": "executionActivity projection",
+        "line": 47,
+        "layer": "event",
+        "bounds": {
+          "x": 12,
+          "y": 676,
+          "width": 220,
+          "height": 76
+        },
+        "subgraphIds": [
+          "E"
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": "A->B@50:1",
+        "from": "A",
+        "to": "B",
+        "label": "",
+        "line": 50,
+        "points": [
+          {
+            "x": 1402.7619047619048,
+            "y": 88
+          },
+          {
+            "x": 1402.7619047619048,
+            "y": 160
+          }
+        ]
+      },
+      {
+        "id": "B->C@50:2",
+        "from": "B",
+        "to": "C",
+        "label": "",
+        "line": 50,
+        "points": [
+          {
+            "x": 1402.7619047619048,
+            "y": 236
+          },
+          {
+            "x": 1402.7619047619048,
+            "y": 308
+          }
+        ]
+      },
+      {
+        "id": "C->P1@51:3",
+        "from": "C",
+        "to": "P1",
+        "label": "single run draft: title + target + prompt",
+        "line": 51,
+        "points": [
+          {
+            "x": 1380.7619047619048,
+            "y": 384
+          },
+          {
+            "x": 1380.7619047619048,
+            "y": 404
+          },
+          {
+            "x": 1156.7619047619048,
+            "y": 404
+          },
+          {
+            "x": 1156.7619047619048,
+            "y": 762
+          },
+          {
+            "x": 1241.4285714285716,
+            "y": 762
+          },
+          {
+            "x": 1241.4285714285716,
+            "y": 824
+          }
+        ]
+      },
+      {
+        "id": "C->D@52:4",
+        "from": "C",
+        "to": "D",
+        "label": "fleet mode",
+        "line": 52,
+        "points": [
+          {
+            "x": 1424.7619047619048,
+            "y": 384
+          },
+          {
+            "x": 1424.7619047619048,
+            "y": 414
+          },
+          {
+            "x": 1314.7619047619048,
+            "y": 414
+          },
+          {
+            "x": 1314.7619047619048,
+            "y": 528
+          }
+        ]
+      },
+      {
+        "id": "D->P1@53:5",
+        "from": "D",
+        "to": "P1",
+        "label": "compileFleetPlan(prose)",
+        "line": 53,
+        "points": [
+          {
+            "x": 1259.7619047619048,
+            "y": 604
+          },
+          {
+            "x": 1259.7619047619048,
+            "y": 762
+          },
+          {
+            "x": 1278.095238095238,
+            "y": 762
+          },
+          {
+            "x": 1278.095238095238,
+            "y": 824
+          }
+        ]
+      },
+      {
+        "id": "D->P1@54:6",
+        "from": "D",
+        "to": "P1",
+        "label": "parseFleetPlan(specMarkdown)",
+        "line": 54,
+        "points": [
+          {
+            "x": 1314.7619047619048,
+            "y": 604
+          },
+          {
+            "x": 1314.7619047619048,
+            "y": 824
+          }
+        ]
+      },
+      {
+        "id": "D->P1@55:7",
+        "from": "D",
+        "to": "P1",
+        "label": "createFleetRunFromPlan(plan)",
+        "line": 55,
+        "points": [
+          {
+            "x": 1369.7619047619048,
+            "y": 604
+          },
+          {
+            "x": 1369.7619047619048,
+            "y": 762
+          },
+          {
+            "x": 1351.4285714285716,
+            "y": 762
+          },
+          {
+            "x": 1351.4285714285716,
+            "y": 824
+          }
+        ]
+      },
+      {
+        "id": "C->P1@56:8",
+        "from": "C",
+        "to": "P1",
+        "label": "start/followUp/complete/abort/merge/discard/inspect",
+        "line": 56,
+        "points": [
+          {
+            "x": 1468.7619047619048,
+            "y": 384
+          },
+          {
+            "x": 1468.7619047619048,
+            "y": 762
+          },
+          {
+            "x": 1388.095238095238,
+            "y": 762
+          },
+          {
+            "x": 1388.095238095238,
+            "y": 824
+          }
+        ]
+      },
+      {
+        "id": "C->V@57:9",
+        "from": "C",
+        "to": "V",
+        "label": "open project visuals",
+        "line": 57,
+        "points": [
+          {
+            "x": 1336.7619047619048,
+            "y": 384
+          },
+          {
+            "x": 1336.7619047619048,
+            "y": 394
+          },
+          {
+            "x": 243,
+            "y": 394
+          },
+          {
+            "x": 242.99999999999994,
+            "y": 824
+          }
+        ]
+      },
+      {
+        "id": "V->P2@58:10",
+        "from": "V",
+        "to": "P2",
+        "label": "getProjectActivity(projectId)",
+        "line": 58,
+        "points": [
+          {
+            "x": 206.33333333333326,
+            "y": 900
+          },
+          {
+            "x": 206.33333333333326,
+            "y": 1120
+          }
+        ]
+      },
+      {
+        "id": "P1->I1@59:11",
+        "from": "P1",
+        "to": "I1",
+        "label": "",
+        "line": 59,
+        "points": [
+          {
+            "x": 1314.7619047619048,
+            "y": 900
+          },
+          {
+            "x": 1314.7619047619048,
+            "y": 972
+          }
+        ]
+      },
+      {
+        "id": "P2->I2@60:12",
+        "from": "P2",
+        "to": "I2",
+        "label": "",
+        "line": 60,
+        "points": [
+          {
+            "x": 206.33333333333326,
+            "y": 1196
+          },
+          {
+            "x": 206.33333333333326,
+            "y": 1268
+          }
+        ]
+      },
+      {
+        "id": "I1->PL@61:13",
+        "from": "I1",
+        "to": "PL",
+        "label": "create commands",
+        "line": 61,
+        "points": [
+          {
+            "x": 1236.1904761904761,
+            "y": 1048
+          },
+          {
+            "x": 1236.1904761904761,
+            "y": 1058
+          },
+          {
+            "x": 470.33333333333337,
+            "y": 1058
+          },
+          {
+            "x": 470.33333333333337,
+            "y": 1268
+          }
+        ]
+      },
+      {
+        "id": "PL->S@62:14",
+        "from": "PL",
+        "to": "S",
+        "label": "",
+        "line": 62,
+        "points": [
+          {
+            "x": 470.33333333333337,
+            "y": 1344
+          },
+          {
+            "x": 470.33333333333337,
+            "y": 1416
+          }
+        ]
+      },
+      {
+        "id": "I1->S@63:15",
+        "from": "I1",
+        "to": "S",
+        "label": "",
+        "line": 63,
+        "points": [
+          {
+            "x": 1267.6190476190477,
+            "y": 1048
+          },
+          {
+            "x": 1267.6190476190477,
+            "y": 1068
+          },
+          {
+            "x": 590.3333333333334,
+            "y": 1068
+          },
+          {
+            "x": 590.3333333333334,
+            "y": 1354
+          },
+          {
+            "x": 514.3333333333334,
+            "y": 1354
+          },
+          {
+            "x": 514.3333333333334,
+            "y": 1416
+          }
+        ]
+      },
+      {
+        "id": "S->ST@64:16",
+        "from": "S",
+        "to": "ST",
+        "label": "",
+        "line": 64,
+        "points": [
+          {
+            "x": 448.33333333333337,
+            "y": 1492
+          },
+          {
+            "x": 448.33333333333337,
+            "y": 1564
+          }
+        ]
+      },
+      {
+        "id": "I1->WM@65:17",
+        "from": "I1",
+        "to": "WM",
+        "label": "ensure worktree on start",
+        "line": 65,
+        "points": [
+          {
+            "x": 1299.047619047619,
+            "y": 1048
+          },
+          {
+            "x": 1299.047619047619,
+            "y": 1078
+          },
+          {
+            "x": 711.3333333333334,
+            "y": 1078
+          },
+          {
+            "x": 711.3333333333334,
+            "y": 1268
+          }
+        ]
+      },
+      {
+        "id": "I1->CR@66:18",
+        "from": "I1",
+        "to": "CR",
+        "label": "new project target",
+        "line": 66,
+        "points": [
+          {
+            "x": 1330.4761904761906,
+            "y": 1048
+          },
+          {
+            "x": 1330.4761904761906,
+            "y": 1088
+          },
+          {
+            "x": 975.3333333333334,
+            "y": 1088
+          },
+          {
+            "x": 975.3333333333334,
+            "y": 1268
+          }
+        ]
+      },
+      {
+        "id": "I1->DR@67:19",
+        "from": "I1",
+        "to": "DR",
+        "label": "live node command",
+        "line": 67,
+        "points": [
+          {
+            "x": 1361.904761904762,
+            "y": 1048
+          },
+          {
+            "x": 1361.904761904762,
+            "y": 1098
+          },
+          {
+            "x": 1239.3333333333335,
+            "y": 1098
+          },
+          {
+            "x": 1239.3333333333335,
+            "y": 1268
+          }
+        ]
+      },
+      {
+        "id": "DR->RP@68:20",
+        "from": "DR",
+        "to": "RP",
+        "label": "adapt node input",
+        "line": 68,
+        "points": [
+          {
+            "x": 1173.3333333333335,
+            "y": 1344
+          },
+          {
+            "x": 1173.3333333333335,
+            "y": 1354
+          },
+          {
+            "x": 817.6666666666667,
+            "y": 1354
+          },
+          {
+            "x": 817.6666666666667,
+            "y": 1564
+          }
+        ]
+      },
+      {
+        "id": "RP->RR@68:21",
+        "from": "RP",
+        "to": "RR",
+        "label": "resolve runtime",
+        "line": 68,
+        "points": [
+          {
+            "x": 817.6666666666667,
+            "y": 1640
+          },
+          {
+            "x": 817.6666666666667,
+            "y": 1860
+          }
+        ]
+      },
+      {
+        "id": "RR->AA@68:22",
+        "from": "RR",
+        "to": "AA",
+        "label": "create adapter session",
+        "line": 68,
+        "points": [
+          {
+            "x": 817.6666666666667,
+            "y": 1936
+          },
+          {
+            "x": 817.6666666666667,
+            "y": 2018
+          },
+          {
+            "x": 864.3333333333334,
+            "y": 2018
+          },
+          {
+            "x": 864.3333333333334,
+            "y": 2080
+          }
+        ]
+      },
+      {
+        "id": "AA->SDK@68:23",
+        "from": "AA",
+        "to": "SDK",
+        "label": "open SDK stream",
+        "line": 68,
+        "points": [
+          {
+            "x": 846,
+            "y": 2156
+          },
+          {
+            "x": 846,
+            "y": 2166
+          },
+          {
+            "x": 717.6666666666667,
+            "y": 2166
+          },
+          {
+            "x": 717.6666666666667,
+            "y": 2238
+          },
+          {
+            "x": 655.3333333333334,
+            "y": 2238
+          },
+          {
+            "x": 655.3333333333334,
+            "y": 2300
+          }
+        ]
+      },
+      {
+        "id": "SDK->AA@69:24",
+        "from": "SDK",
+        "to": "AA",
+        "label": "SDKMessage stream",
+        "line": 69,
+        "points": [
+          {
+            "x": 728.6666666666667,
+            "y": 2300
+          },
+          {
+            "x": 728.6666666666667,
+            "y": 2176
+          },
+          {
+            "x": 901,
+            "y": 2176
+          },
+          {
+            "x": 901,
+            "y": 2156
+          }
+        ]
+      },
+      {
+        "id": "AA->DR@70:25",
+        "from": "AA",
+        "to": "DR",
+        "label": "AndromedaEvent stream",
+        "line": 70,
+        "points": [
+          {
+            "x": 937.6666666666667,
+            "y": 2080
+          },
+          {
+            "x": 937.6666666666667,
+            "y": 1364
+          },
+          {
+            "x": 1217.3333333333335,
+            "y": 1364
+          },
+          {
+            "x": 1217.3333333333335,
+            "y": 1344
+          }
+        ]
+      },
+      {
+        "id": "DR->AS@71:26",
+        "from": "DR",
+        "to": "AS",
+        "label": "record session events",
+        "line": 71,
+        "points": [
+          {
+            "x": 1261.3333333333335,
+            "y": 1344
+          },
+          {
+            "x": 1261.3333333333335,
+            "y": 1374
+          },
+          {
+            "x": 1092.6666666666667,
+            "y": 1374
+          },
+          {
+            "x": 1092.6666666666667,
+            "y": 1564
+          }
+        ]
+      },
+      {
+        "id": "DR->BC@72:27",
+        "from": "DR",
+        "to": "BC",
+        "label": "onSessionEvent",
+        "line": 72,
+        "points": [
+          {
+            "x": 1305.3333333333335,
+            "y": 1344
+          },
+          {
+            "x": 1305.3333333333335,
+            "y": 1502
+          },
+          {
+            "x": 1320,
+            "y": 1502
+          },
+          {
+            "x": 1320,
+            "y": 1564
+          }
+        ]
+      },
+      {
+        "id": "BC->PE@72:28",
+        "from": "BC",
+        "to": "PE",
+        "label": "",
+        "line": 72,
+        "points": [
+          {
+            "x": 1356.6666666666667,
+            "y": 1640
+          },
+          {
+            "x": 1356.6666666666667,
+            "y": 1712
+          }
+        ]
+      },
+      {
+        "id": "PE->T@72:29",
+        "from": "PE",
+        "to": "T",
+        "label": "",
+        "line": 72,
+        "points": [
+          {
+            "x": 1356.6666666666667,
+            "y": 1788
+          },
+          {
+            "x": 1356.6666666666667,
+            "y": 1860
+          }
+        ]
+      },
+      {
+        "id": "AS->AL@73:30",
+        "from": "AS",
+        "to": "AL",
+        "label": "",
+        "line": 73,
+        "points": [
+          {
+            "x": 1092.6666666666667,
+            "y": 1640
+          },
+          {
+            "x": 1092.6666666666667,
+            "y": 1712
+          }
+        ]
+      },
+      {
+        "id": "AA->UR@74:31",
+        "from": "AA",
+        "to": "UR",
+        "label": "record usage",
+        "line": 74,
+        "points": [
+          {
+            "x": 956,
+            "y": 2156
+          },
+          {
+            "x": 956,
+            "y": 2300
+          }
+        ]
+      },
+      {
+        "id": "I1->BC@75:32",
+        "from": "I1",
+        "to": "BC",
+        "label": "state events",
+        "line": 75,
+        "points": [
+          {
+            "x": 1393.3333333333335,
+            "y": 1048
+          },
+          {
+            "x": 1393.3333333333335,
+            "y": 1564
+          }
+        ]
+      },
+      {
+        "id": "I2->S@76:33",
+        "from": "I2",
+        "to": "S",
+        "label": "",
+        "line": 76,
+        "points": [
+          {
+            "x": 206.33333333333326,
+            "y": 1344
+          },
+          {
+            "x": 206.33333333333326,
+            "y": 1354
+          },
+          {
+            "x": 426.33333333333337,
+            "y": 1354
+          },
+          {
+            "x": 426.33333333333337,
+            "y": 1416
+          }
+        ]
+      },
+      {
+        "id": "S->AP@76:34",
+        "from": "S",
+        "to": "AP",
+        "label": "",
+        "line": 76,
+        "points": [
+          {
+            "x": 382.33333333333337,
+            "y": 1416
+          },
+          {
+            "x": 382.33333333333337,
+            "y": 1364
+          },
+          {
+            "x": 85.33333333333326,
+            "y": 1364
+          },
+          {
+            "x": 85.33333333333334,
+            "y": 752
+          }
+        ]
+      },
+      {
+        "id": "AP->V@76:35",
+        "from": "AP",
+        "to": "V",
+        "label": "",
+        "line": 76,
+        "points": [
+          {
+            "x": 158.66666666666669,
+            "y": 752
+          },
+          {
+            "x": 158.66666666666674,
+            "y": 762
+          },
+          {
+            "x": 169.66666666666652,
+            "y": 762
+          },
+          {
+            "x": 169.6666666666666,
+            "y": 824
+          }
+        ]
+      },
+      {
+        "id": "ST->LM@77:36",
+        "from": "ST",
+        "to": "LM",
+        "label": "boot backfill inputs",
+        "line": 77,
+        "points": [
+          {
+            "x": 448.33333333333337,
+            "y": 1640
+          },
+          {
+            "x": 448.33333333333337,
+            "y": 1860
+          }
+        ]
+      }
+    ],
+    "groups": [
+      {
+        "id": "R",
+        "label": "Renderer",
+        "nodeIds": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "V",
+          "T"
+        ],
+        "bounds": {
+          "x": 60.33333333333326,
+          "y": -24,
+          "width": 1488.4285714285716,
+          "height": 1996
+        }
+      },
+      {
+        "id": "P",
+        "label": "Preload",
+        "nodeIds": [
+          "P1",
+          "P2",
+          "PE"
+        ],
+        "bounds": {
+          "x": 60.33333333333326,
+          "y": 788,
+          "width": 1442.3333333333335,
+          "height": 1036
+        }
+      },
+      {
+        "id": "M",
+        "label": "Main process IPC",
+        "nodeIds": [
+          "I1",
+          "I2",
+          "BC"
+        ],
+        "bounds": {
+          "x": 60.33333333333326,
+          "y": 936,
+          "width": 1442.3333333333335,
+          "height": 740
+        }
+      },
+      {
+        "id": "Dm",
+        "label": "Execution domain",
+        "nodeIds": [
+          "S",
+          "ST",
+          "PL",
+          "LM"
+        ],
+        "bounds": {
+          "x": 302.33333333333337,
+          "y": 1232,
+          "width": 314,
+          "height": 740
+        }
+      },
+      {
+        "id": "W",
+        "label": "Worktree and project state",
+        "nodeIds": [
+          "WM",
+          "CR"
+        ],
+        "bounds": {
+          "x": 565.3333333333334,
+          "y": 1232,
+          "width": 556.0000000000001,
+          "height": 148
+        }
+      },
+      {
+        "id": "Rt",
+        "label": "Runtime session",
+        "nodeIds": [
+          "DR",
+          "RP",
+          "RR",
+          "AA",
+          "SDK"
+        ],
+        "bounds": {
+          "x": 546,
+          "y": 1232,
+          "width": 839.3333333333335,
+          "height": 1180
+        }
+      },
+      {
+        "id": "E",
+        "label": "Events and projections",
+        "nodeIds": [
+          "AS",
+          "AL",
+          "UR",
+          "AP"
+        ],
+        "bounds": {
+          "x": -24,
+          "y": 640,
+          "width": 1262.6666666666667,
+          "height": 1772
+        }
+      }
+    ]
+  },
+  "findings": []
+}

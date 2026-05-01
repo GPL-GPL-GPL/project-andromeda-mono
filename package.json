@@ -14,7 +14,12 @@
     "test:watch": "vitest",
     "build": "npm run typecheck && npm run color:check && npm run test && npm run -w @andromeda/desktop build",
     "build:installer": "npm run build && npm run -w @andromeda/desktop build:installer",
+    "build:workflow-atlas": "npm run -w @andromeda/workflow-atlas-app build",
+    "atlas:audit": "npm run -w @andromeda/workflow-atlas atlas -- audit docs/workflows/execution-run",
+    "atlas:build-corpus": "npm run -w @andromeda/workflow-atlas atlas -- build-corpus docs/workflows --out apps/workflow-atlas/public/corpus.json",
+    "atlas:build-index": "npm run -w @andromeda/workflow-atlas atlas -- build-index docs/workflows --out-dir apps/workflow-atlas/public",
     "dev": "npm run -w @andromeda/desktop dev",
+    "dev:workflow-atlas": "npm run -w @andromeda/workflow-atlas-app dev",
     "verify": "npm run typecheck && npm run color:check && npm run test"
   },
   "engines": {

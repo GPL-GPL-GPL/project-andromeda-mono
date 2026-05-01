@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "workflowId": "execution-run",
+  "versionId": "2026-05-01",
+  "nodes": {
+    "A": {
+      "layer": "renderer",
+      "sourceRefs": ["apps/desktop/src/renderer/app/App.tsx"],
+      "liveWired": true
+    },
+    "B": {
+      "layer": "renderer",
+      "sourceRefs": ["apps/desktop/src/renderer/app/OperationsWorkspace.tsx"],
+      "liveWired": true
+    },
+    "C": {
+      "layer": "renderer",
+      "sourceRefs": ["apps/desktop/src/renderer/app/ExecutionRunsWorkspace.tsx"],
+      "promptRefs": ["single-run raw user prompt", "follow-up prompt"],
+      "sideEffects": ["worktree summary polling"],
+      "liveWired": true
+    },
+    "D": {
+      "layer": "renderer",
+      "sourceRefs": ["apps/desktop/src/renderer/app/FleetOrchestrator.tsx"],
+      "promptRefs": ["fleet compiler prose", "fleet spec lane agentBrief"],
+      "liveWired": true
+    },
+    "V": {
+      "layer": "renderer",
+      "sourceRefs": ["apps/desktop/src/renderer/app/ProjectViewHost.tsx"],
+      "liveWired": true
+    },
+    "T": {
+      "layer": "renderer",
+      "sourceRefs": ["apps/desktop/src/renderer/app/ExecutionRunsWorkspace.tsx"],
+      "liveWired": true
+    },
+    "P1": {
+      "layer": "preload",
+      "sourceRefs": ["apps/desktop/src/preload/index.ts"],
+      "liveWired": true
+    },
+    "P2": {
+      "layer": "preload",
+      "sourceRefs": ["apps/desktop/src/preload/index.ts"],
+      "liveWired": true
+    },
+    "PE": {
+      "layer": "preload",
+      "sourceRefs": ["apps/desktop/src/preload/index.ts"],
+      "liveWired": true
+    },
+    "I1": {
+      "layer": "ipc",
+      "sourceRefs": ["apps/desktop/src/main/app/executionRunIpc.ts"],
+      "sideEffects": ["run/node state changes", "worktree allocation", "merge", "discard"],
+      "liveWired": true
+    },
+    "I2": {
+      "layer": "ipc",
+      "sourceRefs": ["apps/desktop/src/main/app/executionActivityIpc.ts"],
+      "liveWired": true
+    },
+    "BC": {
+      "layer": "event",
+      "sourceRefs": ["apps/desktop/src/main/app/executionRunIpc.ts"],
+      "liveWired": true
+    },
+    "S": {
+      "layer": "domain",
+      "sourceRefs": ["packages/runtime/src/runs/executionRunService.ts"],
+      "sideEffects": ["durable run and node transitions"],
+      "liveWired": true
+    },
+    "ST": {
+      "layer": "storage",
+      "sourceRefs": ["packages/runtime/src/runs/sqlJsExecutionRunStore.ts"],
+      "sideEffects": ["execution run persistence"],
+      "liveWired": true
+    },
+    "PL": {
+      "layer": "domain",
+      "sourceRefs": ["packages/runtime/src/runs/executionRunPlanner.ts"],
+      "promptRefs": ["buildDefaultFleetLanePrompt"],
+      "liveWired": true
+    },
+    "LM": {
+      "layer": "legacy",
+      "sourceRefs": ["packages/runtime/src/runs/legacyExecutionRunMigrator.ts"],
+      "liveWired": false,
+      "notes": "Boot backfill and compatibility context only."
+    },
+    "WM": {
+      "layer": "worktree",
+      "sourceRefs": ["packages/runtime/src/runs/filesystemWorktreeManager.ts"],
+      "sideEffects": ["allocate worktree", "summarize diff", "merge", "discard"],
+      "liveWired": true
+    },
+    "CR": {
+      "layer": "domain",
+      "sourceRefs": ["packages/catalog/src"],
+      "sideEffects": ["project catalog resolution"],
+      "liveWired": true
+    },
+    "DR": {
+      "layer": "runtime",
+      "sourceRefs": ["packages/runtime/src/runs/executionSessionDriver.ts"],
+      "sideEffects": ["active session lifecycle", "audit/live events"],
+      "liveWired": true
+    },
+    "RP": {
+      "layer": "runtime",
+      "sourceRefs": ["packages/runtime/src/runs/runtimeRegistryExecutionNodeSessionPort.ts"],
+      "sideEffects": ["runtime session input adaptation"],
+      "liveWired": true
+    },
+    "RR": {
+      "layer": "runtime",
+      "sourceRefs": ["packages/runtime/src/runtime"],
+      "sideEffects": ["runtime adapter resolution"],
+      "liveWired": true
+    },
+    "AA": {
+      "layer": "runtime",
+      "sourceRefs": ["packages/runtime/src/runtime/adapters/andromedaAgentAdapter.ts"],
+      "promptRefs": ["initial node prompt", "follow-up prompt"],
+      "sideEffects": ["usage recording", "SDK event stream"],
+      "liveWired": true
+    },
+    "SDK": {
+      "layer": "external",
+      "sourceRefs": ["@anthropic-ai/claude-agent-sdk"],
+      "promptRefs": ["SDK session initial prompt", "SDK session follow-up prompt"],
+      "sideEffects": ["Claude SDK session stream"],
+      "liveWired": true
+    },
+    "AS": {
+      "layer": "event",
+      "sourceRefs": ["packages/runtime/src/runs"],
+      "sideEffects": ["audit projection"],
+      "liveWired": true
+    },
+    "AL": {
+      "layer": "event",
+      "sourceRefs": ["packages/runtime/src/runs"],
+      "sideEffects": ["audit ledger writes"],
+      "liveWired": true
+    },
+    "UR": {
+      "layer": "event",
+      "sourceRefs": ["packages/usage/src"],
+      "sideEffects": ["usage event writes"],
+      "liveWired": true
+    },
+    "AP": {
+      "layer": "event",
+      "sourceRefs": ["packages/runtime/src/runs/executionActivityProjection.ts"],
+      "liveWired": true
+    }
+  },
+  "edges": {}
+}

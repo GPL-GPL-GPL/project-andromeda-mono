@@ -41,6 +41,10 @@ import {
 import { andromedaAppDataPolicy } from "@andromeda/shared/platform/appDataPolicy";
 import type { FleetRun, Mission } from "@andromeda/shared/domain/types";
 import {
+  EXECUTION_RUN_EVENT_CHANNEL,
+  type ExecutionRunEventPayload
+} from "@andromeda/shared/ipc/executionRunChannels";
+import {
   createSdkUsageRecorder,
   DefaultCostBudgetService,
   InMemoryUsageRollupService,
@@ -189,15 +193,25 @@ class AndromedaElectronApplication {
     // __dirname looking for .git instead to anchor fleet spec compilation.
     const repoRoot = findRepoRoot(__dirname) ?? process.cwd();
     const fleetCompiler = new FleetCompiler({ repoRoot });
-    new ExecutionActivityIpc({ executionRunService }).register();
+    const executionSessionDriver = new ExecutionSessionDriver({
+      runs: executionRunService,
+      agentSessions: new AgentSessionService({ auditLog }),
+      nodeSessions: new RuntimeRegistryExecutionNodeSessionPort({ runtimeRegistry }),
+      onSessionEvent: ({ run, node, workerId, event }) => {
+        broadcastExecutionRunEvent({
+          type: "node.sessionEvent",
+          executionRunId: run.id,
+          executionNodeId: node.id,
+          workerId,
+          event
+        });
+      }
+    });
+    new ExecutionActivityIpc({ executionRunService, executionSessionDriver }).register();
     new ExecutionRunIpc({
       executionRunService,
       auditLog,
-      executionSessionDriver: new ExecutionSessionDriver({
-        runs: executionRunService,
-        agentSessions: new AgentSessionService({ auditLog }),
-        nodeSessions: new RuntimeRegistryExecutionNodeSessionPort({ runtimeRegistry })
-      }),
+      executionSessionDriver,
       worktreeManager,
       worktreeMerger: worktreeManager,
       catalogRepository,
@@ -660,6 +674,16 @@ class AndromedaElectronApplication {
       path.join(home, "Documents"),
       appDataPathResolver.rootPath
     ];
+  }
+}
+
+function broadcastExecutionRunEvent(payload: ExecutionRunEventPayload): void {
+  try {
+    for (const window of BrowserWindow.getAllWindows()) {
+      window.webContents.send(EXECUTION_RUN_EVENT_CHANNEL, payload);
+    }
+  } catch (error) {
+    console.error("andromedaMain: execution run event broadcast failed", error);
   }
 }
 

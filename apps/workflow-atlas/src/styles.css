@@ -1,0 +1,417 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: var(--andromeda-app-layout-page-margin);
+}
+
+body {
+  background: var(--andromeda-app-chrome-shell-surface);
+  color: var(--andromeda-app-chrome-text-primary);
+  font-family: var(--andromeda-app-typography-body-family);
+}
+
+button,
+select {
+  font: inherit;
+}
+
+.atlasShell {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  min-width: 1120px;
+}
+
+.atlasTopbar {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) auto;
+  gap: var(--andromeda-app-layout-shell-gap);
+  align-items: end;
+  padding: var(--andromeda-app-layout-panel-padding);
+  border-bottom: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-panel-border);
+  background: var(--andromeda-app-chrome-panel-surface);
+}
+
+.eyebrow {
+  margin: 0 0 6px;
+  color: var(--andromeda-workflow-atlas-layer-prompt);
+  font-size: var(--andromeda-app-typography-label-size);
+  font-weight: var(--andromeda-app-typography-label-weight);
+  letter-spacing: 0;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin-top: 0;
+}
+
+h1 {
+  margin-bottom: 0;
+  font-size: 1.28rem;
+  letter-spacing: 0;
+}
+
+.selectors {
+  display: flex;
+  gap: var(--andromeda-app-layout-row-gap);
+  align-items: end;
+}
+
+.selectors label {
+  display: grid;
+  gap: 6px;
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-size: var(--andromeda-app-typography-label-size);
+  font-weight: var(--andromeda-app-typography-label-weight);
+}
+
+select,
+button {
+  border: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-panel-border);
+  border-radius: var(--andromeda-app-layout-panel-radius);
+  background: var(--andromeda-app-chrome-control-surface);
+  color: var(--andromeda-app-chrome-text-primary);
+}
+
+select {
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+button {
+  min-height: 34px;
+  cursor: pointer;
+}
+
+button:hover,
+button[data-selected="true"] {
+  background: var(--andromeda-app-chrome-control-surface-hover);
+  border-color: var(--andromeda-app-chrome-focus-ring);
+}
+
+.atlasMain {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr) 340px;
+  min-height: 0;
+}
+
+.atlasPanel {
+  min-height: 0;
+  padding: var(--andromeda-app-layout-panel-padding);
+  background: var(--andromeda-app-chrome-panel-surface);
+  border-right: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-panel-border);
+}
+
+.assessmentPanel {
+  border-right: 0;
+  border-left: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-panel-border);
+}
+
+.panelHeading {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--andromeda-app-layout-row-gap);
+  align-items: baseline;
+  margin-bottom: 14px;
+}
+
+.panelHeading h2,
+.diagramToolbar h2 {
+  margin-bottom: 0;
+  font-size: 1rem;
+  letter-spacing: 0;
+}
+
+.panelHeading span,
+.diagramToolbar p,
+.emptyState {
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-size: 0.82rem;
+}
+
+.blockScroller {
+  display: grid;
+  gap: 18px;
+  max-height: calc(100vh - 128px);
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.blockGroup {
+  display: grid;
+  gap: 8px;
+}
+
+.blockGroup h3,
+.assessmentStack h4 {
+  margin-bottom: 2px;
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-size: var(--andromeda-app-typography-label-size);
+  letter-spacing: 0;
+}
+
+.blockButton {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 10px;
+  text-align: left;
+}
+
+.blockButton span {
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-size: 0.72rem;
+}
+
+.blockButton strong {
+  overflow-wrap: anywhere;
+  font-size: 0.84rem;
+}
+
+.blockButton em {
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-size: 0.72rem;
+  font-style: normal;
+}
+
+.diagramStage {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  background: var(--andromeda-app-chrome-diagnostic-surface);
+}
+
+.diagramToolbar {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--andromeda-app-layout-shell-gap);
+  align-items: center;
+  padding: 12px var(--andromeda-app-layout-panel-padding);
+  border-bottom: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-hairline);
+}
+
+.diagramToolbar p {
+  margin-bottom: 0;
+}
+
+.toolbarActions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.toolbarActions button {
+  padding: 0 12px;
+}
+
+.segmentedControl {
+  display: flex;
+  overflow: hidden;
+  border: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-panel-border);
+  border-radius: var(--andromeda-app-layout-panel-radius);
+}
+
+.segmentedControl button {
+  border: 0;
+  border-radius: 0;
+}
+
+.toolbarActions output {
+  min-width: 54px;
+  text-align: right;
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-family: var(--andromeda-app-typography-mono-family);
+  font-size: 0.78rem;
+}
+
+.atlasCanvasStage,
+.mermaidPreview {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--andromeda-app-chrome-shell-surface);
+  background-image:
+    linear-gradient(var(--andromeda-app-chrome-hairline) 1px, var(--andromeda-app-chrome-shell-surface) 1px),
+    linear-gradient(90deg, var(--andromeda-app-chrome-hairline) 1px, var(--andromeda-app-chrome-shell-surface) 1px);
+  background-size: 28px 28px;
+}
+
+.atlasCanvasStage {
+  cursor: grab;
+}
+
+.atlasCanvasStage:active {
+  cursor: grabbing;
+}
+
+.atlasCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.mermaidPreview {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 220px;
+}
+
+.mermaidPreviewPane {
+  min-height: 0;
+  overflow: auto;
+  padding: var(--andromeda-app-layout-panel-padding);
+}
+
+.mermaidPreviewSvg {
+  width: max-content;
+  min-width: 960px;
+}
+
+.mermaidPreviewSvg svg {
+  display: block;
+  max-width: unset;
+}
+
+.mermaidSource {
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  padding: var(--andromeda-app-layout-panel-padding);
+  border-top: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-panel-border);
+  background: var(--andromeda-app-chrome-panel-surface);
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-family: var(--andromeda-app-typography-mono-family);
+  font-size: 0.78rem;
+}
+
+.renderError {
+  margin: var(--andromeda-app-layout-panel-padding);
+  padding: var(--andromeda-app-layout-panel-padding);
+  border: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-workflow-atlas-finding-error);
+  color: var(--andromeda-workflow-atlas-finding-error);
+  white-space: pre-wrap;
+}
+
+.loadingStage {
+  display: grid;
+  place-content: center;
+  min-height: 100%;
+  color: var(--andromeda-app-chrome-text-secondary);
+}
+
+.assessmentStack {
+  display: grid;
+  gap: 18px;
+}
+
+.selectedBlock {
+  padding: 12px;
+  border: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-panel-border);
+  border-radius: var(--andromeda-app-layout-panel-radius);
+  background: var(--andromeda-app-chrome-control-surface);
+}
+
+.selectedBlock p {
+  margin-bottom: 6px;
+  color: var(--andromeda-workflow-atlas-layer-prompt);
+  font-size: var(--andromeda-app-typography-label-size);
+  font-weight: var(--andromeda-app-typography-label-weight);
+}
+
+.selectedBlock h3 {
+  margin-bottom: 6px;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.selectedBlock span {
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-size: 0.82rem;
+}
+
+.metadataList {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.metadataList div {
+  display: grid;
+  gap: 3px;
+}
+
+.metadataList dt {
+  color: var(--andromeda-app-chrome-text-secondary);
+  font-size: 0.72rem;
+}
+
+.metadataList dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.84rem;
+}
+
+.findingList {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.findingList li {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: var(--andromeda-app-layout-panel-border-width) solid
+    var(--andromeda-app-chrome-panel-border);
+  border-radius: var(--andromeda-app-layout-panel-radius);
+  background: var(--andromeda-app-chrome-control-surface);
+}
+
+.findingList li[data-severity="error"] strong {
+  color: var(--andromeda-workflow-atlas-finding-error);
+}
+
+.findingList li[data-severity="warning"] strong {
+  color: var(--andromeda-workflow-atlas-finding-warning);
+}
+
+.findingList li[data-severity="info"] strong {
+  color: var(--andromeda-workflow-atlas-finding-info);
+}
+
+.findingList strong {
+  font-size: var(--andromeda-app-typography-label-size);
+}
+
+.findingList span {
+  font-size: 0.82rem;
+}
+
+.shellMessage {
+  display: grid;
+  place-content: center;
+  min-height: 100%;
+  padding: var(--andromeda-app-layout-shell-padding);
+  text-align: center;
+}
+
+.shellMessage p {
+  color: var(--andromeda-app-chrome-text-secondary);
+}

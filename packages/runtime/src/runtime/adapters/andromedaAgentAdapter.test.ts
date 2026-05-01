@@ -196,6 +196,39 @@ describe("AndromedaAgentAdapter.spawn", () => {
 
     expect(sessionOptions[0]?.model).toBe("claude-haiku-4-5");
   });
+
+  it("surfaces visible SDK stream deltas as live review events", async () => {
+    const { state, session } = makeFakeSession();
+    const adapter = new AndromedaAgentAdapter(() => session as never);
+    const worker = await adapter.spawn(fakeMission());
+
+    queueMicrotask(() => {
+      pushMessage(state, {
+        type: "stream_event",
+        uuid: "stream-uuid-1",
+        session_id: "sdk-session-fake",
+        parent_tool_use_id: null,
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "Creating 1.txt" }
+        }
+      });
+    });
+
+    const events = await collectEvents(adapter.streamEvents(worker.id), 1);
+
+    expect(events[0]).toMatchObject({
+      kind: "review",
+      payload: {
+        kind: "assistant-delta",
+        streamType: "content_block_delta",
+        deltaType: "text_delta",
+        text: "Creating 1.txt",
+        sessionId: "sdk-session-fake"
+      }
+    });
+  });
 });
 
 describe("AndromedaAgentAdapter.sendPrompt", () => {

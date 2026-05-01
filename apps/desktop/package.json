@@ -17,6 +17,7 @@
     "@andromeda/runtime": "*",
     "@andromeda/shared": "*",
     "@andromeda/usage": "*",
+    "@andromeda/workflow-atlas": "*",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "react-markdown": "^9.1.0",

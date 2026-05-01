@@ -157,6 +157,12 @@ export const andromedaDesignTokens = {
       role: "system",
       description: "Application text stack."
     },
+    monoFamily: {
+      kind: "typography",
+      value: "JetBrains Mono, SFMono-Regular, Consolas, monospace",
+      role: "system",
+      description: "Application monospaced text stack."
+    },
     labelSize: {
       kind: "typography",
       value: "0.76rem",
@@ -396,6 +402,80 @@ export const andromedaDesignTokens = {
       value: "#D76554",
       role: "signal-10",
       description: "High usage or cost trace."
+    }
+  },
+  workflowAtlas: {
+    layerRenderer: {
+      kind: "color",
+      value: "#7DD3FC",
+      role: "signal-10",
+      description: "Renderer layer accent for workflow atlas diagrams."
+    },
+    layerPreload: {
+      kind: "color",
+      value: "#A7F3D0",
+      role: "signal-10",
+      description: "Preload layer accent for workflow atlas diagrams."
+    },
+    layerIpc: {
+      kind: "color",
+      value: "#FCD34D",
+      role: "signal-10",
+      description: "IPC layer accent for workflow atlas diagrams."
+    },
+    layerDomain: {
+      kind: "color",
+      value: "#C4B5FD",
+      role: "signal-10",
+      description: "Domain and store layer accent for workflow atlas diagrams."
+    },
+    layerWorktree: {
+      kind: "color",
+      value: "#F9A8D4",
+      role: "signal-10",
+      description: "Worktree layer accent for workflow atlas diagrams."
+    },
+    layerRuntime: {
+      kind: "color",
+      value: "#FCA5A5",
+      role: "signal-10",
+      description: "Runtime layer accent for workflow atlas diagrams."
+    },
+    layerEvent: {
+      kind: "color",
+      value: "#93C5FD",
+      role: "signal-10",
+      description: "Event and projection layer accent for workflow atlas diagrams."
+    },
+    layerPrompt: {
+      kind: "color",
+      value: "#FDBA74",
+      role: "signal-10",
+      description: "Prompt layer accent for workflow atlas diagrams."
+    },
+    layerLegacy: {
+      kind: "color",
+      value: "#D95B72",
+      role: "signal-10",
+      description: "Legacy or migration context accent for workflow atlas diagrams."
+    },
+    findingError: {
+      kind: "color",
+      value: "#D95B72",
+      role: "signal-10",
+      description: "Workflow atlas error finding accent."
+    },
+    findingWarning: {
+      kind: "color",
+      value: "#E6B85B",
+      role: "signal-10",
+      description: "Workflow atlas warning finding accent."
+    },
+    findingInfo: {
+      kind: "color",
+      value: "#7ED6C6",
+      role: "signal-10",
+      description: "Workflow atlas informational finding accent."
     }
   }
 } as const satisfies DesignTokenTree;

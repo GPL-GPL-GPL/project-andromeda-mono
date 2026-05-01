@@ -1,0 +1,945 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Andromeda ExecutionRun Workflow Atlas Prototype</title>
+  <style>
+    :root {
+      --atlas-surface-base: #101319;
+      --atlas-surface-panel: #171c24;
+      --atlas-surface-raised: #202631;
+      --atlas-surface-control: #252d3a;
+      --atlas-surface-control-active: #303a49;
+      --atlas-text-primary: #edf2f7;
+      --atlas-text-secondary: #aeb8c5;
+      --atlas-text-muted: #7f8a99;
+      --atlas-border-subtle: #333d4c;
+      --atlas-border-strong: #64748b;
+      --atlas-accent-renderer: #7dd3fc;
+      --atlas-accent-preload: #a7f3d0;
+      --atlas-accent-ipc: #fcd34d;
+      --atlas-accent-domain: #c4b5fd;
+      --atlas-accent-worktree: #f9a8d4;
+      --atlas-accent-runtime: #fca5a5;
+      --atlas-accent-events: #93c5fd;
+      --atlas-accent-prompt: #fdba74;
+      --atlas-accent-state: #86efac;
+      --atlas-warning: #f87171;
+      --atlas-fill-renderer: #142431;
+      --atlas-fill-preload: #152820;
+      --atlas-fill-ipc: #2b2714;
+      --atlas-fill-domain: #211d32;
+      --atlas-fill-worktree: #2d1b28;
+      --atlas-fill-runtime: #321e1e;
+      --atlas-fill-events: #172438;
+      --atlas-fill-prompt: #302313;
+      --atlas-fill-state: #18281f;
+      --atlas-fill-warning: #321d22;
+      --atlas-radius-panel: 8px;
+      --atlas-radius-control: 6px;
+      --atlas-shadow-panel: 0 18px 44px rgba(0, 0, 0, 0.28);
+      --atlas-font-ui: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --atlas-font-mono: "JetBrains Mono", "SF Mono", Consolas, ui-monospace, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+      background: var(--atlas-surface-base);
+      color: var(--atlas-text-primary);
+      font-family: var(--atlas-font-ui);
+    }
+
+    body {
+      display: flex;
+      min-width: 980px;
+      overflow: hidden;
+    }
+
+    .shell {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+    }
+
+    .topbar {
+      display: grid;
+      grid-template-columns: minmax(360px, 1fr) auto;
+      gap: 16px;
+      align-items: end;
+      padding: 16px 18px 14px;
+      border-bottom: 1px solid var(--atlas-border-subtle);
+      background: var(--atlas-surface-panel);
+    }
+
+    .titleGroup {
+      min-width: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.18rem;
+      line-height: 1.2;
+      letter-spacing: 0;
+    }
+
+    .subtitle {
+      margin: 6px 0 0;
+      color: var(--atlas-text-secondary);
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+
+    .sourceLink {
+      color: var(--atlas-accent-events);
+      text-decoration: none;
+      border-bottom: 1px solid var(--atlas-accent-events);
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: flex-end;
+      align-items: center;
+    }
+
+    button {
+      border: 1px solid var(--atlas-border-subtle);
+      border-radius: var(--atlas-radius-control);
+      background: var(--atlas-surface-control);
+      color: var(--atlas-text-primary);
+      min-height: 34px;
+      padding: 0 12px;
+      font: 700 0.78rem var(--atlas-font-ui);
+      cursor: pointer;
+    }
+
+    button:hover,
+    button[aria-selected="true"] {
+      border-color: var(--atlas-border-strong);
+      background: var(--atlas-surface-control-active);
+    }
+
+    button[aria-selected="true"] {
+      color: var(--atlas-accent-state);
+    }
+
+    .zoomReadout {
+      min-width: 58px;
+      color: var(--atlas-text-secondary);
+      text-align: right;
+      font: 700 0.75rem var(--atlas-font-mono);
+    }
+
+    .main {
+      display: grid;
+      grid-template-columns: 250px minmax(0, 1fr);
+      min-height: 0;
+    }
+
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-height: 0;
+      padding: 14px;
+      border-right: 1px solid var(--atlas-border-subtle);
+      background: var(--atlas-surface-panel);
+      overflow: auto;
+    }
+
+    .tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .tabButton {
+      width: 100%;
+      justify-content: flex-start;
+      text-align: left;
+    }
+
+    .legend {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      border: 1px solid var(--atlas-border-subtle);
+      border-radius: var(--atlas-radius-panel);
+      background: var(--atlas-surface-raised);
+    }
+
+    .legendTitle {
+      margin: 0 0 2px;
+      color: var(--atlas-text-primary);
+      font-size: 0.76rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .legendItem {
+      display: grid;
+      grid-template-columns: 12px minmax(0, 1fr);
+      gap: 8px;
+      align-items: center;
+      color: var(--atlas-text-secondary);
+      font-size: 0.76rem;
+    }
+
+    .swatch {
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      background: var(--swatch);
+    }
+
+    .notes {
+      margin: 0;
+      color: var(--atlas-text-muted);
+      font-size: 0.76rem;
+      line-height: 1.45;
+    }
+
+    .viewportWrap {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      background:
+        linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+        linear-gradient(0deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+        var(--atlas-surface-base);
+      background-size: 32px 32px;
+      overflow: hidden;
+    }
+
+    .diagramMeta {
+      position: absolute;
+      left: 14px;
+      top: 14px;
+      z-index: 3;
+      max-width: 520px;
+      padding: 10px 12px;
+      border: 1px solid var(--atlas-border-subtle);
+      border-radius: var(--atlas-radius-panel);
+      background: color-mix(in srgb, var(--atlas-surface-panel) 92%, transparent);
+      box-shadow: var(--atlas-shadow-panel);
+      pointer-events: none;
+    }
+
+    .diagramTitle {
+      margin: 0;
+      font-size: 0.86rem;
+      font-weight: 800;
+    }
+
+    .diagramDescription {
+      margin: 4px 0 0;
+      color: var(--atlas-text-secondary);
+      font-size: 0.76rem;
+      line-height: 1.4;
+    }
+
+    .viewport {
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      user-select: none;
+    }
+
+    .viewport.isDragging {
+      cursor: grabbing;
+    }
+
+    svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .groupRect {
+      fill: rgba(255, 255, 255, 0.025);
+      stroke: var(--atlas-border-subtle);
+      stroke-width: 1.5;
+      stroke-dasharray: 8 8;
+      rx: 18;
+    }
+
+    .groupLabel {
+      fill: var(--atlas-text-secondary);
+      font: 800 17px var(--atlas-font-ui);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .edge {
+      fill: none;
+      stroke: var(--atlas-border-strong);
+      stroke-width: 2.2;
+      marker-end: url(#arrow);
+    }
+
+    .edge.dashed {
+      stroke-dasharray: 9 7;
+    }
+
+    .edgeLabelBg {
+      fill: var(--atlas-surface-base);
+      stroke: var(--atlas-border-subtle);
+      stroke-width: 1;
+      rx: 4;
+    }
+
+    .edgeLabel {
+      fill: var(--atlas-text-secondary);
+      font: 700 12px var(--atlas-font-mono);
+    }
+
+    .nodeRect {
+      fill: var(--node-fill);
+      stroke: var(--node-accent);
+      stroke-width: 2;
+      rx: 10;
+      filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.24));
+    }
+
+    .nodeTitle {
+      fill: var(--atlas-text-primary);
+      font: 800 16px var(--atlas-font-ui);
+    }
+
+    .nodeBody {
+      fill: var(--atlas-text-secondary);
+      font: 13px var(--atlas-font-ui);
+    }
+
+    .nodeCode {
+      fill: var(--atlas-text-secondary);
+      font: 12px var(--atlas-font-mono);
+    }
+
+    .nodeSmall {
+      fill: var(--atlas-text-muted);
+      font: 11px var(--atlas-font-mono);
+    }
+
+    .kind-renderer { --node-accent: var(--atlas-accent-renderer); --node-fill: var(--atlas-fill-renderer); }
+    .kind-preload { --node-accent: var(--atlas-accent-preload); --node-fill: var(--atlas-fill-preload); }
+    .kind-ipc { --node-accent: var(--atlas-accent-ipc); --node-fill: var(--atlas-fill-ipc); }
+    .kind-domain { --node-accent: var(--atlas-accent-domain); --node-fill: var(--atlas-fill-domain); }
+    .kind-worktree { --node-accent: var(--atlas-accent-worktree); --node-fill: var(--atlas-fill-worktree); }
+    .kind-runtime { --node-accent: var(--atlas-accent-runtime); --node-fill: var(--atlas-fill-runtime); }
+    .kind-events { --node-accent: var(--atlas-accent-events); --node-fill: var(--atlas-fill-events); }
+    .kind-prompt { --node-accent: var(--atlas-accent-prompt); --node-fill: var(--atlas-fill-prompt); }
+    .kind-state { --node-accent: var(--atlas-accent-state); --node-fill: var(--atlas-fill-state); }
+    .kind-warning { --node-accent: var(--atlas-warning); --node-fill: var(--atlas-fill-warning); }
+
+    .sourceBadge {
+      position: absolute;
+      right: 14px;
+      bottom: 14px;
+      z-index: 3;
+      color: var(--atlas-text-muted);
+      font: 700 0.7rem var(--atlas-font-mono);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="titleGroup">
+        <h1>Andromeda ExecutionRun Workflow Atlas Prototype</h1>
+        <p class="subtitle">
+          Static prototype retained for design context. Production atlas source lives in
+          <a class="sourceLink" href="../workflows/execution-run/workflow.atlas.json">docs/workflows</a>;
+          architecture note:
+          <a class="sourceLink" href="./workflow-atlas-platform.md">workflow-atlas-platform.md</a>.
+        </p>
+      </div>
+      <div class="controls" aria-label="Diagram controls">
+        <button type="button" id="zoomOut">Zoom out</button>
+        <button type="button" id="zoomIn">Zoom in</button>
+        <button type="button" id="fit">Fit</button>
+        <button type="button" id="reset">Reset</button>
+        <span class="zoomReadout" id="zoomReadout">100%</span>
+      </div>
+    </header>
+
+    <main class="main">
+      <aside class="sidebar">
+        <nav class="tabs" aria-label="Workflow views" id="tabs"></nav>
+
+        <section class="legend" aria-label="Legend">
+          <p class="legendTitle">Layers</p>
+          <div class="legendItem"><span class="swatch" style="--swatch: var(--atlas-accent-renderer)"></span>Renderer</div>
+          <div class="legendItem"><span class="swatch" style="--swatch: var(--atlas-accent-preload)"></span>Preload</div>
+          <div class="legendItem"><span class="swatch" style="--swatch: var(--atlas-accent-ipc)"></span>Main IPC</div>
+          <div class="legendItem"><span class="swatch" style="--swatch: var(--atlas-accent-domain)"></span>Domain/store</div>
+          <div class="legendItem"><span class="swatch" style="--swatch: var(--atlas-accent-worktree)"></span>Worktree</div>
+          <div class="legendItem"><span class="swatch" style="--swatch: var(--atlas-accent-runtime)"></span>Runtime</div>
+          <div class="legendItem"><span class="swatch" style="--swatch: var(--atlas-accent-events)"></span>Events/projection</div>
+          <div class="legendItem"><span class="swatch" style="--swatch: var(--atlas-accent-prompt)"></span>Prompts</div>
+        </section>
+
+        <p class="notes">
+          Drag the canvas to pan. Use mouse wheel or the controls to zoom. The
+          diagrams open at a readable scale. Use Fit when you want the whole map
+          at once.
+        </p>
+      </aside>
+
+      <section class="viewportWrap">
+        <div class="diagramMeta">
+          <p class="diagramTitle" id="diagramTitle"></p>
+          <p class="diagramDescription" id="diagramDescription"></p>
+        </div>
+        <div class="viewport" id="viewport">
+          <svg id="diagram" role="img" aria-labelledby="diagramTitle diagramDescription"></svg>
+        </div>
+        <div class="sourceBadge">docs/notes/workflow-atlas.html</div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const KIND = {
+      renderer: "renderer",
+      preload: "preload",
+      ipc: "ipc",
+      domain: "domain",
+      worktree: "worktree",
+      runtime: "runtime",
+      events: "events",
+      prompt: "prompt",
+      state: "state",
+      warning: "warning"
+    };
+
+    const diagrams = {
+      overview: {
+        label: "Executive Map",
+        title: "ExecutionRun Metro Map",
+        description: "The active boot-registered workflow from renderer command to SDK session and back to UI projections.",
+        width: 2280,
+        height: 980,
+        groups: [
+          { label: "Renderer", x: 40, y: 80, w: 380, h: 620 },
+          { label: "Preload", x: 460, y: 80, w: 280, h: 620 },
+          { label: "Main IPC", x: 780, y: 80, w: 310, h: 620 },
+          { label: "Domain", x: 1130, y: 80, w: 310, h: 620 },
+          { label: "Worktree", x: 1480, y: 80, w: 260, h: 620 },
+          { label: "Runtime", x: 1780, y: 80, w: 290, h: 620 },
+          { label: "Events", x: 1180, y: 735, w: 700, h: 190 }
+        ],
+        nodes: [
+          node("app", "App.tsx", "tabs + project transitions", 80, 160, KIND.renderer),
+          node("ops", "OperationsWorkspace", "mounts execution workspace", 80, 290, KIND.renderer),
+          node("ui", "ExecutionRunsWorkspace", "single/fleet controls, transcript, files", 80, 420, KIND.renderer),
+          node("fleetUi", "FleetOrchestrator", "compile, edit, reparse, launch", 80, 550, KIND.renderer),
+          node("projectView", "ProjectViewHost", "project activity + galaxy viewport", 80, 780, KIND.renderer),
+
+          node("preRun", "executionRun preload", "invoke command channels", 500, 300, KIND.preload),
+          node("preAct", "executionActivity preload", "project activity queries", 500, 780, KIND.preload),
+          node("preEvt", "event listener", "EXECUTION_RUN_EVENT_CHANNEL", 500, 520, KIND.preload),
+
+          node("ipc", "ExecutionRunIpc", "create/start/follow/merge/discard/audit", 825, 300, KIND.ipc),
+          node("actIpc", "ExecutionActivityIpc", "load runs and project projection", 825, 780, KIND.ipc),
+          node("broadcast", "event broadcast", "run.changed, node.changed, node.sessionEvent", 825, 520, KIND.ipc),
+
+          node("planner", "ExecutionRunPlanner", "single command + fleet topology", 1175, 180, KIND.domain),
+          node("service", "ExecutionRunService", "state transitions + reconciliation", 1175, 320, KIND.domain),
+          node("store", "SqlJsExecutionRunStore", "execution_runs + nodes + models", 1175, 460, KIND.domain),
+          node("migrator", "Legacy migrator", "boot backfill only", 1175, 600, KIND.warning),
+
+          node("wm", "FilesystemWorktreeManager", "allocate, summarize, merge, discard", 1515, 320, KIND.worktree),
+          node("catalog", "CatalogRepository / Scanner", "resolve or create project target", 1515, 500, KIND.worktree),
+
+          node("driver", "ExecutionSessionDriver", "active sessions + stream observer", 1820, 190, KIND.runtime),
+          node("port", "Session port", "node -> Mission-shaped runtime input", 1820, 320, KIND.runtime),
+          node("adapter", "AndromedaAgentAdapter", "SDK session pump", 1820, 450, KIND.runtime),
+          node("sdk", "Claude Agent SDK", "send prompt, stream messages", 1820, 600, KIND.runtime),
+
+          node("agentSession", "AgentSessionService", "consume events, status, audit", 1260, 800, KIND.events),
+          node("audit", "LedgerMissionAuditLog", "correlated audit entries", 1460, 800, KIND.events),
+          node("usage", "Usage recorder", "turn + tool-call usage", 1660, 800, KIND.events)
+        ],
+        edges: [
+          edge("app", "ops"), edge("ops", "ui"), edge("ui", "fleetUi", "fleet mode"),
+          edge("ui", "preRun", "commands"), edge("fleetUi", "preRun", "compile/launch"),
+          edge("preRun", "ipc"), edge("ipc", "planner", "create"), edge("planner", "service"),
+          edge("ipc", "service", "commands"), edge("service", "store"), edge("ipc", "wm", "start/review"),
+          edge("ipc", "catalog", "new project"), edge("ipc", "driver", "live node"),
+          edge("driver", "port"), edge("port", "adapter"), edge("adapter", "sdk"),
+          edge("sdk", "adapter", "SDKMessage stream"), edge("adapter", "driver", "AndromedaEvent"),
+          edge("driver", "agentSession"), edge("agentSession", "audit"), edge("adapter", "usage"),
+          edge("driver", "broadcast", "session event"), edge("ipc", "broadcast", "state event"),
+          edge("broadcast", "preEvt"), edge("preEvt", "ui", "live transcript"),
+          edge("projectView", "preAct"), edge("preAct", "actIpc"), edge("actIpc", "service"),
+          edge("actIpc", "projectView", "projection"), edge("migrator", "store", "backfill", true)
+        ]
+      },
+
+      commands: {
+        label: "Command Sequences",
+        title: "User Commands As Small Pipelines",
+        description: "The major UI actions, each kept as an inspectable command chain instead of one crowded graph.",
+        width: 2340,
+        height: 1320,
+        groups: [
+          { label: "Create single run", x: 50, y: 80, w: 1050, h: 220 },
+          { label: "Compile and launch fleet", x: 50, y: 350, w: 1370, h: 300 },
+          { label: "Start node", x: 50, y: 710, w: 1600, h: 250 },
+          { label: "Follow-up turn", x: 50, y: 1020, w: 1120, h: 210 },
+          { label: "Review worktree", x: 1510, y: 350, w: 700, h: 610 }
+        ],
+        nodes: [
+          node("cs1", "CreateSingleRunForm", "title + target + prompt", 100, 155, KIND.renderer),
+          node("cs2", "createSingleRun", "preload invoke", 350, 155, KIND.preload),
+          node("cs3", "buildSingleExecutionRunCommand", "one root mission node", 600, 155, KIND.domain),
+          node("cs4", "ExecutionRunService.create", "run + node records", 870, 155, KIND.domain),
+
+          node("fc1", "Operator prose", "plan text or uploaded markdown", 100, 430, KIND.prompt),
+          node("fc2", "compileFleetPlan", "FleetCompiler query()", 350, 430, KIND.ipc),
+          node("fc3", "Fleet Compiler prompt", "system prompt + prose", 610, 430, KIND.prompt),
+          node("fc4", "fleet-spec markdown", "lanes, deps, agentBriefs", 880, 430, KIND.prompt),
+          node("fc5", "parseFleetPlan", "parser validates lanes", 1150, 430, KIND.domain),
+          node("fc6", "createFleetRunFromPlan", "topology + lane nodes", 1150, 560, KIND.ipc),
+
+          node("sn1", "Start selected node", "renderer command", 100, 795, KIND.renderer),
+          node("sn2", "ExecutionRunIpc.startNode", "load before state", 350, 795, KIND.ipc),
+          node("sn3", "ensureNodeWorktree", "allocate and set path", 620, 795, KIND.worktree),
+          node("sn4", "ExecutionRunService.startNode", "deps satisfied + running", 890, 795, KIND.domain),
+          node("sn5", "SessionDriver.startNode", "register active session", 1160, 795, KIND.runtime),
+          node("sn6", "AndromedaAgentAdapter.spawn", "send initial prompt", 1430, 795, KIND.runtime),
+
+          node("fu1", "Follow-up input", "trim + reject empty", 100, 1095, KIND.renderer),
+          node("fu2", "followUpNode IPC", "awaiting/blocked -> running", 350, 1095, KIND.ipc),
+          node("fu3", "SessionDriver.followUpNode", "active worker required", 610, 1095, KIND.runtime),
+          node("fu4", "SDKSession.send", "same long-lived session", 880, 1095, KIND.runtime),
+
+          node("rw1", "Files pane scan", "summarizeWorktreeDiff", 1560, 430, KIND.renderer),
+          node("rw2", "WorktreeManager.summarizeDiff", "committed + pending files", 1820, 430, KIND.worktree),
+          node("rw3", "Merge", "mergeIntoProject + complete node", 1560, 610, KIND.worktree),
+          node("rw4", "Discard", "remove worktree/branch + abort node", 1820, 610, KIND.worktree),
+          node("rw5", "Caveat", "guard async scan by selected node", 1690, 800, KIND.warning)
+        ],
+        edges: [
+          edge("cs1", "cs2"), edge("cs2", "cs3"), edge("cs3", "cs4"),
+          edge("fc1", "fc2"), edge("fc2", "fc3"), edge("fc3", "fc4"), edge("fc4", "fc5"), edge("fc5", "fc6"),
+          edge("sn1", "sn2"), edge("sn2", "sn3"), edge("sn3", "sn4"), edge("sn4", "sn5"), edge("sn5", "sn6"),
+          edge("fu1", "fu2"), edge("fu2", "fu3"), edge("fu3", "fu4"),
+          edge("rw1", "rw2"), edge("rw2", "rw3", "operator merge"), edge("rw2", "rw4", "operator discard"), edge("rw1", "rw5", "review finding", true)
+        ]
+      },
+
+      states: {
+        label: "State Machines",
+        title: "Run And Node Status Transitions",
+        description: "Durable state transitions enforced by ExecutionRunStore and reconciled by ExecutionRunService.",
+        width: 2100,
+        height: 1020,
+        groups: [
+          { label: "ExecutionRunStatus", x: 60, y: 80, w: 1910, h: 360 },
+          { label: "ExecutionNodeStatus", x: 60, y: 520, w: 1910, h: 360 }
+        ],
+        nodes: [
+          node("rd", "draft", "new run", 120, 190, KIND.state),
+          node("rr", "running", "active nodes", 390, 190, KIND.state),
+          node("ra", "awaiting", "all open nodes parked", 670, 120, KIND.state),
+          node("rb", "blocked", "one node blocked", 670, 260, KIND.warning),
+          node("rs", "succeeded", "all nodes succeeded", 960, 120, KIND.state),
+          node("rf", "failed", "node failed", 1220, 120, KIND.warning),
+          node("rab", "aborted", "active abort", 960, 260, KIND.warning),
+          node("rc", "cancelled", "draft cancel", 1220, 260, KIND.warning),
+
+          node("nd", "draft", "node created", 120, 640, KIND.state),
+          node("np", "planned", "start staged", 380, 640, KIND.state),
+          node("nr", "running", "SDK turn active", 640, 640, KIND.state),
+          node("na", "awaiting", "turn ended", 900, 570, KIND.state),
+          node("nrev", "reviewing", "review surface", 900, 710, KIND.state),
+          node("nb", "blocked", "stream/blocker error", 1160, 640, KIND.warning),
+          node("ns", "succeeded", "complete/merge", 1420, 570, KIND.state),
+          node("nf", "failed", "failure terminal", 1660, 570, KIND.warning),
+          node("nab", "aborted", "abort terminal", 1420, 710, KIND.warning),
+          node("nc", "cancelled", "cancel terminal", 1660, 710, KIND.warning)
+        ],
+        edges: [
+          edge("rd", "rr"), edge("rd", "rc"), edge("rr", "ra"), edge("rr", "rb"), edge("rr", "rs"), edge("rr", "rf"), edge("rr", "rab"), edge("rr", "rc"),
+          edge("ra", "rr", "follow-up"), edge("ra", "rs"), edge("ra", "rf"), edge("ra", "rab"), edge("ra", "rc"),
+          edge("rb", "rr", "retry"), edge("rb", "rf"), edge("rb", "rab"), edge("rb", "rc"),
+          edge("nd", "np"), edge("nd", "nc"), edge("np", "nr"), edge("np", "nb"), edge("np", "nc"),
+          edge("nr", "na", "turn end"), edge("nr", "nrev"), edge("nr", "nb"), edge("nr", "ns"), edge("nr", "nf"), edge("nr", "nab"), edge("nr", "nc"),
+          edge("na", "nr", "follow-up"), edge("na", "ns"), edge("na", "nf"), edge("na", "nab"), edge("na", "nc"),
+          edge("nrev", "nr"), edge("nrev", "ns"), edge("nrev", "nf"), edge("nrev", "nb"), edge("nrev", "nab"), edge("nrev", "nc"),
+          edge("nb", "nr", "retry"), edge("nb", "nf"), edge("nb", "nab"), edge("nb", "nc")
+        ]
+      },
+
+      data: {
+        label: "Data And Projections",
+        title: "Durable Records And Derived Views",
+        description: "The durable execution aggregate, adjacent model/usage/audit records, and renderer projections.",
+        width: 2120,
+        height: 980,
+        groups: [
+          { label: "Durable execution", x: 60, y: 100, w: 760, h: 420 },
+          { label: "Side records", x: 900, y: 100, w: 520, h: 420 },
+          { label: "Derived views", x: 1500, y: 100, w: 520, h: 620 },
+          { label: "Legacy compatibility", x: 60, y: 610, w: 760, h: 230 }
+        ],
+        nodes: [
+          node("run", "ExecutionRun", "kind, status, target, topology", 120, 190, KIND.domain),
+          node("node", "ExecutionRunNode", "prompt, runtime, worktree, deps", 440, 190, KIND.domain),
+          node("topology", "ExecutionRunTopology", "root nodes + waves", 280, 370, KIND.domain),
+          node("model", "Model assignment", "requested/effective model JSON", 960, 190, KIND.domain),
+          node("audit", "MissionAuditEntry", "run/node correlation", 960, 350, KIND.events),
+          node("usage", "UsageEvent", "SDK turn and tool-call usage", 1220, 350, KIND.events),
+          node("summary", "ProjectActivitySummary", "signal + counts + model mix", 1560, 190, KIND.events),
+          node("activity", "ProjectExecutionActivity", "runs + nodes for one project", 1560, 350, KIND.events),
+          node("visual", "Galaxy descriptors", "active execution nodes as ships", 1560, 510, KIND.renderer),
+          node("missions", "missions table", "legacy source, not command truth", 120, 700, KIND.warning),
+          node("fleets", "fleet_runs table", "legacy source, not command truth", 440, 700, KIND.warning),
+          node("migrate", "LegacyExecutionRunMigrator", "boot mirror into ExecutionRun", 280, 795, KIND.warning)
+        ],
+        edges: [
+          edge("run", "node", "1..n"), edge("run", "topology"), edge("topology", "node", "wave membership"),
+          edge("node", "model", "node id"), edge("node", "audit", "correlation"), edge("node", "usage", "worker/session"),
+          edge("run", "summary"), edge("node", "summary"), edge("summary", "activity"), edge("activity", "visual"),
+          edge("missions", "migrate", "backfill", true), edge("fleets", "migrate", "backfill", true), edge("migrate", "run", "mirror", true)
+        ]
+      },
+
+      prompts: {
+        label: "Prompt Pipeline",
+        title: "Prompt Sources And Transformations",
+        description: "Which text is sent to the SDK, which text is parser input, and which template exists but is not live-wired.",
+        width: 2180,
+        height: 1040,
+        groups: [
+          { label: "Single run", x: 50, y: 90, w: 1000, h: 240 },
+          { label: "Fleet compiler", x: 50, y: 390, w: 1500, h: 270 },
+          { label: "Fleet lane runtime", x: 50, y: 720, w: 1500, h: 240 },
+          { label: "Template exists, not live wired", x: 1620, y: 390, w: 460, h: 570 }
+        ],
+        nodes: [
+          node("sp1", "User prompt", "raw text, trimmed", 110, 180, KIND.prompt),
+          node("sp2", "ExecutionRunNode.prompt", "stored on mission node", 380, 180, KIND.domain),
+          node("sp3", "SDKSession.send(initialPrompt)", "no extra Andromeda system prompt", 690, 180, KIND.runtime),
+
+          node("fp1", "Operator prose", "plan markdown or upload", 110, 485, KIND.prompt),
+          node("fp2", "FLEET_COMPILER_SYSTEM_PROMPT", "large v2 prompt; parallelizer lives here", 380, 485, KIND.prompt),
+          node("fp3", "Claude query()", "allowedTools: [] maxTurns: 1", 710, 485, KIND.runtime),
+          node("fp4", "fleet-spec markdown", "lane blocks + agentBrief", 1020, 485, KIND.prompt),
+          node("fp5", "parseSpec()", "validated lanes", 1300, 485, KIND.domain),
+
+          node("lp1", "Lane data", "id, deps, owned paths, rawScope, agentBrief", 110, 815, KIND.domain),
+          node("lp2", "buildDefaultFleetLanePrompt", "wrap topology + scope + brief", 440, 815, KIND.prompt),
+          node("lp3", "ExecutionRunNode.prompt", "stored per fleet-lane node", 790, 815, KIND.domain),
+          node("lp4", "SDKSession.send(initialPrompt)", "agent receives lane prompt", 1130, 815, KIND.runtime),
+
+          node("cp1", "Compaction template", "system + userTemplate", 1680, 500, KIND.prompt),
+          node("cp2", "DefaultCompactor", "local deterministic summary", 1680, 680, KIND.domain),
+          node("cp3", "No provider call", "not part of live execution path", 1680, 840, KIND.warning)
+        ],
+        edges: [
+          edge("sp1", "sp2"), edge("sp2", "sp3"),
+          edge("fp1", "fp3", "user prompt"), edge("fp2", "fp3", "system prompt"), edge("fp3", "fp4"), edge("fp4", "fp5"),
+          edge("fp5", "lp1"), edge("lp1", "lp2"), edge("lp2", "lp3"), edge("lp3", "lp4"),
+          edge("cp1", "cp2"), edge("cp2", "cp3", "offline", true)
+        ]
+      }
+    };
+
+    function node(id, title, body, x, y, kind, w = 210, h = 86) {
+      return { id, title, body, x, y, w, h, kind };
+    }
+
+    function edge(from, to, label = "", dashed = false) {
+      return { from, to, label, dashed };
+    }
+
+    const state = {
+      active: "overview",
+      scale: 1,
+      x: 0,
+      y: 0,
+      dragging: false,
+      dragStart: null
+    };
+
+    const tabsEl = document.getElementById("tabs");
+    const svg = document.getElementById("diagram");
+    const viewport = document.getElementById("viewport");
+    const titleEl = document.getElementById("diagramTitle");
+    const descEl = document.getElementById("diagramDescription");
+    const readout = document.getElementById("zoomReadout");
+
+    for (const [id, diagram] of Object.entries(diagrams)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "tabButton";
+      button.textContent = diagram.label;
+      button.setAttribute("aria-selected", id === state.active ? "true" : "false");
+      button.addEventListener("click", () => {
+        state.active = id;
+        [...tabsEl.children].forEach((child) => child.setAttribute("aria-selected", "false"));
+        button.setAttribute("aria-selected", "true");
+        render();
+        resetView();
+      });
+      tabsEl.appendChild(button);
+    }
+
+    document.getElementById("zoomIn").addEventListener("click", () => setScale(state.scale * 1.2));
+    document.getElementById("zoomOut").addEventListener("click", () => setScale(state.scale / 1.2));
+    document.getElementById("reset").addEventListener("click", resetView);
+    document.getElementById("fit").addEventListener("click", fitToView);
+
+    viewport.addEventListener("pointerdown", (event) => {
+      state.dragging = true;
+      state.dragStart = { pointerX: event.clientX, pointerY: event.clientY, x: state.x, y: state.y };
+      viewport.classList.add("isDragging");
+      viewport.setPointerCapture(event.pointerId);
+    });
+
+    viewport.addEventListener("pointermove", (event) => {
+      if (!state.dragging || state.dragStart === null) return;
+      state.x = state.dragStart.x + event.clientX - state.dragStart.pointerX;
+      state.y = state.dragStart.y + event.clientY - state.dragStart.pointerY;
+      applyTransform();
+    });
+
+    viewport.addEventListener("pointerup", endDrag);
+    viewport.addEventListener("pointercancel", endDrag);
+
+    viewport.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const mx = event.clientX - rect.left;
+      const my = event.clientY - rect.top;
+      const oldScale = state.scale;
+      const factor = event.deltaY < 0 ? 1.1 : 0.9;
+      const nextScale = clamp(oldScale * factor, 0.22, 2.8);
+      const worldX = (mx - state.x) / oldScale;
+      const worldY = (my - state.y) / oldScale;
+      state.scale = nextScale;
+      state.x = mx - worldX * nextScale;
+      state.y = my - worldY * nextScale;
+      applyTransform();
+    }, { passive: false });
+
+    window.addEventListener("resize", () => {
+      svg.setAttribute("viewBox", `0 0 ${viewport.clientWidth} ${viewport.clientHeight}`);
+      applyTransform();
+    });
+
+    render();
+    resetView();
+
+    function endDrag(event) {
+      state.dragging = false;
+      state.dragStart = null;
+      viewport.classList.remove("isDragging");
+      try {
+        viewport.releasePointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture may already be released by the browser.
+      }
+    }
+
+    function render() {
+      const diagram = diagrams[state.active];
+      titleEl.textContent = diagram.title;
+      descEl.textContent = diagram.description;
+      svg.setAttribute("viewBox", `0 0 ${viewport.clientWidth} ${viewport.clientHeight}`);
+      svg.innerHTML = "";
+
+      const defs = svgEl("defs");
+      const marker = svgEl("marker", {
+        id: "arrow",
+        viewBox: "0 0 10 10",
+        refX: "9",
+        refY: "5",
+        markerWidth: "7",
+        markerHeight: "7",
+        orient: "auto-start-reverse"
+      });
+      marker.appendChild(svgEl("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "var(--atlas-border-strong)" }));
+      defs.appendChild(marker);
+      svg.appendChild(defs);
+
+      const root = svgEl("g", { id: "canvasRoot" });
+      svg.appendChild(root);
+
+      for (const group of diagram.groups ?? []) {
+        root.appendChild(renderGroup(group));
+      }
+
+      const nodesById = new Map(diagram.nodes.map((n) => [n.id, n]));
+      for (const e of diagram.edges) {
+        const from = nodesById.get(e.from);
+        const to = nodesById.get(e.to);
+        if (from && to) root.appendChild(renderEdge(from, to, e));
+      }
+
+      for (const n of diagram.nodes) {
+        root.appendChild(renderNode(n));
+      }
+    }
+
+    function renderGroup(group) {
+      const g = svgEl("g");
+      g.appendChild(svgEl("rect", {
+        class: "groupRect",
+        x: group.x,
+        y: group.y,
+        width: group.w,
+        height: group.h
+      }));
+      const label = svgEl("text", { class: "groupLabel", x: group.x + 18, y: group.y + 34 });
+      label.textContent = group.label;
+      g.appendChild(label);
+      return g;
+    }
+
+    function renderNode(n) {
+      const g = svgEl("g", { class: `node kind-${n.kind}` });
+      g.appendChild(svgEl("rect", {
+        class: "nodeRect",
+        x: n.x,
+        y: n.y,
+        width: n.w,
+        height: n.h
+      }));
+
+      const title = svgEl("text", { class: "nodeTitle", x: n.x + 14, y: n.y + 28 });
+      addWrappedText(title, n.title, Math.floor((n.w - 28) / 8.7), 0, 18, 2);
+      g.appendChild(title);
+
+      const body = svgEl("text", { class: "nodeBody", x: n.x + 14, y: n.y + 55 });
+      addWrappedText(body, n.body, Math.floor((n.w - 28) / 7.3), 0, 16, 3);
+      g.appendChild(body);
+      return g;
+    }
+
+    function renderEdge(from, to, e) {
+      const start = edgePoint(from, to);
+      const end = edgePoint(to, from);
+      const dx = Math.max(80, Math.abs(end.x - start.x) * 0.5);
+      const c1 = { x: start.x + Math.sign(end.x - start.x || 1) * dx, y: start.y };
+      const c2 = { x: end.x - Math.sign(end.x - start.x || 1) * dx, y: end.y };
+      const path = `M ${start.x} ${start.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${end.x} ${end.y}`;
+      const g = svgEl("g");
+      g.appendChild(svgEl("path", { class: `edge${e.dashed ? " dashed" : ""}`, d: path }));
+      if (e.label) {
+        const mx = (start.x + end.x) / 2;
+        const my = (start.y + end.y) / 2 - 10;
+        const labelWidth = Math.max(60, e.label.length * 7.4 + 16);
+        g.appendChild(svgEl("rect", {
+          class: "edgeLabelBg",
+          x: mx - labelWidth / 2,
+          y: my - 15,
+          width: labelWidth,
+          height: 24
+        }));
+        const label = svgEl("text", { class: "edgeLabel", x: mx, y: my + 2, "text-anchor": "middle" });
+        label.textContent = e.label;
+        g.appendChild(label);
+      }
+      return g;
+    }
+
+    function edgePoint(a, b) {
+      const ax = a.x + a.w / 2;
+      const ay = a.y + a.h / 2;
+      const bx = b.x + b.w / 2;
+      const by = b.y + b.h / 2;
+      const horizontal = Math.abs(bx - ax) >= Math.abs(by - ay);
+      if (horizontal) {
+        return { x: bx >= ax ? a.x + a.w : a.x, y: ay };
+      }
+      return { x: ax, y: by >= ay ? a.y + a.h : a.y };
+    }
+
+    function addWrappedText(textEl, text, maxChars, dx, lineHeight, maxLines) {
+      const words = String(text).split(/\s+/);
+      const lines = [];
+      let line = "";
+      for (const word of words) {
+        const candidate = line ? `${line} ${word}` : word;
+        if (candidate.length > maxChars && line) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = candidate;
+        }
+      }
+      if (line) lines.push(line);
+      const clipped = lines.slice(0, maxLines);
+      if (lines.length > maxLines && clipped.length > 0) {
+        clipped[clipped.length - 1] = `${clipped[clipped.length - 1].replace(/\s+\S*$/, "")} ...`;
+      }
+      clipped.forEach((part, index) => {
+        const tspan = svgEl("tspan", { x: textEl.getAttribute("x"), dx, dy: index === 0 ? 0 : lineHeight });
+        tspan.textContent = part;
+        textEl.appendChild(tspan);
+      });
+    }
+
+    function setScale(next) {
+      state.scale = clamp(next, 0.22, 2.8);
+      applyTransform();
+    }
+
+    function fitToView() {
+      const diagram = diagrams[state.active];
+      const viewportWidth = viewport.clientWidth;
+      const viewportHeight = viewport.clientHeight;
+      const scaleX = (viewportWidth - 90) / diagram.width;
+      const scaleY = (viewportHeight - 90) / diagram.height;
+      state.scale = clamp(Math.min(scaleX, scaleY), 0.22, 1.1);
+      state.x = Math.max(44, (viewportWidth - diagram.width * state.scale) / 2);
+      state.y = Math.max(54, (viewportHeight - diagram.height * state.scale) / 2);
+      applyTransform();
+    }
+
+    function resetView() {
+      state.scale = 0.9;
+      state.x = 40;
+      state.y = 40;
+      applyTransform();
+    }
+
+    function applyTransform() {
+      const root = document.getElementById("canvasRoot");
+      if (root) {
+        root.setAttribute("transform", `translate(${state.x}, ${state.y}) scale(${state.scale})`);
+      }
+      readout.textContent = `${Math.round(state.scale * 100)}%`;
+    }
+
+    function svgEl(tag, attrs = {}) {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [key, value] of Object.entries(attrs)) {
+        el.setAttribute(key, String(value));
+      }
+      return el;
+    }
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value));
+    }
+  </script>
+</body>
+</html>

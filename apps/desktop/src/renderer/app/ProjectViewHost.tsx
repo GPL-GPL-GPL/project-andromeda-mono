@@ -269,13 +269,18 @@ export function buildProjectActiveMissionDescriptors(
   if (activity === null) {
     return [];
   }
+  const liveSessionNodeIds = new Set(activity.liveSessionNodeIds);
   const descriptors: ActiveMissionDescriptor[] = [];
   for (const entry of activity.runs) {
     if (!isActiveExecutionRunStatus(entry.run.status)) {
       continue;
     }
     for (const node of entry.nodes) {
-      if (node.targetStarId !== projectId || !isActiveExecutionNodeStatus(node.status)) {
+      if (
+        node.targetStarId !== projectId ||
+        !liveSessionNodeIds.has(node.id) ||
+        !isActiveExecutionNodeStatus(node.status)
+      ) {
         continue;
       }
       const fleetRunId =

@@ -10,6 +10,7 @@ import {
 
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
 import type {
+  AndromedaEvent,
   ExecutionNodeStatus,
   ExecutionRun,
   ExecutionRunNode,
@@ -28,6 +29,7 @@ import type {
   ExecutionRunNodeCommandRequestPayload,
   ExecutionRunNodeCommandResponsePayload,
   ExecutionRunPreloadApi,
+  ExecutionRunSummarizeWorktreeDiffResponsePayload,
   ExecutionRunWithNodesPayload
 } from "@andromeda/shared/ipc/executionRunChannels";
 
@@ -51,6 +53,7 @@ export type ExecutionRunWorkspaceApi = Pick<
   | "abortNode"
   | "abortRun"
   | "revealWorktree"
+  | "summarizeWorktreeDiff"
   | "mergeWorktree"
   | "discardWorktree"
   | "onEvent"
@@ -70,6 +73,32 @@ type ExecutionNodeCommandKind =
 type ExecutionRunCommandKind = "create" | "abort";
 type DeploymentMode = "single" | "fleet";
 type SingleRunTargetMode = "existingProject" | "newProject";
+
+interface LiveSessionEventRecord {
+  readonly executionRunId: string;
+  readonly executionNodeId: string;
+  readonly workerId: string;
+  readonly event: AndromedaEvent;
+}
+
+interface SessionTranscriptEntry {
+  readonly id: string;
+  readonly executionRunId: string | null;
+  readonly executionNodeId: string | null;
+  readonly occurredAt: string;
+  readonly label: string;
+  readonly body: string;
+  readonly tone: "assistant" | "tool" | "system" | "result" | "blocker";
+}
+
+type WorktreeSummaryState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "loading" }
+  | {
+      readonly kind: "loaded";
+      readonly summary: ExecutionRunSummarizeWorktreeDiffResponsePayload;
+    }
+  | { readonly kind: "error"; readonly message: string };
 
 export interface CreateSingleExecutionRunDraft {
   readonly title: string;
@@ -117,6 +146,7 @@ export interface ExecutionRunsWorkspaceProps {
   readonly initialSelectedRunId?: string | null;
   readonly initialDetail?: ExecutionRunWithNodesPayload | null;
   readonly initialAuditEntries?: readonly MissionAuditEntry[];
+  readonly onOpenProjectObservatory?: (projectId: string) => void;
 }
 
 export async function loadExecutionRunWorkspaceSnapshot(
@@ -188,6 +218,12 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
   const [auditEntries, setAuditEntries] = useState<readonly MissionAuditEntry[]>(
     props.initialAuditEntries ?? []
   );
+  const [liveSessionEvents, setLiveSessionEvents] = useState<readonly LiveSessionEventRecord[]>(
+    []
+  );
+  const [worktreeSummary, setWorktreeSummary] = useState<WorktreeSummaryState>({
+    kind: "idle"
+  });
   const [createDraft, setCreateDraft] = useState<CreateSingleExecutionRunDraft>({
     title: "",
     targetMode: "existingProject",
@@ -282,6 +318,53 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
     }
     return detail.nodes.find((node) => node.id === selectedNodeId) ?? null;
   }, [detail, selectedNodeId]);
+  const selectedWorktreeRunId = detail?.run.id ?? null;
+  const selectedWorktreeNodeId = selectedNode?.id ?? null;
+  const selectedWorktreePath = selectedNode?.worktreePath ?? null;
+
+  const sessionTranscriptEntries = useMemo(
+    () =>
+      buildSessionTranscriptEntries({
+        auditEntries,
+        liveSessionEvents,
+        selectedRunId,
+        selectedNodeId
+      }),
+    [auditEntries, liveSessionEvents, selectedNodeId, selectedRunId]
+  );
+
+  const refreshSelectedWorktreeSummary = useCallback(async (
+    options: { readonly showLoading?: boolean } = {}
+  ): Promise<void> => {
+    if (
+      api === null ||
+      selectedWorktreeRunId === null ||
+      selectedWorktreeNodeId === null ||
+      selectedWorktreePath === null
+    ) {
+      setWorktreeSummary({ kind: "idle" });
+      return;
+    }
+    if (options.showLoading ?? true) {
+      setWorktreeSummary({ kind: "loading" });
+    }
+    try {
+      const response = await api.summarizeWorktreeDiff({
+        executionRunId: selectedWorktreeRunId,
+        executionNodeId: selectedWorktreeNodeId
+      });
+      if (!response.ok) {
+        setWorktreeSummary({ kind: "error", message: response.error });
+        return;
+      }
+      setWorktreeSummary({ kind: "loaded", summary: response.data });
+    } catch (err) {
+      setWorktreeSummary({
+        kind: "error",
+        message: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }, [api, selectedWorktreeNodeId, selectedWorktreePath, selectedWorktreeRunId]);
 
   const runSelectedNodeCommand = useCallback(
     async (command: ExecutionNodeLifecycleCommandKind): Promise<boolean> => {
@@ -715,6 +798,40 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
   }, [selectedNodeId]);
 
   useEffect(() => {
+    if (
+      api === null ||
+      selectedWorktreeRunId === null ||
+      selectedWorktreeNodeId === null ||
+      selectedWorktreePath === null
+    ) {
+      setWorktreeSummary({ kind: "idle" });
+      return;
+    }
+    let cancelled = false;
+    const tick = async (): Promise<void> => {
+      if (cancelled) {
+        return;
+      }
+      await refreshSelectedWorktreeSummary({ showLoading: false });
+    };
+    void refreshSelectedWorktreeSummary();
+    const handle = window.setInterval(() => {
+      void tick();
+    }, props.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(handle);
+    };
+  }, [
+    api,
+    props.refreshIntervalMs,
+    refreshSelectedWorktreeSummary,
+    selectedWorktreeNodeId,
+    selectedWorktreePath,
+    selectedWorktreeRunId
+  ]);
+
+  useEffect(() => {
     if (props.composerStarId === undefined || props.composerStarId === null) {
       return;
     }
@@ -741,6 +858,17 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
       return;
     }
     return api.onEvent((event) => {
+      if (event.type === "node.sessionEvent") {
+        setLiveSessionEvents((current) =>
+          appendLiveSessionEvent(current, {
+            executionRunId: event.executionRunId,
+            executionNodeId: event.executionNodeId,
+            workerId: event.workerId,
+            event: event.event
+          })
+        );
+        return;
+      }
       setRuns((current) => applyExecutionRunEventToRuns(current, event));
       setDetail((current) => applyExecutionRunEventToDetail(current, event));
       if (event.type === "node.changed" && event.executionRunId === selectedRunId) {
@@ -879,6 +1007,8 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
             detail={detail}
             apiAvailable={api !== null}
             auditEntries={auditEntries}
+            sessionTranscriptEntries={sessionTranscriptEntries}
+            worktreeSummary={worktreeSummary}
             selectedNode={selectedNode}
             selectedNodeId={selectedNodeId}
             loading={loading}
@@ -918,6 +1048,12 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
             onRefreshAudit={() => {
               void refreshAudit();
             }}
+            onRefreshSelectedNodeWorktreeSummary={() => {
+              void refreshSelectedWorktreeSummary();
+            }}
+            {...(props.onOpenProjectObservatory !== undefined
+              ? { onOpenProjectObservatory: props.onOpenProjectObservatory }
+              : {})}
             onCloseTelemetry={closeRunTelemetry}
           />
         ) : null}
@@ -931,6 +1067,8 @@ interface ExecutionRunDetailPanelProps {
   readonly detail: ExecutionRunWithNodesPayload | null;
   readonly apiAvailable: boolean;
   readonly auditEntries: readonly MissionAuditEntry[];
+  readonly sessionTranscriptEntries: readonly SessionTranscriptEntry[];
+  readonly worktreeSummary: WorktreeSummaryState;
   readonly selectedNode: ExecutionRunNode | null;
   readonly selectedNodeId: string | null;
   readonly loading: boolean;
@@ -950,6 +1088,8 @@ interface ExecutionRunDetailPanelProps {
   readonly onFollowUpSelectedNode: () => void;
   readonly onAbortSelectedRun: () => void;
   readonly onRefreshAudit: () => void;
+  readonly onRefreshSelectedNodeWorktreeSummary: () => void;
+  readonly onOpenProjectObservatory?: (projectId: string) => void;
   readonly onCloseTelemetry: () => void;
 }
 
@@ -1059,6 +1199,9 @@ export function applyExecutionRunEventToRuns(
   runs: readonly ExecutionRun[],
   event: ExecutionRunEventPayload
 ): readonly ExecutionRun[] {
+  if (event.type === "node.sessionEvent") {
+    return runs;
+  }
   return sortRuns([...runs.filter((run) => run.id !== event.run.id), event.run]);
 }
 
@@ -1066,6 +1209,9 @@ export function applyExecutionRunEventToDetail(
   detail: ExecutionRunWithNodesPayload | null,
   event: ExecutionRunEventPayload
 ): ExecutionRunWithNodesPayload | null {
+  if (event.type === "node.sessionEvent") {
+    return detail;
+  }
   if (detail === null || detail.run.id !== event.executionRunId) {
     return detail;
   }
@@ -1662,6 +1808,22 @@ export function ExecutionRunDetailPanel(props: ExecutionRunDetailPanelProps): Re
           </button>
           <button
             type="button"
+            data-action="execution-runs-open-project-observatory"
+            onClick={() => {
+              if (props.selectedNode !== null) {
+                props.onOpenProjectObservatory?.(props.selectedNode.targetStarId);
+              }
+            }}
+            disabled={props.selectedNode === null || props.onOpenProjectObservatory === undefined}
+            style={buildActionButtonStyle(
+              props.selectedNode === null || props.onOpenProjectObservatory === undefined,
+              "neutral"
+            )}
+          >
+            Visuals
+          </button>
+          <button
+            type="button"
             data-action="execution-runs-merge-worktree"
             onClick={props.onMergeSelectedNodeWorktree}
             disabled={!controls.canMergeWorktree}
@@ -1705,6 +1867,36 @@ export function ExecutionRunDetailPanel(props: ExecutionRunDetailPanelProps): Re
         <Metric label="nodes" value={String(nodes.length)} />
         <Metric label="roots" value={String(run.topology.rootNodeIds.length)} />
       </dl>
+
+      <section style={DETAIL_SECTION_STYLE} aria-label="Live execution session">
+        <div style={SECTION_HEADER_STYLE}>
+          <h4 style={SECTION_HEADING_STYLE}>Session</h4>
+          <span style={SUMMARY_STYLE}>
+            {props.sessionTranscriptEntries.length} event{props.sessionTranscriptEntries.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        {props.sessionTranscriptEntries.length === 0 ? (
+          <p style={EMPTY_HINT_STYLE}>
+            Start the selected node to stream the visible Claude session here.
+          </p>
+        ) : (
+          <ol style={SESSION_STREAM_STYLE}>
+            {props.sessionTranscriptEntries.map((entry) => (
+              <li key={entry.id} style={buildSessionRowStyle(entry.tone)}>
+                <span style={SESSION_TIME_STYLE}>{formatTime(entry.occurredAt)}</span>
+                <span style={SESSION_LABEL_STYLE}>{entry.label}</span>
+                <pre style={SESSION_BODY_STYLE}>{entry.body}</pre>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+
+      <WorktreeFilesPane
+        selectedNode={props.selectedNode}
+        summaryState={props.worktreeSummary}
+        onRefresh={props.onRefreshSelectedNodeWorktreeSummary}
+      />
 
       <section style={DETAIL_SECTION_STYLE} aria-label="Execution nodes">
         <div style={SECTION_HEADER_STYLE}>
@@ -1756,6 +1948,74 @@ export function ExecutionRunDetailPanel(props: ExecutionRunDetailPanelProps): Re
           </ol>
         )}
       </section>
+    </section>
+  );
+}
+
+function WorktreeFilesPane(props: {
+  readonly selectedNode: ExecutionRunNode | null;
+  readonly summaryState: WorktreeSummaryState;
+  readonly onRefresh: () => void;
+}): ReactElement {
+  const hasWorktree =
+    props.selectedNode !== null && props.selectedNode.worktreePath !== null;
+  const summary = props.summaryState.kind === "loaded" ? props.summaryState.summary : null;
+  const files =
+    summary === null ? [] : [...summary.pendingWorktreeFiles, ...summary.changedFiles];
+  const fileCount = files.length;
+
+  return (
+    <section style={DETAIL_SECTION_STYLE} aria-label="Agent worktree files">
+      <div style={SECTION_HEADER_STYLE}>
+        <h4 style={SECTION_HEADING_STYLE}>Files</h4>
+        <div style={RUN_CONTROL_BUTTONS_STYLE}>
+          <span style={SUMMARY_STYLE}>
+            {hasWorktree ? `${fileCount} visible` : "no worktree"}
+          </span>
+          <button
+            type="button"
+            data-action="execution-runs-refresh-worktree-summary"
+            onClick={props.onRefresh}
+            disabled={!hasWorktree || props.summaryState.kind === "loading"}
+            style={buildActionButtonStyle(
+              !hasWorktree || props.summaryState.kind === "loading",
+              "neutral"
+            )}
+          >
+            {props.summaryState.kind === "loading" ? "Scanning" : "Scan"}
+          </button>
+        </div>
+      </div>
+
+      {!hasWorktree ? (
+        <p style={EMPTY_HINT_STYLE}>
+          The selected node has not allocated a worktree yet.
+        </p>
+      ) : props.summaryState.kind === "error" ? (
+        <p role="alert" style={ERROR_STYLE}>
+          {props.summaryState.message}
+        </p>
+      ) : summary === null ? (
+        <p style={EMPTY_HINT_STYLE}>Scanning the selected node worktree.</p>
+      ) : fileCount === 0 ? (
+        <p style={EMPTY_HINT_STYLE}>No changed or pending files are visible yet.</p>
+      ) : (
+        <>
+          <div style={WORKTREE_SUMMARY_STRIP_STYLE}>
+            <Metric label="insertions" value={String(summary.insertions)} />
+            <Metric label="deletions" value={String(summary.deletions)} />
+            <Metric label="branch" value={shortBranch(summary.missionBranch)} />
+          </div>
+          <ul style={WORKTREE_FILE_LIST_STYLE}>
+            {files.map((file, index) => (
+              <li key={`${file.change}:${file.path}:${index}`} style={WORKTREE_FILE_ROW_STYLE}>
+                <span style={WORKTREE_FILE_CHANGE_STYLE}>{file.change}</span>
+                <span style={WORKTREE_FILE_PATH_STYLE}>{file.path}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }
@@ -1848,6 +2108,7 @@ function resolveWindowExecutionRunApi(): ExecutionRunWorkspaceApi | null {
     typeof api.abortNode !== "function" ||
     typeof api.abortRun !== "function" ||
     typeof api.revealWorktree !== "function" ||
+    typeof api.summarizeWorktreeDiff !== "function" ||
     typeof api.mergeWorktree !== "function" ||
     typeof api.discardWorktree !== "function" ||
     typeof api.onEvent !== "function"
@@ -2056,6 +2317,292 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function shortBranch(branch: string): string {
+  const parts = branch.split("/");
+  return parts.length <= 2 ? branch : `.../${parts.slice(-2).join("/")}`;
+}
+
+function appendLiveSessionEvent(
+  current: readonly LiveSessionEventRecord[],
+  next: LiveSessionEventRecord
+): readonly LiveSessionEventRecord[] {
+  if (
+    current.some(
+      (entry) =>
+        entry.executionRunId === next.executionRunId &&
+        entry.executionNodeId === next.executionNodeId &&
+        entry.event.id === next.event.id
+    )
+  ) {
+    return current;
+  }
+  return [...current, next].slice(-240);
+}
+
+function buildSessionTranscriptEntries(input: {
+  readonly auditEntries: readonly MissionAuditEntry[];
+  readonly liveSessionEvents: readonly LiveSessionEventRecord[];
+  readonly selectedRunId: string | null;
+  readonly selectedNodeId: string | null;
+}): readonly SessionTranscriptEntry[] {
+  if (input.selectedRunId === null || input.selectedNodeId === null) {
+    return [];
+  }
+
+  const entries: SessionTranscriptEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of input.auditEntries) {
+    if (entry.correlation?.executionNodeId !== input.selectedNodeId) {
+      continue;
+    }
+    const transcriptEntry = sessionTranscriptEntryFromAudit(entry);
+    if (seen.has(transcriptEntry.id)) {
+      continue;
+    }
+    seen.add(transcriptEntry.id);
+    entries.push(transcriptEntry);
+  }
+  for (const record of input.liveSessionEvents) {
+    if (
+      record.executionRunId !== input.selectedRunId ||
+      record.executionNodeId !== input.selectedNodeId
+    ) {
+      continue;
+    }
+    const transcriptEntry = sessionTranscriptEntryFromRuntimeEvent(record);
+    if (seen.has(transcriptEntry.id)) {
+      continue;
+    }
+    seen.add(transcriptEntry.id);
+    entries.push(transcriptEntry);
+  }
+
+  return entries
+    .sort((left, right) => left.occurredAt.localeCompare(right.occurredAt))
+    .slice(-120);
+}
+
+function sessionTranscriptEntryFromRuntimeEvent(
+  record: LiveSessionEventRecord
+): SessionTranscriptEntry {
+  return buildSessionTranscriptEntry({
+    id: record.event.id,
+    executionRunId: record.executionRunId,
+    executionNodeId: record.executionNodeId,
+    occurredAt: record.event.occurredAt,
+    kind: record.event.kind,
+    payload: record.event.payload
+  });
+}
+
+function sessionTranscriptEntryFromAudit(entry: MissionAuditEntry): SessionTranscriptEntry {
+  return buildSessionTranscriptEntry({
+    id: entry.correlation?.sourceEventId ?? entry.id,
+    executionRunId: entry.correlation?.executionRunId ?? null,
+    executionNodeId: entry.correlation?.executionNodeId ?? null,
+    occurredAt: entry.occurredAt,
+    kind: entry.kind,
+    payload: entry.payload
+  });
+}
+
+function buildSessionTranscriptEntry(input: {
+  readonly id: string;
+  readonly executionRunId: string | null;
+  readonly executionNodeId: string | null;
+  readonly occurredAt: string;
+  readonly kind: AndromedaEvent["kind"];
+  readonly payload: Readonly<Record<string, unknown>>;
+}): SessionTranscriptEntry {
+  const payloadKind = readPayloadString(input.payload, "kind");
+  const subkind = readPayloadString(input.payload, "subkind");
+  const toolUses = readToolUseSummaries(input.payload["toolUses"]);
+  const text = readPayloadString(input.payload, "text");
+
+  if (input.kind === "review" && payloadKind === "assistant-delta") {
+    return {
+      ...input,
+      label: "assistant",
+      body: text ?? "assistant text delta",
+      tone: "assistant"
+    };
+  }
+
+  if (input.kind === "review" && payloadKind === "tool-input-delta") {
+    return {
+      ...input,
+      label: "tool input",
+      body: readPayloadString(input.payload, "partialJson") ?? "tool input delta",
+      tone: "tool"
+    };
+  }
+
+  if (input.kind === "review" && payloadKind === "thinking-delta") {
+    return {
+      ...input,
+      label: "thinking",
+      body: "Claude emitted a redacted thinking update.",
+      tone: "system"
+    };
+  }
+
+  if (input.kind === "review" && payloadKind === "content-block-start") {
+    const blockType = readPayloadString(input.payload, "blockType") ?? "content";
+    const name = readPayloadString(input.payload, "name");
+    return {
+      ...input,
+      label: blockType === "tool_use" ? "tool" : blockType,
+      body: name === null ? `${blockType} started` : `${blockType}: ${name}`,
+      tone: blockType === "tool_use" ? "tool" : "system"
+    };
+  }
+
+  if (input.kind === "review" && payloadKind === "assistant-turn") {
+    const toolLines = toolUses.map((tool) => `tool ${tool.name}: ${tool.input}`);
+    const body = [text, ...toolLines].filter((part) => part !== null && part.length > 0).join("\n\n");
+    return {
+      ...input,
+      label: "assistant",
+      body: body.length > 0 ? body : "assistant turn",
+      tone: toolUses.length > 0 ? "tool" : "assistant"
+    };
+  }
+
+  if (input.kind === "review" && payloadKind === "user-message") {
+    return {
+      ...input,
+      label: "user",
+      body: "prompt accepted by the live session",
+      tone: "system"
+    };
+  }
+
+  if (input.kind === "telemetry" && subkind === "turn-end") {
+    return {
+      ...input,
+      label: "result",
+      body: summarizeTurnEndPayload(input.payload),
+      tone: "result"
+    };
+  }
+
+  if (input.kind === "telemetry" && subkind === "tool-progress") {
+    const toolName = readPayloadString(input.payload, "toolName") ?? "tool";
+    const elapsed = input.payload["elapsedTimeSeconds"];
+    return {
+      ...input,
+      label: "tool",
+      body:
+        typeof elapsed === "number"
+          ? `${toolName} running for ${elapsed.toFixed(1)}s`
+          : `${toolName} running`,
+      tone: "tool"
+    };
+  }
+
+  if (input.kind === "telemetry" && subkind === "auth-status") {
+    return {
+      ...input,
+      label: "auth",
+      body: summarizeRuntimePayload(input.payload),
+      tone: "system"
+    };
+  }
+
+  if (input.kind === "spawn" && subkind === "worktree-committed") {
+    return {
+      ...input,
+      label: "files",
+      body: summarizeWorktreeCommitPayload(input.payload),
+      tone: "tool"
+    };
+  }
+
+  if (input.kind === "blocker") {
+    return {
+      ...input,
+      label: "blocked",
+      body: summarizeRuntimePayload(input.payload),
+      tone: "blocker"
+    };
+  }
+
+  return {
+    ...input,
+    label: subkind ?? payloadKind ?? input.kind,
+    body: summarizeRuntimePayload(input.payload),
+    tone: input.kind === "telemetry" ? "system" : "result"
+  };
+}
+
+function readPayloadString(payload: Readonly<Record<string, unknown>>, key: string): string | null {
+  const value = payload[key];
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function readToolUseSummaries(value: unknown): readonly { readonly name: string; readonly input: string }[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((entry) => {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        return null;
+      }
+      const record = entry as Record<string, unknown>;
+      const name = typeof record["name"] === "string" ? record["name"] : "tool";
+      return {
+        name,
+        input: truncate(formatUnknown(record["input"]), 280)
+      };
+    })
+    .filter((entry): entry is { readonly name: string; readonly input: string } => entry !== null);
+}
+
+function summarizeTurnEndPayload(payload: Readonly<Record<string, unknown>>): string {
+  const parts: string[] = [];
+  const stopReason = readPayloadString(payload, "stopReason");
+  const model = readPayloadString(payload, "model") ?? readPayloadString(payload, "requestedModelId");
+  const durationMs = payload["durationMs"];
+  const totalCostUsd = payload["totalCostUsd"];
+  if (stopReason !== null) parts.push(`stop: ${stopReason}`);
+  if (model !== null) parts.push(`model: ${model}`);
+  if (typeof durationMs === "number") parts.push(`duration: ${durationMs}ms`);
+  if (typeof totalCostUsd === "number") parts.push(`cost: ${totalCostUsd.toFixed(4)}`);
+  return parts.length > 0 ? parts.join("\n") : "turn ended";
+}
+
+function summarizeWorktreeCommitPayload(payload: Readonly<Record<string, unknown>>): string {
+  const sha = readPayloadString(payload, "shortSha") ?? readPayloadString(payload, "sha");
+  const filePaths = Array.isArray(payload["filePaths"]) ? payload["filePaths"] : [];
+  const files = filePaths.filter((path): path is string => typeof path === "string").slice(0, 20);
+  const header = sha === null ? "committed worktree changes" : `committed ${sha}`;
+  return files.length === 0 ? header : `${header}\n${files.join("\n")}`;
+}
+
+function summarizeRuntimePayload(payload: Readonly<Record<string, unknown>>): string {
+  const message = pickPayloadString(payload, ["message", "summary", "error", "command", "prompt"]);
+  if (message !== null) {
+    return message;
+  }
+  const subkind = readPayloadString(payload, "subkind");
+  if (subkind !== null) {
+    return subkind;
+  }
+  return truncate(formatUnknown(payload), 360);
+}
+
+function formatUnknown(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 function summarizeAuditEntry(entry: MissionAuditEntry): string {
   const payload = entry.payload as Record<string, unknown>;
   const message = pickPayloadString(payload, ["message", "summary", "error", "command", "prompt"]);
@@ -2104,6 +2651,9 @@ const TOKEN_STATUS_READY_SURFACE = readDesignTokenValue("appChrome.statusReadySu
 const TOKEN_STATUS_READY_TEXT = readDesignTokenValue("appChrome.statusReadyText");
 const TOKEN_APPROVAL_REQUIRED = readDesignTokenValue("safetyStates.approvalRequired");
 const TOKEN_DENIED = readDesignTokenValue("safetyStates.denied");
+const TOKEN_MODEL_REQUESTED = readDesignTokenValue("modelIdentity.requestedModel");
+const TOKEN_MODEL_EFFECTIVE = readDesignTokenValue("modelIdentity.effectiveModel");
+const TOKEN_RUNTIME_AGENT = readDesignTokenValue("runtimeIdentity.andromedaAgent");
 const TOKEN_PANEL_PADDING = readDesignTokenValue("appLayout.panelPadding");
 const TOKEN_PANEL_RADIUS = readDesignTokenValue("appLayout.panelRadius");
 const TOKEN_PANEL_BORDER_WIDTH = readDesignTokenValue("appLayout.panelBorderWidth");
@@ -2290,6 +2840,88 @@ const GITIGNORE_PREVIEW_STYLE: CSSProperties = {
   color: TOKEN_TEXT_PRIMARY,
   fontFamily: MONO_FONT_STACK,
   fontSize: "0.72rem"
+};
+
+const SESSION_STREAM_STYLE: CSSProperties = {
+  listStyle: "none",
+  margin: 0,
+  padding: 0,
+  display: "flex",
+  flexDirection: "column",
+  gap: "6px",
+  maxHeight: "300px",
+  overflow: "auto"
+};
+
+const SESSION_TIME_STYLE: CSSProperties = {
+  gridColumn: "1",
+  color: TOKEN_TEXT_SECONDARY,
+  fontFamily: MONO_FONT_STACK,
+  fontSize: TOKEN_CAPTION_SIZE
+};
+
+const SESSION_LABEL_STYLE: CSSProperties = {
+  gridColumn: "2",
+  color: TOKEN_TEXT_PRIMARY,
+  fontSize: TOKEN_CAPTION_SIZE,
+  fontWeight: 800,
+  textTransform: "uppercase",
+  letterSpacing: "0.08em"
+};
+
+const SESSION_BODY_STYLE: CSSProperties = {
+  gridColumn: "1 / -1",
+  margin: 0,
+  color: TOKEN_TEXT_PRIMARY,
+  whiteSpace: "pre-wrap",
+  overflowWrap: "anywhere",
+  fontFamily: MONO_FONT_STACK,
+  fontSize: "0.76rem",
+  lineHeight: 1.5
+};
+
+const WORKTREE_SUMMARY_STRIP_STYLE: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+  gap: "6px"
+};
+
+const WORKTREE_FILE_LIST_STYLE: CSSProperties = {
+  listStyle: "none",
+  margin: 0,
+  padding: 0,
+  display: "flex",
+  flexDirection: "column",
+  gap: "4px",
+  maxHeight: "220px",
+  overflow: "auto"
+};
+
+const WORKTREE_FILE_ROW_STYLE: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "72px minmax(0, 1fr)",
+  gap: "8px",
+  alignItems: "baseline",
+  padding: "5px 7px",
+  border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${TOKEN_HAIRLINE}`,
+  borderRadius: "4px",
+  backgroundColor: TOKEN_CONTROL_SURFACE
+};
+
+const WORKTREE_FILE_CHANGE_STYLE: CSSProperties = {
+  color: TOKEN_MODEL_EFFECTIVE,
+  fontFamily: MONO_FONT_STACK,
+  fontSize: TOKEN_CAPTION_SIZE,
+  textTransform: "uppercase"
+};
+
+const WORKTREE_FILE_PATH_STYLE: CSSProperties = {
+  color: TOKEN_TEXT_PRIMARY,
+  fontFamily: MONO_FONT_STACK,
+  fontSize: TOKEN_CAPTION_SIZE,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap"
 };
 
 const DEPLOYMENT_MODE_SWITCHER_STYLE: CSSProperties = {
@@ -2642,6 +3274,29 @@ function buildStatusBadgeStyle(status: ExecutionRunStatus | ExecutionNodeStatus)
     fontWeight: 700,
     lineHeight: 1,
     textTransform: "uppercase"
+  };
+}
+
+function buildSessionRowStyle(tone: SessionTranscriptEntry["tone"]): CSSProperties {
+  const accent =
+    tone === "assistant"
+      ? TOKEN_MODEL_REQUESTED
+      : tone === "tool"
+        ? TOKEN_RUNTIME_AGENT
+        : tone === "blocker"
+          ? TOKEN_DENIED
+          : tone === "result"
+            ? TOKEN_MODEL_EFFECTIVE
+            : TOKEN_TEXT_SECONDARY;
+  return {
+    display: "grid",
+    gridTemplateColumns: "64px minmax(80px, auto) minmax(0, 1fr)",
+    gap: "6px 8px",
+    padding: "8px",
+    border: `${TOKEN_PANEL_BORDER_WIDTH} solid ${TOKEN_HAIRLINE}`,
+    borderLeft: `3px solid ${accent}`,
+    borderRadius: "4px",
+    backgroundColor: TOKEN_CONTROL_SURFACE
   };
 }
 
