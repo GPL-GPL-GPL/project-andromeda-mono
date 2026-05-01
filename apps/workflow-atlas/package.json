@@ -1,0 +1,25 @@
+{
+  "name": "@andromeda/workflow-atlas-app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:index": "npm run -w @andromeda/workflow-atlas atlas -- build-index ../../docs/workflows --out-dir public",
+    "dev": "npm run build:index && vite --host 127.0.0.1",
+    "build": "npm run build:index && vite build",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@andromeda/shared": "*",
+    "@andromeda/workflow-atlas": "*",
+    "mermaid": "^11.14.0",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.2.0",
+    "vite": "^7.3.2"
+  }
+}

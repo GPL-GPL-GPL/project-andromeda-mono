@@ -11,7 +11,10 @@ import {
 import {
   DefaultGalaxyScene,
   type GalaxyScene,
-  type StarLabelPosition
+  type StarLabelPosition,
+  type WorkflowAtlas3dLayoutMode,
+  type WorkflowAtlas3dNodePosition,
+  type WorkflowAtlas3dSelection
 } from "@andromeda/renderer";
 import {
   DefaultWebgl2SupportProbe,
@@ -45,6 +48,8 @@ import { OperationsWorkspace } from "./OperationsWorkspace";
 import { ProjectViewHost } from "./ProjectViewHost";
 import { TermTooltip } from "./TermTooltip";
 import { toProjectStar } from "./toProjectStar";
+import { WorkflowAtlas3DViewport } from "./WorkflowAtlas3DView";
+import { executionRunWorkflowAtlas3dInput } from "./workflowAtlasExecutionRunData";
 
 const PROBE_PHASE_LOADING = "loading" as const;
 const PROBE_PHASE_FAILURE = "failure" as const;
@@ -803,7 +808,7 @@ export function renderFirstRunPhase(input: FirstRunPhaseInput): ReactElement {
 }
 
 type SidebarTab = "catalog" | "operations" | "observatory";
-export type ShellViewMode = "galaxy" | "project";
+export type ShellViewMode = "galaxy" | "project" | "workflowAtlas";
 
 export interface RendererModeState {
   readonly mode: ShellViewMode;
@@ -865,6 +870,14 @@ function MainShell(props: MainShellProps): ReactElement {
     useState<readonly ProjectActivitySummary[]>([]);
   const [starLabels, setStarLabels] = useState<readonly StarLabelPosition[]>([]);
   const [layoutSettings, setLayoutSettings] = useState<LayoutSettings>(() => loadLayoutSettings());
+  const [workflowAtlasLayoutMode, setWorkflowAtlasLayoutMode] =
+    useState<WorkflowAtlas3dLayoutMode>("spine-ribs");
+  const [workflowAtlasSelection, setWorkflowAtlasSelection] =
+    useState<WorkflowAtlas3dSelection | null>(null);
+  const [workflowAtlasPositions, setWorkflowAtlasPositions] =
+    useState<readonly WorkflowAtlas3dNodePosition[]>([]);
+  const [workflowAtlasResetKey, setWorkflowAtlasResetKey] = useState<number>(0);
+  const [workflowAtlasFocusKey, setWorkflowAtlasFocusKey] = useState<number>(0);
   const labelsRafRef = useRef<number | null>(null);
   const pendingLabelsRef = useRef<readonly StarLabelPosition[] | null>(null);
   const layoutSettingsRef = useRef<LayoutSettings>(layoutSettings);
@@ -1178,6 +1191,45 @@ function MainShell(props: MainShellProps): ReactElement {
     setTransitionProjectId(galaxyMode.transitionProjectId);
   }, [selectedProjectId, transitionProjectId, viewMode]);
 
+  const handleOpenWorkflowAtlas = useCallback((): void => {
+    if (transitionTimeoutRef.current !== null) {
+      window.clearTimeout(transitionTimeoutRef.current);
+      transitionTimeoutRef.current = null;
+    }
+    setActiveTab("operations");
+    setViewMode("workflowAtlas");
+    setTransitionProjectId(null);
+  }, []);
+
+  const handleCloseWorkflowAtlas = useCallback((): void => {
+    setViewMode("galaxy");
+    setWorkflowAtlasSelection(null);
+  }, []);
+
+  const handleWorkflowAtlasLayoutModeChange = useCallback((mode: WorkflowAtlas3dLayoutMode): void => {
+    setWorkflowAtlasLayoutMode(mode);
+    setWorkflowAtlasPositions([]);
+  }, []);
+
+  const handleResetWorkflowAtlasPositions = useCallback((): void => {
+    setWorkflowAtlasPositions([]);
+    setWorkflowAtlasResetKey((current) => current + 1);
+  }, []);
+
+  const handleFocusWorkflowAtlasSelection = useCallback((): void => {
+    if (workflowAtlasSelection !== null) {
+      setWorkflowAtlasFocusKey((current) => current + 1);
+    }
+  }, [workflowAtlasSelection]);
+
+  const handleSelectSidebarTab = useCallback((tab: SidebarTab): void => {
+    setActiveTab(tab);
+    if (tab !== "operations" && viewMode === "workflowAtlas") {
+      setViewMode("galaxy");
+      setWorkflowAtlasSelection(null);
+    }
+  }, [viewMode]);
+
   const banner = errorMessage !== null
     ? (
       <div
@@ -1200,6 +1252,7 @@ function MainShell(props: MainShellProps): ReactElement {
   const selectedCount = catalogSections.activeStars.length;
   const dormantCount = catalogSections.dormantStars.length;
   const projectCount = stars.length;
+  const workflowAtlasActive = viewMode === "workflowAtlas";
   const aggregateCostFormatted = dataset.aggregateCostUsd > 0
     ? `$${dataset.aggregateCostUsd.toFixed(2)}`
     : "$0.00";
@@ -1265,50 +1318,65 @@ function MainShell(props: MainShellProps): ReactElement {
             ...buildCanvasTransitionStyle(transitionActive)
           }}
         >
-          <LayoutAdjusterPanel
-            settings={layoutSettings}
-            onChange={setLayoutSettings}
-          />
-          <canvas
-            ref={canvasRef}
-            id={GALAXY_CANVAS_ID}
-            data-component="andromeda-galaxy-canvas"
-            role="img"
-            aria-roledescription={GALAXY_CANVAS_ARIA_ROLE_DESCRIPTION}
-            aria-label="Project galaxy"
-            style={buildCanvasElementStyle()}
-          />
-          <div
-            data-component="andromeda-galaxy-labels"
-            aria-hidden="true"
-            style={{
-              position: "absolute",
-              inset: 0,
-              pointerEvents: "none",
-              overflow: "hidden"
-            }}
-          >
-            {starLabels.map((label) => {
-              if (!label.visible) {
-                return null;
-              }
-              const activity = activityByProjectId.get(label.starId);
-              return (
-                <div
-                  key={label.starId}
-                  data-star-label-id={label.starId}
-                  style={buildGalaxyLabelStyle(label)}
-                >
-                  <span>{label.name}</span>
-                  {activity !== undefined && activity.activeNodeCount > 0 ? (
-                    <span style={buildGalaxyActivityChipStyle(activity)}>
-                      {activity.activeNodeCount} active
-                    </span>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
+          {workflowAtlasActive ? (
+            <WorkflowAtlas3DViewport
+              input={executionRunWorkflowAtlas3dInput}
+              layoutMode={workflowAtlasLayoutMode}
+              positionOverrides={workflowAtlasPositions}
+              resetKey={workflowAtlasResetKey}
+              focusNodeId={workflowAtlasSelection?.id ?? null}
+              focusKey={workflowAtlasFocusKey}
+              onSelectionChange={setWorkflowAtlasSelection}
+              onPositionsChanged={setWorkflowAtlasPositions}
+            />
+          ) : (
+            <>
+              <LayoutAdjusterPanel
+                settings={layoutSettings}
+                onChange={setLayoutSettings}
+              />
+              <canvas
+                ref={canvasRef}
+                id={GALAXY_CANVAS_ID}
+                data-component="andromeda-galaxy-canvas"
+                role="img"
+                aria-roledescription={GALAXY_CANVAS_ARIA_ROLE_DESCRIPTION}
+                aria-label="Project galaxy"
+                style={buildCanvasElementStyle()}
+              />
+              <div
+                data-component="andromeda-galaxy-labels"
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  pointerEvents: "none",
+                  overflow: "hidden"
+                }}
+              >
+                {starLabels.map((label) => {
+                  if (!label.visible) {
+                    return null;
+                  }
+                  const activity = activityByProjectId.get(label.starId);
+                  return (
+                    <div
+                      key={label.starId}
+                      data-star-label-id={label.starId}
+                      style={buildGalaxyLabelStyle(label)}
+                    >
+                      <span>{label.name}</span>
+                      {activity !== undefined && activity.activeNodeCount > 0 ? (
+                        <span style={buildGalaxyActivityChipStyle(activity)}>
+                          {activity.activeNodeCount} active
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
         <aside
           data-component="andromeda-side-panel"
@@ -1326,7 +1394,7 @@ function MainShell(props: MainShellProps): ReactElement {
                     data-tab={tab}
                     data-active={isActive}
                     onClick={() => {
-                      setActiveTab(tab);
+                      handleSelectSidebarTab(tab);
                     }}
                     style={buildTabButtonStyle(isActive)}
                   >
@@ -1448,6 +1516,19 @@ function MainShell(props: MainShellProps): ReactElement {
                 composerStarId={composerStarId}
                 stars={stars}
                 catalogRoot={catalogRoot}
+                onOpenProjectObservatory={beginProjectTransition}
+                workflowAtlas={{
+                  active: workflowAtlasActive,
+                  input: executionRunWorkflowAtlas3dInput,
+                  layoutMode: workflowAtlasLayoutMode,
+                  selection: workflowAtlasSelection,
+                  positionCount: workflowAtlasPositions.length,
+                  onOpen: handleOpenWorkflowAtlas,
+                  onClose: handleCloseWorkflowAtlas,
+                  onLayoutModeChange: handleWorkflowAtlasLayoutModeChange,
+                  onResetPositions: handleResetWorkflowAtlasPositions,
+                  onFocusSelection: handleFocusWorkflowAtlasSelection
+                }}
               />
             </div>
           ) : null}

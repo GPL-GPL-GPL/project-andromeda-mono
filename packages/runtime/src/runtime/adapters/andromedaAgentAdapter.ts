@@ -739,6 +739,30 @@ function sdkMessageToEvent(
         subtype: message.subtype,
         sessionId: message.session_id
       });
+    case "stream_event": {
+      const occurredAt = now();
+      return baseEvent(
+        handle,
+        "review",
+        sdkStreamEventPayload(message.event, message.session_id),
+        occurredAt
+      );
+    }
+    case "tool_progress":
+      return telemetryEvent(handle, "tool-progress", {
+        toolUseId: message.tool_use_id,
+        toolName: message.tool_name,
+        parentToolUseId: message.parent_tool_use_id,
+        elapsedTimeSeconds: message.elapsed_time_seconds,
+        sessionId: message.session_id
+      });
+    case "auth_status":
+      return telemetryEvent(handle, "auth-status", {
+        isAuthenticating: message.isAuthenticating,
+        output: message.output,
+        error: message.error ?? null,
+        sessionId: message.session_id
+      });
     default:
       // `SDKMessage` is a wide union (status, partial assistant, hook events,
       // task notifications, etc.). For Phase A2 we collapse the long tail to
@@ -748,6 +772,86 @@ function sdkMessageToEvent(
         type: (message as { type?: unknown }).type ?? "unknown"
       });
   }
+}
+
+function sdkStreamEventPayload(event: unknown, sessionId: string): Record<string, unknown> {
+  const record = event as unknown as Record<string, unknown>;
+  const streamType = readOptionalString(record["type"]) ?? "unknown";
+  if (streamType === "content_block_delta") {
+    const delta = record["delta"];
+    if (delta !== null && typeof delta === "object" && !Array.isArray(delta)) {
+      const deltaRecord = delta as Record<string, unknown>;
+      const deltaType = readOptionalString(deltaRecord["type"]) ?? "unknown";
+      if (deltaType === "text_delta") {
+        return {
+          kind: "assistant-delta",
+          streamType,
+          deltaType,
+          text: readOptionalString(deltaRecord["text"]) ?? "",
+          sessionId
+        };
+      }
+      if (deltaType === "input_json_delta") {
+        return {
+          kind: "tool-input-delta",
+          streamType,
+          deltaType,
+          partialJson: readOptionalString(deltaRecord["partial_json"]) ?? "",
+          sessionId
+        };
+      }
+      if (deltaType === "thinking_delta") {
+        return {
+          kind: "thinking-delta",
+          streamType,
+          deltaType,
+          redacted: true,
+          sessionId
+        };
+      }
+      return {
+        kind: "stream-delta",
+        streamType,
+        deltaType,
+        sessionId
+      };
+    }
+  }
+
+  if (streamType === "content_block_start") {
+    const block = record["content_block"];
+    if (block !== null && typeof block === "object" && !Array.isArray(block)) {
+      const blockRecord = block as Record<string, unknown>;
+      return {
+        kind: "content-block-start",
+        streamType,
+        blockType: readOptionalString(blockRecord["type"]) ?? "unknown",
+        name: readOptionalString(blockRecord["name"]),
+        id: readOptionalString(blockRecord["id"]),
+        sessionId
+      };
+    }
+  }
+
+  if (streamType === "message_delta") {
+    const delta = record["delta"];
+    const deltaRecord =
+      delta !== null && typeof delta === "object" && !Array.isArray(delta)
+        ? (delta as Record<string, unknown>)
+        : {};
+    return {
+      kind: "message-delta",
+      streamType,
+      stopReason: readOptionalString(deltaRecord["stop_reason"]),
+      sessionId
+    };
+  }
+
+  return {
+    kind: "stream-event",
+    streamType,
+    sessionId
+  };
 }
 
 function baseEvent(

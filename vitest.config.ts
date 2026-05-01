@@ -3,7 +3,15 @@ import { defineConfig } from "vitest/config";
 
 const root = path.resolve(__dirname);
 
-const packageNames = ["shared", "catalog", "renderer", "runtime", "memory", "usage"];
+const packageNames = [
+  "shared",
+  "catalog",
+  "renderer",
+  "runtime",
+  "memory",
+  "usage",
+  "workflow-atlas"
+];
 
 const subpathAliases = packageNames.map((name) => ({
   find: new RegExp(`^@andromeda/${name}/(.*)$`),

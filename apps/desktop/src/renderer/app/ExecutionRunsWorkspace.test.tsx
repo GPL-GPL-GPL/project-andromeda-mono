@@ -162,6 +162,26 @@ function makeExecutionRunApi(
       channel: executionRunIpcChannels.revealWorktree,
       data: { executionRunId: run.id, executionNodeId: node.id, revealedPath: node.worktreePath ?? "" }
     })),
+    summarizeWorktreeDiff: vi.fn(async () => ({
+      ok: true as const,
+      channel: executionRunIpcChannels.summarizeWorktreeDiff,
+      data: {
+        executionRunId: run.id,
+        executionNodeId: node.id,
+        worktreeKey: "execution-run-run-1--node-node-1",
+        projectRepoPath: "C:/work/project-one",
+        projectBranch: "main",
+        missionBranch: "andromeda/mission/execution-run-run-1--node-node-1",
+        baseCommitSha: "base-sha",
+        headCommitSha: "head-sha",
+        insertions: 10,
+        deletions: 1,
+        changedFiles: [{ path: "src/app.ts", change: "modified" as const }],
+        pendingWorktreeFiles: [{ path: "1.txt", change: "added" as const }],
+        projectHasUncommittedChanges: false,
+        worktreeHasUncommittedChanges: true
+      }
+    })),
     mergeWorktree: vi.fn(async () => ({
       ok: true as const,
       channel: executionRunIpcChannels.mergeWorktree,
@@ -216,6 +236,10 @@ function renderDetailPanel(options: {
   readonly followUpPrompt?: string;
   readonly apiAvailable?: boolean;
   readonly loading?: boolean;
+  readonly sessionTranscriptEntries?: Parameters<
+    typeof ExecutionRunDetailPanel
+  >[0]["sessionTranscriptEntries"];
+  readonly worktreeSummary?: Parameters<typeof ExecutionRunDetailPanel>[0]["worktreeSummary"];
 } = {}): string {
   const run = options.run ?? makeRun();
   const node = options.node ?? makeNode();
@@ -225,6 +249,8 @@ function renderDetailPanel(options: {
       detail={{ run, nodes: [node] }}
       apiAvailable={options.apiAvailable ?? true}
       auditEntries={[makeAuditEntry()]}
+      sessionTranscriptEntries={options.sessionTranscriptEntries ?? []}
+      worktreeSummary={options.worktreeSummary ?? { kind: "idle" }}
       selectedNode={node}
       selectedNodeId={node.id}
       loading={options.loading ?? false}
@@ -244,6 +270,8 @@ function renderDetailPanel(options: {
       onFollowUpSelectedNode={vi.fn()}
       onAbortSelectedRun={vi.fn()}
       onRefreshAudit={vi.fn()}
+      onRefreshSelectedNodeWorktreeSummary={vi.fn()}
+      onOpenProjectObservatory={vi.fn()}
       onCloseTelemetry={vi.fn()}
     />
   );
@@ -377,6 +405,47 @@ describe("ExecutionRunsWorkspace", () => {
     expect(findButtonTag(html, "execution-runs-abort-node")).not.toContain("disabled");
     expect(findButtonTag(html, "execution-runs-abort-run")).not.toContain("disabled");
     expect(findButtonTag(html, "execution-runs-inspect-audit")).not.toContain("disabled");
+  });
+
+  it("renders a live session transcript and worktree file inventory", () => {
+    const html = renderDetailPanel({
+      sessionTranscriptEntries: [
+        {
+          id: "event-1",
+          executionRunId: "run-1",
+          executionNodeId: "node-1",
+          occurredAt: "2026-04-28T10:04:45.000Z",
+          label: "assistant",
+          body: "I will create the next file.",
+          tone: "assistant"
+        }
+      ],
+      worktreeSummary: {
+        kind: "loaded",
+        summary: {
+          executionRunId: "run-1",
+          executionNodeId: "node-1",
+          worktreeKey: "execution-run-run-1--node-node-1",
+          projectRepoPath: "C:/work/project-one",
+          projectBranch: "main",
+          missionBranch: "andromeda/mission/execution-run-run-1--node-node-1",
+          baseCommitSha: "base-sha",
+          headCommitSha: "head-sha",
+          insertions: 1,
+          deletions: 0,
+          changedFiles: [],
+          pendingWorktreeFiles: [{ path: "1.txt", change: "added" }],
+          projectHasUncommittedChanges: false,
+          worktreeHasUncommittedChanges: true
+        }
+      }
+    });
+
+    expect(html).toContain("Live execution session");
+    expect(html).toContain("I will create the next file.");
+    expect(html).toContain("Agent worktree files");
+    expect(html).toContain("1.txt");
+    expect(html).toContain("added");
   });
 
   it("enables follow-up controls only for awaiting or blocked nodes on non-terminal runs", () => {

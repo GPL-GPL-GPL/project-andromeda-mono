@@ -11,7 +11,8 @@ const packageNames = [
   "renderer",
   "runtime",
   "memory",
-  "usage"
+  "usage",
+  "workflow-atlas"
 ] as const;
 
 // Subpath aliases must come before barrel aliases so the deeper match wins.

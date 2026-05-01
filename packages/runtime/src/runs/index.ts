@@ -38,6 +38,8 @@ export {
   type ExecutionSessionAuditContextFactory,
   type ExecutionSessionAuditContextInput,
   type ExecutionSessionDriverDependencies,
+  type ExecutionSessionEventObserver,
+  type ExecutionSessionEventObserverInput,
   type ExecutionSessionRunPort,
   type FollowUpExecutionNodeSessionCommand,
   type InspectExecutionNodeSessionCommand,

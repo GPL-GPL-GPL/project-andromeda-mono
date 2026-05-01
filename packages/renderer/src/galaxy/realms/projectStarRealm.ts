@@ -39,14 +39,19 @@ export interface ProjectStarRealm {
   detach(): void;
 }
 
-const PANEL_BASE_COUNT = 12;
-const PANEL_MAX_COUNT = 56;
-const LIGHT_BASE_COUNT = 4;
-const LIGHT_MAX_COUNT = 16;
-const CRATER_BASE_COUNT = 6;
-const CRATER_MAX_COUNT = 28;
-const SCAFFOLD_RING_BASE_COUNT = 8;
-const SCAFFOLD_RING_MAX_COUNT = 28;
+// Per-planet decorative instances previously scaled with surfaceDensity:
+// panels (12-56), craters (6-28), scaffolds (8-28), and point lights (4-16).
+// With dozens of selected projects this creates thousands of matrices plus
+// hundreds of dynamic lights. Keep the gates at zero for the desktop WebGL2
+// shell; raise individual constants later only with a measured frame budget.
+const PANEL_BASE_COUNT = 0;
+const PANEL_MAX_COUNT = 0;
+const LIGHT_BASE_COUNT = 0;
+const LIGHT_MAX_COUNT = 0;
+const CRATER_BASE_COUNT = 0;
+const CRATER_MAX_COUNT = 0;
+const SCAFFOLD_RING_BASE_COUNT = 0;
+const SCAFFOLD_RING_MAX_COUNT = 0;
 const PANEL_THICKNESS_RATIO = 0.04;
 const PANEL_FACE_RATIO = 0.18;
 const CRATER_RATIO = 0.12;

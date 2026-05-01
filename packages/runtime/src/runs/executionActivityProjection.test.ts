@@ -109,8 +109,27 @@ describe("execution activity projection", () => {
     const activity = buildProjectExecutionActivity(states, "project-1");
 
     expect(activity.summary.totalNodeCount).toBe(1);
+    expect(activity.liveSessionNodeIds).toEqual([]);
     expect(activity.runs).toHaveLength(1);
     expect(activity.runs[0]?.nodes.map((entry) => entry.id)).toEqual(["node-1"]);
+  });
+
+  it("projects only project-scoped live session node ids", () => {
+    const states = [
+      state({
+        run: run({ id: "run-1", status: "running", starId: "project-1" }),
+        nodes: [
+          node({ id: "node-1", targetStarId: "project-1" }),
+          node({ id: "node-2", targetStarId: "project-2" })
+        ]
+      })
+    ];
+
+    const activity = buildProjectExecutionActivity(states, "project-1", {
+      liveSessionNodeIds: ["node-1", "node-2"]
+    });
+
+    expect(activity.liveSessionNodeIds).toEqual(["node-1"]);
   });
 });
 

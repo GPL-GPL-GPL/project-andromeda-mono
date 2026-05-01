@@ -456,6 +456,7 @@ export interface ProjectExecutionRunActivity {
 export interface ProjectExecutionActivity {
   readonly projectId: string;
   readonly summary: ProjectActivitySummary;
+  readonly liveSessionNodeIds: readonly string[];
   readonly runs: readonly ProjectExecutionRunActivity[];
 }
 

@@ -1,0 +1,27 @@
+{
+  "name": "@andromeda/workflow-atlas",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*"
+  },
+  "bin": {
+    "atlas": "./src/cli.ts"
+  },
+  "scripts": {
+    "atlas": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "dompurify": "^3.3.1",
+    "elkjs": "^0.11.1",
+    "mermaid": "^11.14.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0",
+    "tsx": "^4.20.0"
+  }
+}

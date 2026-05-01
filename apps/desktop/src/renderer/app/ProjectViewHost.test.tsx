@@ -94,7 +94,10 @@ function makeNode(overrides: Partial<ExecutionRunNode> = {}): ExecutionRunNode {
   };
 }
 
-function makeActivity(nodes: readonly ExecutionRunNode[]): ProjectExecutionActivity {
+function makeActivity(
+  nodes: readonly ExecutionRunNode[],
+  liveSessionNodeIds: readonly string[] = nodes.map((node) => node.id)
+): ProjectExecutionActivity {
   return {
     projectId: "project-1",
     summary: {
@@ -111,6 +114,7 @@ function makeActivity(nodes: readonly ExecutionRunNode[]): ProjectExecutionActiv
       signal: "active",
       updatedAt: "2026-04-28T10:01:00.000Z"
     },
+    liveSessionNodeIds,
     runs: [{ run: makeRun(), nodes }]
   };
 }
@@ -159,5 +163,14 @@ describe("ProjectViewHost", () => {
         fleetRunId: "run-1"
       }
     ]);
+  });
+
+  it("does not render durable active nodes without a live backend session", () => {
+    expect(
+      buildProjectActiveMissionDescriptors(
+        makeActivity([makeNode({ id: "node-a", status: "running" })], []),
+        "project-1"
+      )
+    ).toEqual([]);
   });
 });

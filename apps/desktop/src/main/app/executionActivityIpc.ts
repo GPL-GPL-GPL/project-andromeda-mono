@@ -3,6 +3,7 @@ import { ipcMain } from "electron";
 import {
   buildProjectActivitySummaries,
   buildProjectExecutionActivity,
+  type ExecutionSessionDriver,
   type ExecutionRunService,
   type ExecutionRunWithNodes
 } from "@andromeda/runtime";
@@ -19,6 +20,7 @@ import {
 
 export interface ExecutionActivityIpcDependencies {
   readonly executionRunService: ExecutionRunService;
+  readonly executionSessionDriver?: Pick<ExecutionSessionDriver, "listActiveSessions">;
 }
 
 export class ExecutionActivityIpc {
@@ -81,7 +83,9 @@ export class ExecutionActivityIpc {
         ok: true,
         channel: executionActivityIpcChannels.getProjectActivity,
         data: {
-          activity: buildProjectExecutionActivity(states, projectId)
+          activity: buildProjectExecutionActivity(states, projectId, {
+            liveSessionNodeIds: this.liveSessionNodeIds()
+          })
         }
       };
     } catch (error) {
@@ -93,6 +97,14 @@ export class ExecutionActivityIpc {
     const runs = await this.deps.executionRunService.list({});
     const states = await Promise.all(runs.map((run) => this.deps.executionRunService.get(run.id)));
     return states.filter((state): state is ExecutionRunWithNodes => state !== null);
+  }
+
+  private liveSessionNodeIds(): readonly string[] {
+    return (
+      this.deps.executionSessionDriver
+        ?.listActiveSessions()
+        .map((session) => session.executionNodeId) ?? []
+    );
   }
 
   private failure<TChannel extends ExecutionActivityIpcChannel>(

@@ -36,13 +36,16 @@ export function buildProjectActivitySummaries(
 
 export function buildProjectExecutionActivity(
   states: readonly ExecutionRunWithNodes[],
-  projectId: string
+  projectId: string,
+  options: { readonly liveSessionNodeIds?: readonly string[] } = {}
 ): ProjectExecutionActivity {
   const summaries = buildProjectActivitySummaries(states, {
     includeIdle: true,
     projectIds: [projectId]
   });
   const summary = summaries[0] ?? finalizeAccumulator(createAccumulator(projectId));
+  const liveSessionNodeIds = new Set(options.liveSessionNodeIds ?? []);
+  const projectLiveSessionNodeIds: string[] = [];
   const runs: ProjectExecutionRunActivity[] = [];
 
   for (const state of states) {
@@ -56,10 +59,15 @@ export function buildProjectExecutionActivity(
       run: state.run,
       nodes: nodes.length > 0 ? nodes : state.nodes
     });
+    for (const node of nodes) {
+      if (liveSessionNodeIds.has(node.id)) {
+        projectLiveSessionNodeIds.push(node.id);
+      }
+    }
   }
 
   runs.sort((left, right) => right.run.updatedAt.localeCompare(left.run.updatedAt));
-  return { projectId, summary, runs };
+  return { projectId, summary, liveSessionNodeIds: projectLiveSessionNodeIds, runs };
 }
 
 interface ProjectActivityAccumulator {

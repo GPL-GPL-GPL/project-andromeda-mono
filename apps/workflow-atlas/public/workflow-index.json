@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-05-01T10:33:16.075Z",
+  "workflows": [
+    {
+      "workflowId": "execution-run",
+      "title": "ExecutionRun Boot-Registered Workflow",
+      "owner": "runtime",
+      "domain": "agent-workflows",
+      "currentVersion": "2026-05-01",
+      "versions": [
+        {
+          "id": "2026-05-01",
+          "status": "current",
+          "createdAt": "2026-05-01T00:00:00.000Z",
+          "artifactPath": "/workflows/execution-run/versions/2026-05-01/artifact.json",
+          "mermaidPath": "/workflows/execution-run/versions/2026-05-01/flow.mmd",
+          "metadataPath": "/workflows/execution-run/versions/2026-05-01/metadata.json"
+        }
+      ]
+    }
+  ]
+}

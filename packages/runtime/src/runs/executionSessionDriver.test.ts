@@ -213,6 +213,28 @@ describe("ExecutionSessionDriver", () => {
     expect(entries[0]?.correlation?.executionNodeId).toBe(nodeId);
   });
 
+  it("observes runtime stream events before audit consumption", async () => {
+    const { service, runId, nodeId } = await createRun();
+    const event = telemetry({ note: "streamed" });
+    const observed: AndromedaEvent[] = [];
+    const driver = new ExecutionSessionDriver({
+      runs: service,
+      agentSessions: new AgentSessionService({
+        auditLog: new InMemoryMissionAuditLog()
+      }),
+      nodeSessions: new RecordingNodeSessions([event]),
+      onSessionEvent: ({ node, event: streamedEvent }) => {
+        expect(node.id).toBe(nodeId);
+        observed.push(streamedEvent);
+      }
+    });
+
+    const started = await driver.startNode({ executionRunId: runId, executionNodeId: nodeId });
+    await started.streamResult;
+
+    expect(observed).toEqual([event]);
+  });
+
   it("rejects duplicate starts while a node session is active", async () => {
     const { service, runId, nodeId } = await createRun();
     const nodeSessions = new RecordingNodeSessions();

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "workflowId": "execution-run",
+  "title": "ExecutionRun Boot-Registered Workflow",
+  "owner": "runtime",
+  "domain": "agent-workflows",
+  "currentVersion": "2026-05-01",
+  "versions": [
+    {
+      "id": "2026-05-01",
+      "createdAt": "2026-05-01T00:00:00.000Z",
+      "status": "current",
+      "mermaidPath": "versions/2026-05-01/flow.mmd",
+      "metadataPath": "versions/2026-05-01/metadata.json",
+      "notes": "Migrated from docs/notes/initial-workflow-schemata.md."
+    }
+  ]
+}

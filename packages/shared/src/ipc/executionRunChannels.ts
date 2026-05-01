@@ -1,4 +1,5 @@
 import type {
+  AndromedaEvent,
   ExecutionNodeStatus,
   ExecutionRun,
   ExecutionRunCreateInput,
@@ -445,6 +446,13 @@ export type ExecutionRunEventPayload =
       readonly run: ExecutionRun;
       readonly node: ExecutionRunNode;
       readonly previousStatus?: ExecutionNodeStatus;
+    }
+  | {
+      readonly type: "node.sessionEvent";
+      readonly executionRunId: string;
+      readonly executionNodeId: string;
+      readonly workerId: string;
+      readonly event: AndromedaEvent;
     };
 
 export interface ExecutionRunPreloadApi {
