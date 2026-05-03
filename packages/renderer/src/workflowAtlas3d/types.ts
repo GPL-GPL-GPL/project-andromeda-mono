@@ -1,6 +1,7 @@
 import type {
   AtlasAuditFinding,
   AtlasWorkflowGraph,
+  AtlasNodeLayer,
   WorkflowMetadata
 } from "@andromeda/workflow-atlas";
 
@@ -12,6 +13,14 @@ export interface WorkflowAtlas3dNodePosition {
   readonly y: number;
   readonly z: number;
 }
+
+export interface WorkflowAtlas3dNodeRotation {
+  readonly rotationX: number;
+  readonly rotationY: number;
+  readonly rotationZ: number;
+}
+
+export type WorkflowAtlas3dNodeRole = "start" | "task" | "end";
 
 export interface WorkflowAtlas3dSelection {
   readonly kind: "node";
@@ -26,9 +35,12 @@ export interface WorkflowAtlas3dSceneInput {
   readonly findings: readonly AtlasAuditFinding[];
 }
 
-export interface WorkflowAtlas3dLayoutNode extends WorkflowAtlas3dNodePosition {
+export interface WorkflowAtlas3dLayoutNode extends WorkflowAtlas3dNodePosition, WorkflowAtlas3dNodeRotation {
   readonly label: string;
   readonly line: number;
+  readonly layer: AtlasNodeLayer;
+  readonly atlasRole: WorkflowAtlas3dNodeRole;
+  readonly status?: string;
   readonly subgraphIds: readonly string[];
 }
 

@@ -51,6 +51,7 @@ interface DragState {
 }
 
 const LAYER_TOKEN_PATHS: Record<AtlasNodeLayer, string> = {
+  boundary: "workflowAtlas.layerBoundary",
   renderer: "workflowAtlas.layerRenderer",
   preload: "workflowAtlas.layerPreload",
   ipc: "workflowAtlas.layerIpc",

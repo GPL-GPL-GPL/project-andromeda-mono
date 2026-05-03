@@ -155,6 +155,11 @@ export const ANDROMEDA_TERMS = {
     title: "Operations",
     body: "Mission Control for launching single-agent runs or compiled fleet runs, then inspecting nodes, worktrees, and correlated audit events."
   },
+  "tab:atlas": {
+    category: "tab",
+    title: "Atlas",
+    body: "Interactive Workflow Atlas for the execution-run path, with a 3D canvas, layout controls, and selected-card diagnostics."
+  },
   "tab:observatory": {
     category: "tab",
     title: "Observatory",

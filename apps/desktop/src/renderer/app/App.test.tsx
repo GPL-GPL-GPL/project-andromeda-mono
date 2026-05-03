@@ -19,12 +19,16 @@ import type {
 import {
   beginProjectModeTransition,
   buildCatalogProjectSections,
+  closeWorkflowAtlasView,
   completeProjectModeTransition,
+  openWorkflowAtlasView,
   removeProjectFromViewInStars,
   renderFirstRunPhase,
   renderProbePhase,
   returnToGalaxyMode,
   restoreProjectToViewInStars,
+  selectSidebarTab,
+  SIDEBAR_TABS,
   type ProbeState
 } from "./App";
 import type { FirstRunCatalogPort } from "./firstRunState";
@@ -281,6 +285,98 @@ describe("renderer mode controller", () => {
       mode: "galaxy",
       selectedProjectId: "project-1",
       transitionProjectId: null
+    });
+  });
+});
+
+describe("shell navigation controller", () => {
+  it("exposes atlas as a first-class sidebar tab", () => {
+    expect(SIDEBAR_TABS).toEqual(["catalog", "operations", "atlas", "observatory"]);
+  });
+
+  it("routes atlas selection into the Workflow Atlas renderer and cancels transitions", () => {
+    const next = selectSidebarTab(
+      {
+        activeTab: "catalog",
+        renderer: {
+          mode: "galaxy",
+          selectedProjectId: "project-1",
+          transitionProjectId: "project-1"
+        }
+      },
+      "atlas"
+    );
+
+    expect(next).toEqual({
+      activeTab: "atlas",
+      renderer: {
+        mode: "workflowAtlas",
+        selectedProjectId: "project-1",
+        transitionProjectId: null
+      }
+    });
+  });
+
+  it("keeps the selected project context when opening the Workflow Atlas directly", () => {
+    expect(
+      openWorkflowAtlasView({
+        activeTab: "operations",
+        renderer: {
+          mode: "galaxy",
+          selectedProjectId: "project-2",
+          transitionProjectId: null
+        }
+      })
+    ).toEqual({
+      activeTab: "atlas",
+      renderer: {
+        mode: "workflowAtlas",
+        selectedProjectId: "project-2",
+        transitionProjectId: null
+      }
+    });
+  });
+
+  it("returns the atlas controls to operations runs", () => {
+    expect(
+      closeWorkflowAtlasView({
+        activeTab: "atlas",
+        renderer: {
+          mode: "workflowAtlas",
+          selectedProjectId: "project-3",
+          transitionProjectId: null
+        }
+      })
+    ).toEqual({
+      activeTab: "operations",
+      renderer: {
+        mode: "galaxy",
+        selectedProjectId: "project-3",
+        transitionProjectId: null
+      }
+    });
+  });
+
+  it("leaves the atlas renderer when another sidebar tab is selected", () => {
+    const next = selectSidebarTab(
+      {
+        activeTab: "atlas",
+        renderer: {
+          mode: "workflowAtlas",
+          selectedProjectId: "project-4",
+          transitionProjectId: null
+        }
+      },
+      "observatory"
+    );
+
+    expect(next).toEqual({
+      activeTab: "observatory",
+      renderer: {
+        mode: "galaxy",
+        selectedProjectId: "project-4",
+        transitionProjectId: null
+      }
     });
   });
 });

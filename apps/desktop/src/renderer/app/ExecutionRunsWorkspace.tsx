@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
+import type { WorkflowAtlas3dSceneInput } from "@andromeda/renderer";
 import type {
   AndromedaEvent,
   ExecutionNodeStatus,
@@ -34,6 +35,7 @@ import type {
 } from "@andromeda/shared/ipc/executionRunChannels";
 
 import { FleetOrchestrator, type FleetLaunchResult } from "./FleetOrchestrator";
+import { buildWorkflowAtlasInputFromExecutionRun } from "./workflowAtlasDynamicData";
 
 const DEFAULT_REFRESH_INTERVAL_MS = 4_000;
 const DEFAULT_AUDIT_LIMIT = 120;
@@ -147,6 +149,7 @@ export interface ExecutionRunsWorkspaceProps {
   readonly initialDetail?: ExecutionRunWithNodesPayload | null;
   readonly initialAuditEntries?: readonly MissionAuditEntry[];
   readonly onOpenProjectObservatory?: (projectId: string) => void;
+  readonly onWorkflowAtlasInputChange?: (input: WorkflowAtlas3dSceneInput | null) => void;
 }
 
 export async function loadExecutionRunWorkspaceSnapshot(
@@ -247,6 +250,14 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
   );
   const [auditRefreshing, setAuditRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (detail === null) {
+      props.onWorkflowAtlasInputChange?.(null);
+      return;
+    }
+    props.onWorkflowAtlasInputChange?.(buildWorkflowAtlasInputFromExecutionRun(detail));
+  }, [detail, props.onWorkflowAtlasInputChange]);
 
   useEffect(() => {
     selectedRunIdRef.current = selectedRunId;
@@ -944,6 +955,9 @@ export function ExecutionRunsWorkspace(props: ExecutionRunsWorkspaceProps): Reac
               void createSingleRun();
             }}
             onFleetLaunched={handleFleetLaunched}
+            {...(props.onWorkflowAtlasInputChange !== undefined
+              ? { onWorkflowAtlasInputChange: props.onWorkflowAtlasInputChange }
+              : {})}
           />
           {gitInit.kind !== "idle" ? (
             <GitInitAffordance
@@ -1301,6 +1315,7 @@ interface MissionControlDeploymentPanelProps {
   readonly onSingleDraftChange: (draft: CreateSingleExecutionRunDraft) => void;
   readonly onSingleSubmit: () => void;
   readonly onFleetLaunched: (result: FleetLaunchResult) => void;
+  readonly onWorkflowAtlasInputChange?: (input: WorkflowAtlas3dSceneInput | null) => void;
 }
 
 function MissionControlDeploymentPanel(props: MissionControlDeploymentPanelProps): ReactElement {
@@ -1346,6 +1361,9 @@ function MissionControlDeploymentPanel(props: MissionControlDeploymentPanelProps
           catalogRoot={props.catalogRoot}
           composerStarId={props.composerStarId}
           onLaunched={props.onFleetLaunched}
+          {...(props.onWorkflowAtlasInputChange !== undefined
+            ? { onWorkflowAtlasInputChange: props.onWorkflowAtlasInputChange }
+            : {})}
         />
       )}
     </section>

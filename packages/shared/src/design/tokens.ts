@@ -405,6 +405,12 @@ export const andromedaDesignTokens = {
     }
   },
   workflowAtlas: {
+    layerBoundary: {
+      kind: "color",
+      value: "#7ED6C6",
+      role: "signal-10",
+      description: "Synthetic Start and End boundary accent for workflow atlas diagrams."
+    },
     layerRenderer: {
       kind: "color",
       value: "#7DD3FC",

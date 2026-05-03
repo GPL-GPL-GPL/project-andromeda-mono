@@ -1,5 +1,6 @@
 import { parseFlowchartMermaid } from "@andromeda/workflow-atlas/flowchartParser";
 import { runAtlasAudits } from "@andromeda/workflow-atlas/audit";
+import { withSyntheticAuditBoundaries } from "@andromeda/workflow-atlas/swarm";
 import type {
   WorkflowBundleManifest,
   WorkflowMetadata,
@@ -14,18 +15,21 @@ import executionRunManifest from "../../../../../docs/workflows/execution-run/wo
 const manifest = executionRunManifest as WorkflowBundleManifest;
 const metadata = executionRunMetadata as WorkflowMetadata;
 const version = selectCurrentVersion(manifest);
-const graph = parseFlowchartMermaid(executionRunFlow);
+const fragment = withSyntheticAuditBoundaries({
+  graph: parseFlowchartMermaid(executionRunFlow),
+  metadata
+});
 
 export const executionRunWorkflowAtlas3dInput: WorkflowAtlas3dSceneInput = {
   workflowId: manifest.workflowId,
   versionId: version.id,
-  graph,
-  metadata,
+  graph: fragment.graph,
+  metadata: fragment.metadata,
   findings: runAtlasAudits({
     manifest,
     version,
-    metadata,
-    graph
+    metadata: fragment.metadata,
+    graph: fragment.graph
   })
 };
 

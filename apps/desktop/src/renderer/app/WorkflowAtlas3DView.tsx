@@ -27,9 +27,9 @@ const LAYOUT_MODES: readonly {
   readonly mode: WorkflowAtlas3dLayoutMode;
   readonly label: string;
 }[] = [
-  { mode: "spine-ribs", label: "Spine ribs" },
-  { mode: "layered-wall", label: "Layered wall" },
-  { mode: "free-cloud", label: "Free cloud" }
+  { mode: "spine-ribs", label: "Pipeline" },
+  { mode: "layered-wall", label: "Layer wall" },
+  { mode: "free-cloud", label: "Orbit cloud" }
 ];
 
 const DEFAULT_SCENE_FACTORY = (): WorkflowAtlas3dScene => new DefaultWorkflowAtlas3dScene();
@@ -291,6 +291,8 @@ function SelectedCardDetails(props: {
         <div style={buildPanelMetaStyle()}>Mermaid line {props.line}</div>
       </div>
       <DetailRow label="layer" value={metadata?.layer ?? "unknown"} />
+      <DetailRow label="role" value={metadata?.atlasRole ?? "task"} />
+      <DetailRow label="status" value={metadata?.notes ?? "not declared"} />
       <DetailRow label="live" value={metadata?.liveWired === true ? "yes" : "not declared"} />
       <DetailList label="sources" values={metadata?.sourceRefs ?? []} />
       <DetailList label="prompts" values={metadata?.promptRefs ?? []} />
@@ -361,6 +363,7 @@ function buildLayerEntries(input: WorkflowAtlas3dSceneInput): readonly {
 
 function readLayerToken(layer: AtlasNodeLayer): string {
   const tokenPath = {
+    boundary: "workflowAtlas.layerBoundary",
     renderer: "workflowAtlas.layerRenderer",
     preload: "workflowAtlas.layerPreload",
     ipc: "workflowAtlas.layerIpc",

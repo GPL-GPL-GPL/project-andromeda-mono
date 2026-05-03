@@ -5,6 +5,7 @@ export type WorkflowVersionStatus = "draft" | "current" | "archived";
 export type AtlasFindingSeverity = "error" | "warning" | "info";
 
 export type AtlasNodeLayer =
+  | "boundary"
   | "renderer"
   | "preload"
   | "ipc"
@@ -57,6 +58,7 @@ export interface WorkflowBundleManifest {
 
 export interface WorkflowNodeMetadata {
   readonly layer?: AtlasNodeLayer;
+  readonly atlasRole?: "start" | "task" | "end";
   readonly owner?: string;
   readonly ownedPaths?: readonly string[];
   readonly sourceRefs?: readonly string[];

@@ -161,9 +161,9 @@ describe("OperationsWorkspace", () => {
 
     expect(html).toContain("andromeda-workflow-atlas-3d-controls");
     expect(html).toContain("Workflow Atlas 3D");
-    expect(html).toContain("Spine ribs");
-    expect(html).toContain("Layered wall");
-    expect(html).toContain("Free cloud");
+    expect(html).toContain("Pipeline");
+    expect(html).toContain("Layer wall");
+    expect(html).toContain("Orbit cloud");
     expect(html).toContain("Renderer operations workspace");
     expect(html).toContain("apps/desktop/src/renderer/app/OperationsWorkspace.tsx");
     expect(html).not.toContain("andromeda-execution-runs-workspace");

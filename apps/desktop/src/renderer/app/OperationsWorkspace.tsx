@@ -29,6 +29,7 @@ export interface OperationsWorkspaceProps {
   readonly stars: readonly ProjectStar[];
   readonly catalogRoot?: string;
   readonly onOpenProjectObservatory?: (projectId: string) => void;
+  readonly onWorkflowAtlasInputChange?: (input: WorkflowAtlas3dSceneInput | null) => void;
   readonly workflowAtlas?: OperationsWorkflowAtlasState;
 }
 
@@ -75,6 +76,9 @@ export function OperationsWorkspace(props: OperationsWorkspaceProps): ReactEleme
           {...(props.catalogRoot !== undefined ? { catalogRoot: props.catalogRoot } : {})}
           {...(props.onOpenProjectObservatory !== undefined
             ? { onOpenProjectObservatory: props.onOpenProjectObservatory }
+            : {})}
+          {...(props.onWorkflowAtlasInputChange !== undefined
+            ? { onWorkflowAtlasInputChange: props.onWorkflowAtlasInputChange }
             : {})}
         />
       )}

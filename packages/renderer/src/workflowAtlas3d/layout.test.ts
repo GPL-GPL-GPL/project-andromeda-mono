@@ -3,6 +3,11 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import { parseFlowchartMermaid } from "@andromeda/workflow-atlas/flowchartParser";
+import {
+  ATLAS_SYNTHETIC_END_NODE_ID,
+  ATLAS_SYNTHETIC_START_NODE_ID,
+  withSyntheticAuditBoundaries
+} from "@andromeda/workflow-atlas/swarm";
 import type { WorkflowMetadata } from "@andromeda/workflow-atlas";
 
 import { buildWorkflowAtlas3dLayout } from "./layout";
@@ -13,11 +18,15 @@ async function loadExecutionRunInput(): Promise<WorkflowAtlas3dSceneInput> {
   const metadata = JSON.parse(
     await readFile("docs/workflows/execution-run/versions/2026-05-01/metadata.json", "utf8")
   ) as WorkflowMetadata;
+  const fragment = withSyntheticAuditBoundaries({
+    graph: parseFlowchartMermaid(mermaid),
+    metadata
+  });
   return {
     workflowId: "execution-run",
     versionId: "2026-05-01",
-    graph: parseFlowchartMermaid(mermaid),
-    metadata,
+    graph: fragment.graph,
+    metadata: fragment.metadata,
     findings: []
   };
 }
@@ -35,6 +44,23 @@ describe("Workflow Atlas 3D layouts", () => {
       expect(first.edges).toHaveLength(input.graph.edges.length);
       expect(new Set(first.nodes.map((node) => node.nodeId)).size).toBe(input.graph.nodes.length);
       expect(hasBasicOverlap(first.nodes)).toBe(false);
+      expect(first.nodes.find((node) => node.nodeId === ATLAS_SYNTHETIC_START_NODE_ID)).toMatchObject({
+        atlasRole: "start",
+        layer: "boundary"
+      });
+      expect(first.nodes.find((node) => node.nodeId === ATLAS_SYNTHETIC_END_NODE_ID)).toMatchObject({
+        atlasRole: "end",
+        layer: "boundary"
+      });
+      const startNode = first.nodes.find((node) => node.nodeId === ATLAS_SYNTHETIC_START_NODE_ID);
+      const endNode = first.nodes.find((node) => node.nodeId === ATLAS_SYNTHETIC_END_NODE_ID);
+      const taskNodes = first.nodes.filter((node) => node.atlasRole === "task");
+      expect(startNode?.x).toBeLessThan(Math.min(...taskNodes.map((node) => node.x)));
+      expect(endNode?.x).toBeGreaterThan(Math.max(...taskNodes.map((node) => node.x)));
+      expect(first.bounds.maxZ - first.bounds.minZ).toBeGreaterThan(120);
+      expect(first.bounds.maxX - first.bounds.minX).toBeLessThan(8_000);
+      expect(Math.max(...first.nodes.map((node) => Math.abs(node.rotationY)))).toBeLessThan(0.5);
+      expect(first.nodes.some((node) => Math.abs(node.rotationY) > 0.05)).toBe(true);
     }
   );
 });

@@ -17,6 +17,10 @@ import {
   type Object3D
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import {
+  CSS3DObject,
+  CSS3DRenderer
+} from "three/addons/renderers/CSS3DRenderer.js";
 
 import { readDesignTokenValue } from "@andromeda/shared/design/tokens";
 
@@ -24,7 +28,10 @@ import {
   applyWorkflowAtlas3dPositionOverrides,
   buildWorkflowAtlas3dLayout
 } from "./layout";
-import { screenPointToAtlasDragPlanePosition } from "./interaction";
+import {
+  screenPointToAtlasDragPlanePosition,
+  shouldStartWorkflowAtlasNodeDrag
+} from "./interaction";
 import type {
   WorkflowAtlas3dLayout,
   WorkflowAtlas3dLayoutMode,
@@ -47,7 +54,8 @@ const CAMERA_FAR = 8000;
 interface NodeVisual {
   readonly nodeId: string;
   readonly mesh: Mesh<BoxGeometry, MeshBasicMaterial>;
-  readonly label: HTMLDivElement;
+  readonly card: CSS3DObject;
+  readonly element: HTMLDivElement;
 }
 
 interface DragState {
@@ -82,7 +90,9 @@ function disposeObject(object: Object3D): void {
 
 export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
   private renderer: WebGLRenderer | null = null;
+  private cssRenderer: CSS3DRenderer | null = null;
   private scene: Scene | null = null;
+  private cssScene: Scene | null = null;
   private camera: PerspectiveCamera | null = null;
   private controls: OrbitControls | null = null;
   private canvas: HTMLCanvasElement | null = null;
@@ -124,6 +134,13 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       powerPreference: "high-performance"
     });
     const scene = new Scene();
+    const cssScene = new Scene();
+    const cssRenderer = new CSS3DRenderer();
+    cssRenderer.domElement.style.position = "absolute";
+    cssRenderer.domElement.style.inset = "0";
+    cssRenderer.domElement.style.pointerEvents = "none";
+    cssRenderer.domElement.style.overflow = "hidden";
+    options.overlayRoot.replaceChildren(cssRenderer.domElement);
     scene.background = new Color(readDesignTokenValue("appChrome.shellSurface"));
     const camera = new PerspectiveCamera(CAMERA_FOV, 1, CAMERA_NEAR, CAMERA_FAR);
     camera.position.set(420, 360, 980);
@@ -141,7 +158,9 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
     controls.update();
 
     this.renderer = renderer;
+    this.cssRenderer = cssRenderer;
     this.scene = scene;
+    this.cssScene = cssScene;
     this.camera = camera;
     this.controls = controls;
     this.nodeGroup = new Group();
@@ -182,9 +201,12 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
     this.overlayRoot?.replaceChildren();
     this.scene?.traverse(disposeObject);
     this.scene?.clear();
+    this.cssScene?.clear();
     this.renderer?.dispose();
     this.renderer = null;
+    this.cssRenderer = null;
     this.scene = null;
+    this.cssScene = null;
     this.camera = null;
     this.canvas = null;
     this.overlayRoot = null;
@@ -268,7 +290,12 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
   }
 
   private rebuildScene(): void {
-    if (this.scene === null || this.nodeGroup === null || this.overlayRoot === null) {
+    if (
+      this.scene === null ||
+      this.cssScene === null ||
+      this.nodeGroup === null ||
+      this.overlayRoot === null
+    ) {
       return;
     }
 
@@ -282,16 +309,22 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       const material = new MeshBasicMaterial({
         color: new Color(this.layerToken(node)),
         transparent: true,
-        opacity: 0.92
+        opacity: 0.24,
+        depthWrite: false
       });
       const mesh = new Mesh(cardGeometry.clone(), material);
       mesh.name = `workflow-atlas-node:${node.nodeId}`;
       mesh.position.set(node.x, node.y, node.z);
+      mesh.rotation.set(node.rotationX, node.rotationY, node.rotationZ);
       this.nodeGroup.add(mesh);
 
-      const label = this.createLabel(node);
-      this.overlayRoot.append(label);
-      this.nodeVisuals.set(node.nodeId, { nodeId: node.nodeId, mesh, label });
+      const element = this.createCardElement(node);
+      const card = new CSS3DObject(element);
+      card.name = `workflow-atlas-card:${node.nodeId}`;
+      card.position.copy(mesh.position);
+      card.rotation.copy(mesh.rotation);
+      this.cssScene.add(card);
+      this.nodeVisuals.set(node.nodeId, { nodeId: node.nodeId, mesh, card, element });
     }
 
     this.rebuildLines();
@@ -301,8 +334,9 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
   private clearVisuals(): void {
     for (const visual of this.nodeVisuals.values()) {
       visual.mesh.removeFromParent();
+      visual.card.removeFromParent();
       disposeObject(visual.mesh);
-      visual.label.remove();
+      visual.element.remove();
     }
     this.nodeVisuals.clear();
     if (this.lineGroup !== null) {
@@ -338,10 +372,10 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
     for (const node of this.layout.nodes) {
       const visual = this.nodeVisuals.get(node.nodeId);
       if (visual === undefined) continue;
-      const p = visual.mesh.position;
+      const p = this.cardLocalAnchor(visual, new Vector3(0, CARD_HEIGHT / 2, 0));
       const geometry = new BufferGeometry().setFromPoints([
-        new Vector3(p.x, p.y + CARD_HEIGHT / 2, p.z),
-        new Vector3(p.x, p.y + CARD_HEIGHT / 2 + SUSPENSION_HEIGHT, p.z)
+        p,
+        p.clone().add(new Vector3(0, SUSPENSION_HEIGHT, 0))
       ]);
       group.add(new Line(geometry, suspensionMaterial.clone()));
     }
@@ -350,10 +384,7 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       const from = this.nodeVisuals.get(edge.from);
       const to = this.nodeVisuals.get(edge.to);
       if (from === undefined || to === undefined) continue;
-      const geometry = new BufferGeometry().setFromPoints([
-        from.mesh.position.clone(),
-        to.mesh.position.clone()
-      ]);
+      const geometry = new BufferGeometry().setFromPoints(this.buildEdgeCurvePoints(from, to));
       group.add(new Line(geometry, edgeMaterial.clone()));
     }
   }
@@ -367,78 +398,77 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       const visual = this.nodeVisuals.get(node.nodeId);
       if (visual !== undefined) {
         visual.mesh.position.set(node.x, node.y, node.z);
+        visual.mesh.rotation.set(node.rotationX, node.rotationY, node.rotationZ);
+        visual.card.position.copy(visual.mesh.position);
+        visual.card.rotation.copy(visual.mesh.rotation);
       }
     }
   }
 
   private renderFrame(): void {
     const renderer = this.renderer;
+    const cssRenderer = this.cssRenderer;
     const scene = this.scene;
+    const cssScene = this.cssScene;
     const camera = this.camera;
-    if (renderer === null || scene === null || camera === null) {
+    if (renderer === null || cssRenderer === null || scene === null || cssScene === null || camera === null) {
       return;
     }
 
     renderer.render(scene, camera);
-    this.syncLabels();
+    cssRenderer.render(cssScene, camera);
   }
 
-  private syncLabels(): void {
-    const camera = this.camera;
-    const canvas = this.canvas;
-    if (camera === null || canvas === null) {
-      return;
-    }
-
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
-    for (const visual of this.nodeVisuals.values()) {
-      const projected = visual.mesh.position.clone().project(camera);
-      const visible = projected.z > -1 && projected.z < 1;
-      const x = (projected.x * 0.5 + 0.5) * width;
-      const y = (-projected.y * 0.5 + 0.5) * height;
-      visual.label.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
-      visual.label.style.display = visible ? "grid" : "none";
-    }
-  }
-
-  private createLabel(node: WorkflowAtlas3dLayoutNode): HTMLDivElement {
-    const label = document.createElement("div");
-    label.dataset["workflowAtlasNodeId"] = node.nodeId;
-    label.style.position = "absolute";
-    label.style.left = "0";
-    label.style.top = "0";
-    label.style.width = `${CARD_WIDTH}px`;
-    label.style.minHeight = `${CARD_HEIGHT}px`;
-    label.style.pointerEvents = "none";
-    label.style.display = "grid";
-    label.style.alignContent = "center";
-    label.style.gap = "4px";
-    label.style.padding = "10px 12px";
-    label.style.border = `1px solid ${readDesignTokenValue("appChrome.panelBorder")}`;
-    label.style.borderRadius = "8px";
-    label.style.backgroundColor = readDesignTokenValue("appChrome.controlSurface");
-    label.style.color = readDesignTokenValue("appChrome.textPrimary");
-    label.style.fontFamily = readDesignTokenValue("appTypography.bodyFamily");
-    label.style.boxShadow = `0 0 24px ${readDesignTokenValue("appChrome.shellSurface")}`;
+  private createCardElement(node: WorkflowAtlas3dLayoutNode): HTMLDivElement {
+    const card = document.createElement("div");
+    card.dataset["workflowAtlasNodeId"] = node.nodeId;
+    card.style.width = `${CARD_WIDTH}px`;
+    card.style.height = `${CARD_HEIGHT}px`;
+    card.style.boxSizing = "border-box";
+    card.style.pointerEvents = "none";
+    card.style.display = "grid";
+    card.style.alignContent = "center";
+    card.style.gap = "4px";
+    card.style.padding = "10px 12px";
+    card.style.border = `1px solid ${readDesignTokenValue("appChrome.panelBorder")}`;
+    card.style.borderRadius = "8px";
+    card.style.backgroundColor = node.atlasRole === "task"
+      ? readDesignTokenValue("appChrome.controlSurface")
+      : readDesignTokenValue("appChrome.panelSurface");
+    card.style.color = readDesignTokenValue("appChrome.textPrimary");
+    card.style.fontFamily = readDesignTokenValue("appTypography.bodyFamily");
+    card.style.boxShadow = `0 0 24px ${readDesignTokenValue("appChrome.shellSurface")}`;
+    card.style.borderLeft = `4px solid ${this.layerToken(node)}`;
     const meta = document.createElement("span");
-    meta.textContent = `${node.nodeId} / ${node.line}`;
+    meta.textContent = node.atlasRole === "task"
+      ? `${node.nodeId}${node.status === undefined ? "" : ` / ${node.status}`}`
+      : node.atlasRole;
     meta.style.color = readDesignTokenValue("appChrome.textSecondary");
     meta.style.fontFamily = readDesignTokenValue("appTypography.monoFamily");
     meta.style.fontSize = "0.66rem";
+    meta.style.textTransform = "uppercase";
+    meta.style.overflow = "hidden";
+    meta.style.textOverflow = "ellipsis";
+    meta.style.whiteSpace = "nowrap";
 
     const title = document.createElement("strong");
     title.textContent = node.label;
     title.style.fontSize = "0.78rem";
+    title.style.lineHeight = "1.15";
     title.style.overflowWrap = "anywhere";
+    title.style.display = "-webkit-box";
+    title.style.webkitLineClamp = "2";
+    title.style.webkitBoxOrient = "vertical";
+    title.style.overflow = "hidden";
 
-    label.append(meta, title);
-    return label;
+    card.append(meta, title);
+    return card;
   }
 
   private installResizeObserver(canvas: HTMLCanvasElement): void {
     const updateSize = (): void => {
       const renderer = this.renderer;
+      const cssRenderer = this.cssRenderer;
       const camera = this.camera;
       if (renderer === null || camera === null) {
         return;
@@ -447,6 +477,7 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       const height = Math.max(1, canvas.clientHeight);
       renderer.setSize(width, height, false);
       renderer.setPixelRatio(window.devicePixelRatio || 1);
+      cssRenderer?.setSize(width, height);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
     };
@@ -461,12 +492,19 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
     const pointerDown = (event: PointerEvent): void => {
       if (event.button !== 0) return;
       const hit = this.hitTestNode(event);
-      if (hit === null || this.camera === null) {
+      if (hit === null) {
         this.selectNode(null);
         return;
       }
-      canvas.setPointerCapture(event.pointerId);
       this.selectNode(hit.nodeId);
+      if (!shouldStartWorkflowAtlasNodeDrag(event, hit.nodeId)) {
+        return;
+      }
+      if (this.camera === null) {
+        return;
+      }
+      event.preventDefault();
+      canvas.setPointerCapture(event.pointerId);
       const planeNormal = this.camera.getWorldDirection(new Vector3()).normalize();
       const planePoint = hit.mesh.position.clone();
       const intersection = this.pointerToPlane(event, planePoint, planeNormal);
@@ -495,6 +533,7 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       if (visual === undefined) return;
       drag.moved = drag.moved || Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 2;
       visual.mesh.position.copy(next.add(drag.offset));
+      visual.card.position.copy(visual.mesh.position);
       this.positionOverrides.set(drag.nodeId, {
         nodeId: drag.nodeId,
         x: visual.mesh.position.x,
@@ -509,6 +548,9 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       const drag = this.dragState;
       if (drag === null || drag.pointerId !== event.pointerId) return;
       this.dragState = null;
+      if (canvas.hasPointerCapture(event.pointerId)) {
+        canvas.releasePointerCapture(event.pointerId);
+      }
       if (this.controls !== null) {
         this.controls.enabled = true;
       }
@@ -577,9 +619,12 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       visual.mesh.material.color = new Color(
         selected ? readDesignTokenValue("appChrome.focusRing") : this.layerTokenByNodeId(visual.nodeId)
       );
-      visual.label.style.borderColor = selected
+      visual.element.style.borderColor = selected
         ? readDesignTokenValue("appChrome.focusRing")
         : readDesignTokenValue("appChrome.panelBorder");
+      visual.element.style.boxShadow = selected
+        ? `0 0 28px ${readDesignTokenValue("appChrome.focusRing")}`
+        : `0 0 24px ${readDesignTokenValue("appChrome.shellSurface")}`;
     }
   }
 
@@ -605,8 +650,55 @@ export class DefaultWorkflowAtlas3dScene implements WorkflowAtlas3dScene {
       prompt: "workflowAtlas.layerPrompt",
       legacy: "workflowAtlas.layerLegacy",
       external: "workflowAtlas.layerRuntime",
+      boundary: "workflowAtlas.layerBoundary",
       unknown: "appChrome.textSecondary"
     }[layer];
     return readDesignTokenValue(tokenPath);
   }
+
+  private buildEdgeCurvePoints(from: NodeVisual, to: NodeVisual): Vector3[] {
+    const start = this.edgeAnchorPosition(from, to.mesh.position);
+    const end = this.edgeAnchorPosition(to, from.mesh.position);
+    const distance = start.distanceTo(end);
+    const control = start.clone().lerp(end, 0.5).add(new Vector3(0, 0, Math.max(36, distance * 0.08)));
+    return Array.from({ length: 16 }, (_, index) => {
+      const t = index / 15;
+      return quadraticBezier(start, control, end, t);
+    });
+  }
+
+  private edgeAnchorPosition(visual: NodeVisual, toward: Vector3): Vector3 {
+    const localDirection = toward
+      .clone()
+      .sub(visual.mesh.position)
+      .applyQuaternion(visual.mesh.quaternion.clone().invert());
+    const xRatio = Math.abs(localDirection.x) / CARD_WIDTH;
+    const yRatio = Math.abs(localDirection.y) / CARD_HEIGHT;
+    const local = new Vector3(0, 0, 0);
+    if (xRatio >= yRatio) {
+      local.x = Math.sign(localDirection.x || 1) * CARD_WIDTH / 2;
+      local.y = clamp(localDirection.y, -CARD_HEIGHT / 2, CARD_HEIGHT / 2);
+    } else {
+      local.y = Math.sign(localDirection.y || 1) * CARD_HEIGHT / 2;
+      local.x = clamp(localDirection.x, -CARD_WIDTH / 2, CARD_WIDTH / 2);
+    }
+    return this.cardLocalAnchor(visual, local);
+  }
+
+  private cardLocalAnchor(visual: NodeVisual, local: Vector3): Vector3 {
+    return visual.mesh.position.clone().add(local.clone().applyQuaternion(visual.mesh.quaternion));
+  }
+}
+
+function quadraticBezier(start: Vector3, control: Vector3, end: Vector3, t: number): Vector3 {
+  const oneMinusT = 1 - t;
+  return start
+    .clone()
+    .multiplyScalar(oneMinusT * oneMinusT)
+    .add(control.clone().multiplyScalar(2 * oneMinusT * t))
+    .add(end.clone().multiplyScalar(t * t));
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
 }

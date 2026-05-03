@@ -14,6 +14,7 @@ import {
   type StarLabelPosition,
   type WorkflowAtlas3dLayoutMode,
   type WorkflowAtlas3dNodePosition,
+  type WorkflowAtlas3dSceneInput,
   type WorkflowAtlas3dSelection
 } from "@andromeda/renderer";
 import {
@@ -48,7 +49,7 @@ import { OperationsWorkspace } from "./OperationsWorkspace";
 import { ProjectViewHost } from "./ProjectViewHost";
 import { TermTooltip } from "./TermTooltip";
 import { toProjectStar } from "./toProjectStar";
-import { WorkflowAtlas3DViewport } from "./WorkflowAtlas3DView";
+import { WorkflowAtlas3DControls, WorkflowAtlas3DViewport } from "./WorkflowAtlas3DView";
 import { executionRunWorkflowAtlas3dInput } from "./workflowAtlasExecutionRunData";
 
 const PROBE_PHASE_LOADING = "loading" as const;
@@ -268,7 +269,8 @@ function buildSidePanelStyle(): CSSProperties {
 
 function buildTabRowStyle(): CSSProperties {
   return {
-    display: "flex",
+    display: "grid",
+    gridTemplateColumns: `repeat(${SIDEBAR_TABS.length}, minmax(0, 1fr))`,
     gap: "4px",
     paddingLeft: "12px",
     paddingRight: "12px",
@@ -282,7 +284,7 @@ function buildTabRowStyle(): CSSProperties {
 
 function buildTabButtonStyle(active: boolean): CSSProperties {
   return {
-    flexGrow: 1,
+    width: "100%",
     height: "30px",
     paddingLeft: "10px",
     paddingRight: "10px",
@@ -807,13 +809,19 @@ export function renderFirstRunPhase(input: FirstRunPhaseInput): ReactElement {
   );
 }
 
-type SidebarTab = "catalog" | "operations" | "observatory";
+export const SIDEBAR_TABS = ["catalog", "operations", "atlas", "observatory"] as const;
+export type SidebarTab = typeof SIDEBAR_TABS[number];
 export type ShellViewMode = "galaxy" | "project" | "workflowAtlas";
 
 export interface RendererModeState {
   readonly mode: ShellViewMode;
   readonly selectedProjectId: string | null;
   readonly transitionProjectId: string | null;
+}
+
+export interface ShellNavigationState {
+  readonly activeTab: SidebarTab;
+  readonly renderer: RendererModeState;
 }
 
 export function beginProjectModeTransition(projectId: string): RendererModeState {
@@ -849,6 +857,51 @@ export function returnToGalaxyMode(state: RendererModeState): RendererModeState 
   };
 }
 
+export function openWorkflowAtlasView(state: ShellNavigationState): ShellNavigationState {
+  return {
+    activeTab: "atlas",
+    renderer: {
+      mode: "workflowAtlas",
+      selectedProjectId: state.renderer.selectedProjectId,
+      transitionProjectId: null
+    }
+  };
+}
+
+export function closeWorkflowAtlasView(state: ShellNavigationState): ShellNavigationState {
+  return {
+    activeTab: "operations",
+    renderer: returnToGalaxyMode(state.renderer)
+  };
+}
+
+export function selectSidebarTab(
+  state: ShellNavigationState,
+  tab: SidebarTab
+): ShellNavigationState {
+  if (tab === "atlas") {
+    return openWorkflowAtlasView(state);
+  }
+  if (state.renderer.mode === "workflowAtlas") {
+    return {
+      activeTab: tab,
+      renderer: returnToGalaxyMode(state.renderer)
+    };
+  }
+  return {
+    activeTab: tab,
+    renderer: state.renderer
+  };
+}
+
+function buildWorkflowAtlasTopologySignature(input: WorkflowAtlas3dSceneInput): string {
+  const nodes = input.graph.nodes.map((node) => node.id).sort();
+  const edges = input.graph.edges
+    .map((edge) => `${edge.from}:${edge.operator}:${edge.to}:${edge.label}`)
+    .sort();
+  return JSON.stringify({ nodes, edges });
+}
+
 function MainShell(props: MainShellProps): ReactElement {
   const { catalogRoot, usageIntervalMs, sceneFactory } = props;
 
@@ -872,12 +925,17 @@ function MainShell(props: MainShellProps): ReactElement {
   const [layoutSettings, setLayoutSettings] = useState<LayoutSettings>(() => loadLayoutSettings());
   const [workflowAtlasLayoutMode, setWorkflowAtlasLayoutMode] =
     useState<WorkflowAtlas3dLayoutMode>("spine-ribs");
+  const [workflowAtlasInput, setWorkflowAtlasInput] =
+    useState<WorkflowAtlas3dSceneInput>(executionRunWorkflowAtlas3dInput);
   const [workflowAtlasSelection, setWorkflowAtlasSelection] =
     useState<WorkflowAtlas3dSelection | null>(null);
   const [workflowAtlasPositions, setWorkflowAtlasPositions] =
     useState<readonly WorkflowAtlas3dNodePosition[]>([]);
   const [workflowAtlasResetKey, setWorkflowAtlasResetKey] = useState<number>(0);
   const [workflowAtlasFocusKey, setWorkflowAtlasFocusKey] = useState<number>(0);
+  const workflowAtlasTopologySignatureRef = useRef<string>(
+    buildWorkflowAtlasTopologySignature(executionRunWorkflowAtlas3dInput)
+  );
   const labelsRafRef = useRef<number | null>(null);
   const pendingLabelsRef = useRef<readonly StarLabelPosition[] | null>(null);
   const layoutSettingsRef = useRef<LayoutSettings>(layoutSettings);
@@ -1196,20 +1254,49 @@ function MainShell(props: MainShellProps): ReactElement {
       window.clearTimeout(transitionTimeoutRef.current);
       transitionTimeoutRef.current = null;
     }
-    setActiveTab("operations");
-    setViewMode("workflowAtlas");
-    setTransitionProjectId(null);
-  }, []);
+    const next = openWorkflowAtlasView({
+      activeTab,
+      renderer: { mode: viewMode, selectedProjectId, transitionProjectId }
+    });
+    setActiveTab(next.activeTab);
+    setViewMode(next.renderer.mode);
+    setSelectedProjectId(next.renderer.selectedProjectId);
+    setTransitionProjectId(next.renderer.transitionProjectId);
+  }, [activeTab, selectedProjectId, transitionProjectId, viewMode]);
 
   const handleCloseWorkflowAtlas = useCallback((): void => {
-    setViewMode("galaxy");
+    const next = closeWorkflowAtlasView({
+      activeTab,
+      renderer: { mode: viewMode, selectedProjectId, transitionProjectId }
+    });
+    setActiveTab(next.activeTab);
+    setViewMode(next.renderer.mode);
+    setSelectedProjectId(next.renderer.selectedProjectId);
+    setTransitionProjectId(next.renderer.transitionProjectId);
     setWorkflowAtlasSelection(null);
-  }, []);
+  }, [activeTab, selectedProjectId, transitionProjectId, viewMode]);
 
   const handleWorkflowAtlasLayoutModeChange = useCallback((mode: WorkflowAtlas3dLayoutMode): void => {
     setWorkflowAtlasLayoutMode(mode);
     setWorkflowAtlasPositions([]);
   }, []);
+
+  const handleWorkflowAtlasInputChange = useCallback(
+    (input: WorkflowAtlas3dSceneInput | null): void => {
+      if (input === null) {
+        return;
+      }
+      const nextSignature = buildWorkflowAtlasTopologySignature(input);
+      if (nextSignature !== workflowAtlasTopologySignatureRef.current) {
+        workflowAtlasTopologySignatureRef.current = nextSignature;
+        setWorkflowAtlasSelection(null);
+        setWorkflowAtlasPositions([]);
+        setWorkflowAtlasResetKey((current) => current + 1);
+      }
+      setWorkflowAtlasInput(input);
+    },
+    []
+  );
 
   const handleResetWorkflowAtlasPositions = useCallback((): void => {
     setWorkflowAtlasPositions([]);
@@ -1223,12 +1310,28 @@ function MainShell(props: MainShellProps): ReactElement {
   }, [workflowAtlasSelection]);
 
   const handleSelectSidebarTab = useCallback((tab: SidebarTab): void => {
-    setActiveTab(tab);
-    if (tab !== "operations" && viewMode === "workflowAtlas") {
-      setViewMode("galaxy");
+    if (tab === "atlas") {
+      handleOpenWorkflowAtlas();
+      return;
+    }
+    const next = selectSidebarTab(
+      { activeTab, renderer: { mode: viewMode, selectedProjectId, transitionProjectId } },
+      tab
+    );
+    setActiveTab(next.activeTab);
+    setViewMode(next.renderer.mode);
+    setSelectedProjectId(next.renderer.selectedProjectId);
+    setTransitionProjectId(next.renderer.transitionProjectId);
+    if (viewMode === "workflowAtlas") {
       setWorkflowAtlasSelection(null);
     }
-  }, [viewMode]);
+  }, [
+    activeTab,
+    handleOpenWorkflowAtlas,
+    selectedProjectId,
+    transitionProjectId,
+    viewMode
+  ]);
 
   const banner = errorMessage !== null
     ? (
@@ -1320,7 +1423,7 @@ function MainShell(props: MainShellProps): ReactElement {
         >
           {workflowAtlasActive ? (
             <WorkflowAtlas3DViewport
-              input={executionRunWorkflowAtlas3dInput}
+              input={workflowAtlasInput}
               layoutMode={workflowAtlasLayoutMode}
               positionOverrides={workflowAtlasPositions}
               resetKey={workflowAtlasResetKey}
@@ -1385,7 +1488,7 @@ function MainShell(props: MainShellProps): ReactElement {
           style={buildSidePanelStyle()}
         >
           <div data-component="andromeda-tab-row" style={buildTabRowStyle()}>
-            {(["catalog", "operations", "observatory"] as const).map((tab) => {
+            {SIDEBAR_TABS.map((tab) => {
               const isActive = tab === activeTab;
               return (
                 <TermTooltip key={tab} term={`tab:${tab}` as const}>
@@ -1517,9 +1620,10 @@ function MainShell(props: MainShellProps): ReactElement {
                 stars={stars}
                 catalogRoot={catalogRoot}
                 onOpenProjectObservatory={beginProjectTransition}
+                onWorkflowAtlasInputChange={handleWorkflowAtlasInputChange}
                 workflowAtlas={{
                   active: workflowAtlasActive,
-                  input: executionRunWorkflowAtlas3dInput,
+                  input: workflowAtlasInput,
                   layoutMode: workflowAtlasLayoutMode,
                   selection: workflowAtlasSelection,
                   positionCount: workflowAtlasPositions.length,
@@ -1529,6 +1633,20 @@ function MainShell(props: MainShellProps): ReactElement {
                   onResetPositions: handleResetWorkflowAtlasPositions,
                   onFocusSelection: handleFocusWorkflowAtlasSelection
                 }}
+              />
+            </div>
+          ) : null}
+          {activeTab === "atlas" ? (
+            <div style={buildSectionBodyStyle()}>
+              <WorkflowAtlas3DControls
+                input={workflowAtlasInput}
+                layoutMode={workflowAtlasLayoutMode}
+                selection={workflowAtlasSelection}
+                positionCount={workflowAtlasPositions.length}
+                onLayoutModeChange={handleWorkflowAtlasLayoutModeChange}
+                onResetPositions={handleResetWorkflowAtlasPositions}
+                onFocusSelection={handleFocusWorkflowAtlasSelection}
+                onClose={handleCloseWorkflowAtlas}
               />
             </div>
           ) : null}
