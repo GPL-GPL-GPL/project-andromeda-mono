@@ -12,6 +12,18 @@ export interface WorkflowAtlas3dViewportRect {
   readonly height: number;
 }
 
+export interface WorkflowAtlas3dPointerDragIntent {
+  readonly button: number;
+  readonly ctrlKey: boolean;
+}
+
+export function shouldStartWorkflowAtlasNodeDrag(
+  event: WorkflowAtlas3dPointerDragIntent,
+  hitNodeId: string | null
+): boolean {
+  return event.button === 0 && event.ctrlKey && hitNodeId !== null;
+}
+
 export function screenPointToAtlasDragPlanePosition(
   camera: Camera,
   viewport: WorkflowAtlas3dViewportRect,

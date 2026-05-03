@@ -2,9 +2,14 @@ import type {
   AtlasExecutionNodeInput,
   AtlasSwarmLaneInput,
   AtlasSwarmWaveInput,
+  AtlasWorkflowEdge,
   AtlasWorkflowGraph,
+  WorkflowEdgeMetadata,
   WorkflowMetadata
 } from "../types";
+
+export const ATLAS_SYNTHETIC_START_NODE_ID = "__atlas_start";
+export const ATLAS_SYNTHETIC_END_NODE_ID = "__atlas_end";
 
 export interface BuildSwarmAtlasInput {
   readonly workflowId: string;
@@ -70,7 +75,7 @@ export function buildFleetSwarmAtlasFragment(input: BuildSwarmAtlasInput): Atlas
     ]
   );
 
-  return {
+  return withSyntheticAuditBoundaries({
     graph: {
       diagramType: "flowchart",
       direction: "LR",
@@ -107,7 +112,7 @@ export function buildFleetSwarmAtlasFragment(input: BuildSwarmAtlasInput): Atlas
         ])
       )
     }
-  };
+  });
 }
 
 export function buildExecutionTopologyAtlasFragment(
@@ -132,7 +137,7 @@ export function buildExecutionTopologyAtlasFragment(
     }))
   );
 
-  return {
+  return withSyntheticAuditBoundaries({
     graph: {
       diagramType: "flowchart",
       direction: "LR",
@@ -169,6 +174,136 @@ export function buildExecutionTopologyAtlasFragment(
         ])
       )
     }
+  });
+}
+
+export function withSyntheticAuditBoundaries(
+  fragment: AtlasGraphMetadataFragment
+): AtlasGraphMetadataFragment {
+  const taskNodes = fragment.graph.nodes.filter(
+    (node) => node.id !== ATLAS_SYNTHETIC_START_NODE_ID && node.id !== ATLAS_SYNTHETIC_END_NODE_ID
+  );
+  const taskNodeIds = new Set(taskNodes.map((node) => node.id));
+  const hardEdges = fragment.graph.edges.filter(
+    (edge) =>
+      taskNodeIds.has(edge.from) &&
+      taskNodeIds.has(edge.to) &&
+      isHardDependencyEdge(edge, fragment.metadata.edges[edge.id])
+  );
+  const hardIncoming = new Set(hardEdges.map((edge) => edge.to));
+  const hardOutgoing = new Set(hardEdges.map((edge) => edge.from));
+  const roots = taskNodes.filter((node) => !hardIncoming.has(node.id));
+  const sinks = taskNodes.filter((node) => !hardOutgoing.has(node.id));
+
+  const startNode = {
+    id: ATLAS_SYNTHETIC_START_NODE_ID,
+    label: "Start",
+    line: 0,
+    declared: true,
+    declarationCount: 1,
+    subgraphIds: []
+  };
+  const endNode = {
+    id: ATLAS_SYNTHETIC_END_NODE_ID,
+    label: "End",
+    line: 0,
+    declared: true,
+    declarationCount: 1,
+    subgraphIds: []
+  };
+  const startTargets = roots.length === 0 ? [endNode] : roots;
+  const boundaryEdges = [
+    ...startTargets.map((node, index) =>
+      buildBoundaryEdge(ATLAS_SYNTHETIC_START_NODE_ID, node.id, "starts", index)
+    ),
+    ...(roots.length === 0
+      ? []
+      : sinks.map((node, index) =>
+          buildBoundaryEdge(node.id, ATLAS_SYNTHETIC_END_NODE_ID, "finishes", index)
+        ))
+  ];
+
+  return {
+    graph: {
+      ...fragment.graph,
+      nodes: [startNode, ...taskNodes, endNode],
+      edges: [
+        ...boundaryEdges,
+        ...fragment.graph.edges.filter(
+          (edge) =>
+            edge.from !== ATLAS_SYNTHETIC_START_NODE_ID &&
+            edge.from !== ATLAS_SYNTHETIC_END_NODE_ID &&
+            edge.to !== ATLAS_SYNTHETIC_START_NODE_ID &&
+            edge.to !== ATLAS_SYNTHETIC_END_NODE_ID
+        )
+      ],
+      subgraphs: fragment.graph.subgraphs.map((subgraph) => ({
+        ...subgraph,
+        nodeIds: subgraph.nodeIds.filter((nodeId) => taskNodeIds.has(nodeId))
+      }))
+    },
+    metadata: {
+      ...fragment.metadata,
+      nodes: {
+        ...Object.fromEntries(
+          Object.entries(fragment.metadata.nodes).map(([nodeId, metadata]) => [
+            nodeId,
+            {
+              ...metadata,
+              atlasRole: metadata.atlasRole ?? "task"
+            }
+          ])
+        ),
+        [ATLAS_SYNTHETIC_START_NODE_ID]: {
+          layer: "boundary",
+          atlasRole: "start",
+          liveWired: true,
+          notes: "Synthetic audit boundary derived from dependency roots."
+        },
+        [ATLAS_SYNTHETIC_END_NODE_ID]: {
+          layer: "boundary",
+          atlasRole: "end",
+          liveWired: true,
+          notes: "Synthetic audit boundary derived from terminal dependency sinks."
+        }
+      },
+      edges: {
+        ...Object.fromEntries(
+          boundaryEdges.map((edge) => [
+            edge.id,
+            {
+              kind: "control",
+              risk: "low",
+              notes: edge.label
+            } satisfies WorkflowEdgeMetadata
+          ])
+        ),
+        ...fragment.metadata.edges
+      }
+    }
+  };
+}
+
+function isHardDependencyEdge(edge: AtlasWorkflowEdge, metadata: WorkflowEdgeMetadata | undefined): boolean {
+  if (edge.operator === "-.->") {
+    return false;
+  }
+  return metadata?.kind !== "dependency" || edge.label.toLowerCase() !== "soft dependency";
+}
+
+function buildBoundaryEdge(
+  from: string,
+  to: string,
+  label: string,
+  index: number
+): AtlasWorkflowEdge {
+  return {
+    id: `${from}->${to}@boundary:${index + 1}`,
+    from,
+    to,
+    label,
+    line: 0,
+    operator: "-->"
   };
 }
 

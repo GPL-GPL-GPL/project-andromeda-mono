@@ -20,6 +20,9 @@ import type {
   ExecutionRunCreateFleetRunFromPlanRequestPayload,
   ExecutionRunFleetCompileLanePreview
 } from "@andromeda/shared/ipc/executionRunChannels";
+import type { WorkflowAtlas3dSceneInput } from "@andromeda/renderer";
+
+import { buildWorkflowAtlasInputFromFleetPlan } from "./workflowAtlasDynamicData";
 
 type Mode = "input" | "compiling" | "preview" | "launching";
 type TargetMode = "home" | "project" | "newProject";
@@ -38,6 +41,7 @@ export interface FleetOrchestratorProps {
   readonly catalogRoot?: string;
   readonly composerStarId: string | null;
   readonly onLaunched: (result: FleetLaunchResult) => void;
+  readonly onWorkflowAtlasInputChange?: (input: WorkflowAtlas3dSceneInput | null) => void;
 }
 
 export type FleetLaunchResult =
@@ -168,6 +172,12 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
         lanesPreview: [],
         promptVersion: data.promptVersion
       });
+      props.onWorkflowAtlasInputChange?.(
+        buildWorkflowAtlasInputFromFleetPlan({
+          lanes: [],
+          versionId: data.promptVersion
+        })
+      );
       setSpecViewerOpen(true);
       setMode("preview");
       return;
@@ -178,8 +188,14 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
       lanesPreview: data.lanesPreview,
       promptVersion: data.promptVersion
     });
+    props.onWorkflowAtlasInputChange?.(
+      buildWorkflowAtlasInputFromFleetPlan({
+        lanes: data.lanesPreview,
+        versionId: data.promptVersion
+      })
+    );
     setMode("preview");
-  }, [apiAvailable, prose, buildTarget]);
+  }, [apiAvailable, prose, buildTarget, props]);
 
   const launchWavesByIndex = useMemo(() => {
     if (compileResult === null) {
@@ -241,8 +257,16 @@ export function FleetOrchestrator(props: FleetOrchestratorProps): ReactElement {
           ? prev
           : { ...prev, specMarkdown: nextMarkdown, lanesPreview: nextLanes }
       );
+      props.onWorkflowAtlasInputChange?.(
+        buildWorkflowAtlasInputFromFleetPlan({
+          lanes: nextLanes,
+          ...(compileResult?.promptVersion === undefined
+            ? {}
+            : { versionId: compileResult.promptVersion })
+        })
+      );
     },
-    []
+    [compileResult?.promptVersion, props]
   );
 
   const wavesByIndex = useMemo(() => {
