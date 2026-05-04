@@ -39,6 +39,16 @@ export { ThreeMaterialRecipeAdapter, type ShaderUniformValue } from "./materialA
 
 export { DEFAULT_DECORATION_SETTINGS, type DecorationSettings } from "./decorationSettings";
 export {
+  RendererHealthMonitor,
+  type RendererHealthIssue,
+  type RendererHealthIssueId,
+  type RendererHealthMonitorOptions,
+  type RendererHealthSessionSummary,
+  type RendererHealthSeverity,
+  type RendererHealthThresholds,
+  type RendererHealthWindow
+} from "./rendererHealthMonitor";
+export {
   BACKDROP_SETTING_LIMITS,
   DEFAULT_BACKDROP_SETTINGS,
   mergeBackdropSettings,

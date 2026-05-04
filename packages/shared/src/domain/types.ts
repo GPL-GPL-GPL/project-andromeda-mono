@@ -308,8 +308,18 @@ export interface MaterialRecipe {
 
 export interface RendererDiagnostics {
   readonly framesPerSecond: number;
+  readonly lastFrameMs: number;
+  readonly averageFrameMs: number;
+  readonly frameCount: number;
   readonly drawCalls: number;
   readonly triangleCount: number;
+  readonly devicePixelRatio: number;
+  readonly starCount: number;
+  readonly activeShipCount: number;
+  readonly geometryCount: number;
+  readonly textureCount: number;
+  readonly materialCount: number;
+  readonly shaderProgramCount: number;
   readonly geometryMemoryBytes: number;
   readonly textureMemoryBytes: number;
   readonly selectedObjectId: string | null;

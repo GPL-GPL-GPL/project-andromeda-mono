@@ -3,6 +3,7 @@ import type { Material } from "three";
 import type { MaterialRecipe } from "@andromeda/shared/domain/types";
 
 import { ThreeMaterialRecipeAdapter } from "../galaxy/materialAdapter";
+import { createShadedTokenMaterial } from "./shadedTokenMaterial";
 
 export interface RecipeMaterialFactory {
   createFromRecipe(recipe: MaterialRecipe): Material;
@@ -16,7 +17,7 @@ export class DefaultRecipeMaterialFactory implements RecipeMaterialFactory {
   }
 
   public createFromRecipe(recipe: MaterialRecipe): Material {
-    return this.adapter.createStandardMaterial(recipe);
+    return createShadedTokenMaterial(recipe);
   }
 
   protected getAdapter(): ThreeMaterialRecipeAdapter {

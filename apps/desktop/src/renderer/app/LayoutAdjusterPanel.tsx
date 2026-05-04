@@ -1,5 +1,7 @@
 import {
+  cloneElement,
   useCallback,
+  useId,
   useState,
   type CSSProperties,
   type ReactElement
@@ -28,6 +30,15 @@ const APP_FONT_STACK = '"Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, 
 const MONO_FONT_STACK = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 
 const PREVIEW_LOCS: readonly number[] = [1_000, 10_000, 100_000];
+
+const AXIS_TOOLTIPS = {
+  curve: "Chooses the math curve used to turn lines of code into this layout value.",
+  exponent: "Sets the exponent used by the power curve mode.",
+  multiplier: "Scales the raw curve output before min and max limits are applied.",
+  min: "Sets the smallest value this layout axis can produce.",
+  max: "Sets the largest value this layout axis can produce.",
+  baseOffset: "Adds a fixed starting distance before the ring-distance curve is applied."
+} as const;
 
 export type SectionKey = "size" | "ringDistance" | "decorations" | "backdrop";
 
@@ -136,6 +147,96 @@ function buildLabelStyle(): CSSProperties {
   };
 }
 
+interface ParameterLabelProps {
+  readonly children: string;
+}
+
+function ParameterLabel(props: ParameterLabelProps): ReactElement {
+  return (
+    <span style={buildLabelStyle()}>
+      {props.children}
+    </span>
+  );
+}
+
+interface ParameterControlRowProps {
+  readonly label: string;
+  readonly tooltip: string;
+  readonly children: ReactElement;
+}
+
+function buildTooltipRowStyle(): CSSProperties {
+  return {
+    ...buildRowStyle(),
+    position: "relative"
+  };
+}
+
+function buildParameterTooltipStyle(visible: boolean): CSSProperties {
+  return {
+    position: "absolute",
+    left: "calc(100% + 8px)",
+    top: "50%",
+    width: 260,
+    padding: "8px 10px",
+    backgroundColor: readDesignTokenValue("appChrome.panelSurface"),
+    color: readDesignTokenValue("appChrome.textPrimary"),
+    border: `1px solid ${readDesignTokenValue("appChrome.panelBorder")}`,
+    borderLeft: `3px solid ${readDesignTokenValue("appChrome.focusRing")}`,
+    borderRadius: 4,
+    boxShadow: `0 8px 22px ${readDesignTokenValue("appChrome.shellSurface")}`,
+    fontFamily: APP_FONT_STACK,
+    fontSize: "0.74rem",
+    lineHeight: 1.4,
+    opacity: visible ? 1 : 0,
+    pointerEvents: "none",
+    transform: visible ? "translate(0, -50%)" : "translate(-4px, -50%)",
+    transition: "opacity 80ms ease-out, transform 80ms ease-out",
+    zIndex: 8
+  };
+}
+
+function ParameterControlRow(props: ParameterControlRowProps): ReactElement {
+  const [visible, setVisible] = useState<boolean>(false);
+  const tooltipId = useId();
+
+  const show = useCallback(() => setVisible(true), []);
+  const hide = useCallback(() => setVisible(false), []);
+  const handleKeyDown = useCallback((event: { key: string }) => {
+    if (event.key === "Escape") {
+      setVisible(false);
+    }
+  }, []);
+
+  const control = cloneElement(props.children, {
+    "aria-describedby": tooltipId
+  } as Record<string, unknown>);
+
+  return (
+    <div
+      data-component="layout-parameter-row"
+      style={buildTooltipRowStyle()}
+      onPointerEnter={show}
+      onPointerLeave={hide}
+      onFocus={show}
+      onBlur={hide}
+      onKeyDown={handleKeyDown}
+    >
+      <ParameterLabel>{props.label}</ParameterLabel>
+      {control}
+      <span
+        id={tooltipId}
+        role="tooltip"
+        data-component="layout-parameter-tooltip"
+        data-visible={visible ? "true" : "false"}
+        style={buildParameterTooltipStyle(visible)}
+      >
+        {props.tooltip}
+      </span>
+    </div>
+  );
+}
+
 function buildInputStyle(): CSSProperties {
   return {
     width: "100%",
@@ -208,8 +309,7 @@ function AxisControls(props: AxisControlsProps): ReactElement {
   const { axis, onChange, previewFn } = props;
   return (
     <>
-      <div style={buildRowStyle()}>
-        <span style={buildLabelStyle()}>curve</span>
+      <ParameterControlRow label="curve" tooltip={AXIS_TOOLTIPS.curve}>
         <select
           data-control="curve-mode"
           style={buildInputStyle()}
@@ -222,10 +322,9 @@ function AxisControls(props: AxisControlsProps): ReactElement {
             <option key={mode} value={mode}>{mode}</option>
           ))}
         </select>
-      </div>
+      </ParameterControlRow>
       {axis.mode === "power" ? (
-        <div style={buildRowStyle()}>
-          <span style={buildLabelStyle()}>exponent</span>
+        <ParameterControlRow label="exponent" tooltip={AXIS_TOOLTIPS.exponent}>
           <input
             data-control="power-exponent"
             type="number"
@@ -238,10 +337,9 @@ function AxisControls(props: AxisControlsProps): ReactElement {
               onChange({ ...axis, powerExponent: Number(event.target.value) });
             }}
           />
-        </div>
+        </ParameterControlRow>
       ) : null}
-      <div style={buildRowStyle()}>
-        <span style={buildLabelStyle()}>multiplier</span>
+      <ParameterControlRow label="multiplier" tooltip={AXIS_TOOLTIPS.multiplier}>
         <input
           data-control="multiplier"
           type="number"
@@ -252,9 +350,8 @@ function AxisControls(props: AxisControlsProps): ReactElement {
             onChange({ ...axis, multiplier: Number(event.target.value) });
           }}
         />
-      </div>
-      <div style={buildRowStyle()}>
-        <span style={buildLabelStyle()}>min</span>
+      </ParameterControlRow>
+      <ParameterControlRow label="min" tooltip={AXIS_TOOLTIPS.min}>
         <input
           data-control="min"
           type="number"
@@ -265,9 +362,8 @@ function AxisControls(props: AxisControlsProps): ReactElement {
             onChange({ ...axis, min: Number(event.target.value) });
           }}
         />
-      </div>
-      <div style={buildRowStyle()}>
-        <span style={buildLabelStyle()}>max</span>
+      </ParameterControlRow>
+      <ParameterControlRow label="max" tooltip={AXIS_TOOLTIPS.max}>
         <input
           data-control="max"
           type="number"
@@ -278,7 +374,7 @@ function AxisControls(props: AxisControlsProps): ReactElement {
             onChange({ ...axis, max: Number(event.target.value) });
           }}
         />
-      </div>
+      </ParameterControlRow>
       <div data-component="axis-preview" style={buildPreviewStyle()}>
         {PREVIEW_LOCS.map((loc) => `${formatLoc(loc)} → ${previewFn(loc).toFixed(2)}`).join("  ·  ")}
       </div>
@@ -303,8 +399,7 @@ function RingAxisControls(props: RingAxisControlsProps): ReactElement {
           onChange({ ...axis, ...nextAxis });
         }}
       />
-      <div style={buildRowStyle()}>
-        <span style={buildLabelStyle()}>baseOffset</span>
+      <ParameterControlRow label="baseOffset" tooltip={AXIS_TOOLTIPS.baseOffset}>
         <input
           data-control="base-offset"
           type="number"
@@ -315,7 +410,7 @@ function RingAxisControls(props: RingAxisControlsProps): ReactElement {
             onChange({ ...axis, baseOffset: Number(event.target.value) });
           }}
         />
-      </div>
+      </ParameterControlRow>
     </>
   );
 }
@@ -329,16 +424,68 @@ const DECORATION_FIELDS: ReadonlyArray<{
   readonly key: keyof DecorationSettings;
   readonly label: string;
   readonly step: number;
+  readonly tooltip: string;
 }> = [
-  { key: "haloShellMultiplier", label: "halo shell", step: 0.05 },
-  { key: "haloRingInnerMultiplier", label: "halo ring inner", step: 0.05 },
-  { key: "haloRingOuterMultiplier", label: "halo ring outer", step: 0.05 },
-  { key: "shipSizeMultiplier", label: "ship size", step: 0.02 },
-  { key: "shipSizeFloor", label: "ship size floor", step: 0.1 },
-  { key: "shipOrbitBaseMultiplier", label: "ship orbit base", step: 0.1 },
-  { key: "shipOrbitIndexStep", label: "ship orbit step", step: 0.1 },
-  { key: "labelOffsetMultiplier", label: "label offset", step: 0.1 },
-  { key: "focusTargetRadiusRatio", label: "focus ratio", step: 0.02 }
+  {
+    key: "homePlanetRadiusMultiplier",
+    label: "home planet",
+    step: 0.1,
+    tooltip: "Scales the agent home planet and its home-target orbit radius."
+  },
+  {
+    key: "haloShellMultiplier",
+    label: "halo shell",
+    step: 0.05,
+    tooltip: "Scales the selected planet atmosphere shell relative to planet radius."
+  },
+  {
+    key: "haloRingInnerMultiplier",
+    label: "halo ring inner",
+    step: 0.05,
+    tooltip: "Sets the inner radius of the selected planet ring relative to planet radius."
+  },
+  {
+    key: "haloRingOuterMultiplier",
+    label: "halo ring outer",
+    step: 0.05,
+    tooltip: "Sets the outer radius of the selected planet ring relative to planet radius."
+  },
+  {
+    key: "shipSizeMultiplier",
+    label: "ship size",
+    step: 0.02,
+    tooltip: "Scales active mission ships relative to their target planet radius."
+  },
+  {
+    key: "shipSizeFloor",
+    label: "ship size floor",
+    step: 0.1,
+    tooltip: "Sets the minimum active mission ship size regardless of target planet size."
+  },
+  {
+    key: "shipOrbitBaseMultiplier",
+    label: "ship orbit base",
+    step: 0.1,
+    tooltip: "Sets the base active mission orbit radius relative to target planet radius."
+  },
+  {
+    key: "shipOrbitIndexStep",
+    label: "ship orbit step",
+    step: 0.1,
+    tooltip: "Adds extra orbit spacing when multiple active ships share the same target."
+  },
+  {
+    key: "labelOffsetMultiplier",
+    label: "label offset",
+    step: 0.1,
+    tooltip: "Offsets project labels above each planet relative to planet radius."
+  },
+  {
+    key: "focusTargetRadiusRatio",
+    label: "focus ratio",
+    step: 0.02,
+    tooltip: "Controls how large a focused planet appears in the viewport."
+  }
 ];
 
 function DecorationControls(props: DecorationControlsProps): ReactElement {
@@ -346,8 +493,7 @@ function DecorationControls(props: DecorationControlsProps): ReactElement {
   return (
     <>
       {DECORATION_FIELDS.map((field) => (
-        <div key={field.key} style={buildRowStyle()}>
-          <span style={buildLabelStyle()}>{field.label}</span>
+        <ParameterControlRow key={field.key} label={field.label} tooltip={field.tooltip}>
           <input
             data-control={`decoration-${field.key}`}
             type="number"
@@ -361,7 +507,7 @@ function DecorationControls(props: DecorationControlsProps): ReactElement {
               });
             }}
           />
-        </div>
+        </ParameterControlRow>
       ))}
     </>
   );
@@ -378,65 +524,79 @@ const BACKDROP_FIELDS: ReadonlyArray<{
   readonly step: number;
   readonly min?: number;
   readonly max?: number;
+  readonly tooltip: string;
 }> = [
   {
     key: "starCount",
     label: "stars",
     step: 1,
     min: BACKDROP_SETTING_LIMITS.starCount.min,
-    max: BACKDROP_SETTING_LIMITS.starCount.max
+    max: BACKDROP_SETTING_LIMITS.starCount.max,
+    tooltip: "Sets how many generated backdrop stars fill the skybox."
   },
   {
     key: "brightness",
     label: "brightness",
     step: 0.01,
     min: BACKDROP_SETTING_LIMITS.brightness.min,
-    max: BACKDROP_SETTING_LIMITS.brightness.max
+    max: BACKDROP_SETTING_LIMITS.brightness.max,
+    tooltip: "Controls the base brightness of generated backdrop stars."
   },
   {
     key: "accentRatio",
     label: "accent mix",
     step: 0.01,
     min: BACKDROP_SETTING_LIMITS.accentRatio.min,
-    max: BACKDROP_SETTING_LIMITS.accentRatio.max
+    max: BACKDROP_SETTING_LIMITS.accentRatio.max,
+    tooltip: "Controls the share of backdrop stars using the accent token color."
   },
   {
     key: "accentBrightness",
     label: "accent glow",
     step: 0.01,
     min: BACKDROP_SETTING_LIMITS.accentBrightness.min,
-    max: BACKDROP_SETTING_LIMITS.accentBrightness.max
+    max: BACKDROP_SETTING_LIMITS.accentBrightness.max,
+    tooltip: "Controls brightness for accent-colored backdrop stars."
   },
   {
     key: "distancePadding",
     label: "distance pad",
     step: 10,
     min: BACKDROP_SETTING_LIMITS.distancePadding.min,
-    max: BACKDROP_SETTING_LIMITS.distancePadding.max
+    max: BACKDROP_SETTING_LIMITS.distancePadding.max,
+    tooltip: "Adds empty space between the furthest planet and the skybox."
   },
   {
     key: "depthMultiplier",
     label: "depth",
     step: 0.05,
     min: BACKDROP_SETTING_LIMITS.depthMultiplier.min,
-    max: BACKDROP_SETTING_LIMITS.depthMultiplier.max
+    max: BACKDROP_SETTING_LIMITS.depthMultiplier.max,
+    tooltip: "Scales perceived skybox depth around the galaxy."
   },
   {
     key: "parallaxStrength",
     label: "parallax",
     step: 0.01,
     min: BACKDROP_SETTING_LIMITS.parallaxStrength.min,
-    max: BACKDROP_SETTING_LIMITS.parallaxStrength.max
+    max: BACKDROP_SETTING_LIMITS.parallaxStrength.max,
+    tooltip: "Controls how strongly the backdrop follows camera movement."
   },
-  { key: "seed", label: "seed", step: 1 }
+  {
+    key: "seed",
+    label: "seed",
+    step: 1,
+    tooltip: "Changes the deterministic generated star pattern."
+  }
 ];
+
+const BACKDROP_ENABLED_TOOLTIP = "Shows or hides the generated starfield backdrop.";
 
 function BackdropControls(props: BackdropControlsProps): ReactElement {
   const { backdrop, onChange } = props;
   return (
     <>
-      <label style={buildRowStyle()}>
-        <span style={buildLabelStyle()}>enabled</span>
+      <ParameterControlRow label="enabled" tooltip={BACKDROP_ENABLED_TOOLTIP}>
         <input
           data-control="backdrop-enabled"
           type="checkbox"
@@ -445,10 +605,9 @@ function BackdropControls(props: BackdropControlsProps): ReactElement {
             onChange({ ...backdrop, enabled: event.target.checked });
           }}
         />
-      </label>
+      </ParameterControlRow>
       {BACKDROP_FIELDS.map((field) => (
-        <div key={field.key} style={buildRowStyle()}>
-          <span style={buildLabelStyle()}>{field.label}</span>
+        <ParameterControlRow key={field.key} label={field.label} tooltip={field.tooltip}>
           <input
             data-control={`backdrop-${field.key}`}
             type="number"
@@ -464,7 +623,7 @@ function BackdropControls(props: BackdropControlsProps): ReactElement {
               });
             }}
           />
-        </div>
+        </ParameterControlRow>
       ))}
     </>
   );

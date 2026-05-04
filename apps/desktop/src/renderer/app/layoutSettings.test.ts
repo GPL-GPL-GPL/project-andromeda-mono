@@ -120,7 +120,11 @@ describe("layout settings persistence", () => {
     const tweaked: LayoutSettings = {
       size: { ...DEFAULT_LAYOUT_SETTINGS.size, mode: "linear", max: 30, multiplier: 0.005 },
       ringDistance: { ...DEFAULT_LAYOUT_SETTINGS.ringDistance, mode: "sqrt", max: 600 },
-      decorations: { ...DEFAULT_DECORATION_SETTINGS, haloShellMultiplier: 2.5 },
+      decorations: {
+        ...DEFAULT_DECORATION_SETTINGS,
+        homePlanetRadiusMultiplier: 1.8,
+        haloShellMultiplier: 2.5
+      },
       backdrop: { ...DEFAULT_BACKDROP_SETTINGS, starCount: 1200, parallaxStrength: 0.3 }
     };
     saveLayoutSettings(tweaked);
@@ -129,6 +133,7 @@ describe("layout settings persistence", () => {
     expect(loaded.size.max).toBe(30);
     expect(loaded.ringDistance.mode).toBe("sqrt");
     expect(loaded.ringDistance.max).toBe(600);
+    expect(loaded.decorations.homePlanetRadiusMultiplier).toBe(1.8);
     expect(loaded.decorations.haloShellMultiplier).toBe(2.5);
     // Untouched fields keep defaults.
     expect(loaded.decorations.shipOrbitBaseMultiplier).toBe(

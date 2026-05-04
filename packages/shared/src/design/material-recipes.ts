@@ -1,6 +1,33 @@
 import type { MaterialRecipe } from "@andromeda/shared/domain/types";
 
 export const materialRecipes = {
+  agentHomeCore: {
+    id: "agent-home-core",
+    baseColorToken: "galaxyRealms.agentHomeCore",
+    emissiveColorToken: "galaxyRealms.agentHomeHalo",
+    metalness: 0.16,
+    roughness: 0.38,
+    opacity: 1,
+    glowIntensity: 1.35,
+    shaderUniformTokens: {
+      uCoreColor: "galaxyRealms.agentHomeCore",
+      uRimColor: "galaxyRealms.agentHomeHalo",
+      uMistColor: "galaxyRealms.memoryGraphMist"
+    }
+  },
+  agentHomeHalo: {
+    id: "agent-home-halo",
+    baseColorToken: "galaxyRealms.agentHomeHalo",
+    emissiveColorToken: "galaxyRealms.agentHomeCore",
+    metalness: 0,
+    roughness: 0.88,
+    opacity: 0.2,
+    glowIntensity: 1.7,
+    shaderUniformTokens: {
+      uCoreColor: "galaxyRealms.agentHomeHalo",
+      uRimColor: "galaxyRealms.agentHomeCore"
+    }
+  },
   selectedProjectStar: {
     id: "selected-project-star",
     baseColorToken: "mechanicalWorlds.selectedProjectCore",
