@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sleeper Slides — prototype</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main id="stage" aria-live="polite">
+      <section class="slide" id="slide"></section>
+    </main>
+
+    <aside id="hud" aria-hidden="false">
+      <div class="hud-row">
+        <span class="hud-label">Deck</span>
+        <span id="deck-name" class="hud-value">main</span>
+      </div>
+      <div class="hud-row">
+        <span class="hud-label">Slide</span>
+        <span id="slide-position" class="hud-value">1 / 1</span>
+      </div>
+      <div class="hud-row" id="depth-row" hidden>
+        <span class="hud-label">Return</span>
+        <span id="return-trail" class="hud-value"></span>
+      </div>
+      <div class="hud-row hud-hint">
+        <span>← →</span><span>navigate</span>
+      </div>
+      <div class="hud-row hud-hint">
+        <span>/</span><span>enter sleeper code</span>
+      </div>
+      <div class="hud-row hud-hint">
+        <span>esc</span><span>resume main flow</span>
+      </div>
+      <div class="hud-row hud-hint">
+        <span>?</span><span>help</span>
+      </div>
+    </aside>
+
+    <div id="prompt" class="prompt" hidden>
+      <div class="prompt-card">
+        <label for="code-input">Sleeper code</label>
+        <input
+          id="code-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="12"
+          placeholder="e.g. ABC"
+        />
+        <div class="prompt-hint">enter — invoke · esc — cancel</div>
+        <div id="prompt-error" class="prompt-error" role="alert"></div>
+      </div>
+    </div>
+
+    <div id="help" class="prompt" hidden>
+      <div class="prompt-card help-card">
+        <h2>Sleeper Slides</h2>
+        <p>
+          A normal slide deck with hidden side-decks. Type a code on your clicker
+          and the matching side-deck takes over the screen. When it ends, the
+          presentation slots back into the main flow exactly where you left off.
+        </p>
+        <h3>Codes available in this demo</h3>
+        <ul id="code-list"></ul>
+        <div class="prompt-hint">esc — close</div>
+      </div>
+    </div>
+
+    <div id="sleeper-flash" class="sleeper-flash" hidden></div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
