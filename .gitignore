@@ -24,3 +24,6 @@ app-data/
 .claude/fleets/
 .claude/runtime/
 .claude/worktrees/
+.claude/
+.claude-history/
+.codex/
