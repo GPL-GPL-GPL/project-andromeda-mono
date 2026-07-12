@@ -1,11 +1,12 @@
 /**
  * Per-instance decoration multipliers consumed by `DefaultGalaxyScene` to
- * scale halo, ship, label, and focus geometry relative to each star's
- * `radius`. App.tsx pushes these into the scene via `setDecorationSettings`
+ * scale home, halo, ship, label, and focus geometry relative to scene
+ * anchors. App.tsx pushes these into the scene via `setDecorationSettings`
  * whenever the layout adjuster panel emits a change. Defaults match the
  * constants the scene shipped with before the adjuster existed.
  */
 export interface DecorationSettings {
+  readonly homePlanetRadiusMultiplier: number;
   readonly haloShellMultiplier: number;
   readonly haloRingInnerMultiplier: number;
   readonly haloRingOuterMultiplier: number;
@@ -18,6 +19,7 @@ export interface DecorationSettings {
 }
 
 export const DEFAULT_DECORATION_SETTINGS: DecorationSettings = {
+  homePlanetRadiusMultiplier: 1,
   haloShellMultiplier: 1.55,
   haloRingInnerMultiplier: 1.7,
   haloRingOuterMultiplier: 2.05,

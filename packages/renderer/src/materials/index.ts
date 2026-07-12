@@ -6,3 +6,9 @@ export {
   type InstancedRecipeMaterialFactory,
   type PerInstanceColorSlotPolicy
 } from "./instancedRecipeMaterial";
+
+export {
+  createShadedTokenMaterial,
+  setShadedTokenMaterialTime,
+  type ShadedTokenMaterialOptions
+} from "./shadedTokenMaterial";

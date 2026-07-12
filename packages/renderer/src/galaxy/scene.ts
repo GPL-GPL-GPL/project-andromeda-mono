@@ -1,4 +1,5 @@
 import {
+  AdditiveBlending,
   BufferAttribute,
   BufferGeometry as ThreeBufferGeometry,
   Color,
@@ -12,6 +13,8 @@ import {
   MeshBasicMaterial,
   OctahedronGeometry,
   PerspectiveCamera,
+  Points,
+  PointsMaterial,
   Raycaster,
   Scene,
   Vector2,
@@ -31,6 +34,10 @@ import {
   DefaultInstancedRecipeMaterialFactory,
   type InstancedRecipeMaterialFactory
 } from "../materials/instancedRecipeMaterial";
+import {
+  createShadedTokenMaterial,
+  setShadedTokenMaterialTime
+} from "../materials/shadedTokenMaterial";
 
 import {
   DEFAULT_BACKDROP_SETTINGS,
@@ -38,6 +45,11 @@ import {
   type BackdropSettings
 } from "./backdropSettings";
 import { DEFAULT_DECORATION_SETTINGS, type DecorationSettings } from "./decorationSettings";
+import {
+  RendererHealthMonitor,
+  type RendererHealthIssue,
+  type RendererHealthSessionSummary
+} from "./rendererHealthMonitor";
 import {
   ActiveAgentVisualDescriptorFactory,
   DefaultGalaxyObjectRegistry,
@@ -55,7 +67,6 @@ import {
   type SelectionHaloObjectHandle
 } from "./objects";
 import {
-  calculateSkyboxPosition,
   calculateSkyboxRadius,
   backdropTextureKey,
   createSkyboxMesh,
@@ -142,11 +153,11 @@ export interface GalaxyScene {
    */
   setSelectedStarId(starId: string | null): void;
   /**
-   * Push fresh decoration multipliers (halo, ship, label, focus). Settings
-   * apply immediately: existing halos rebuild their ring geometry and re-
-   * scale their shell; existing ships re-scale on the next frame; the next
-   * focus call uses the new ratio. Newly-spawned halos/ships pick up the
-   * current settings.
+   * Push fresh decoration multipliers (home, halo, ship, label, focus).
+   * Settings apply immediately: the home planet re-scales, existing halos
+   * rebuild their ring geometry and re-scale their shell; existing ships
+   * re-scale on the next frame; the next focus call uses the new ratio.
+   * Newly-spawned halos/ships pick up the current settings.
    */
   setDecorationSettings(settings: DecorationSettings): void;
   setBackdropSettings(settings: BackdropSettings): void;
@@ -179,10 +190,55 @@ const STAR_INSTANCE_GROWTH_FACTOR = 2;
 const RETIRED_INSTANCE_SCALE = 0;
 const AGENT_HOME_RADIUS = 18;
 const AGENT_HOME_HALO_RADIUS = 36;
+const AGENT_HOME_CORE_DETAIL = 4;
+const AGENT_HOME_HALO_DETAIL = 3;
+const AGENT_HOME_MIST_PARTICLE_COUNT = 220;
+const AGENT_HOME_MIST_EXTENT_RADIUS = AGENT_HOME_RADIUS * 4.1;
 const SCROLL_ZOOM_STEP = 18;
 const SCROLL_ZOOM_MIN_Z = 80;
 const SCROLL_ZOOM_MAX_Z = 900;
 const SKYBOX_MAX_RADIUS = defaultPerspectiveFar * 0.72;
+const MAX_DEVICE_PIXEL_RATIO = 1.5;
+const RENDERER_PROFILE_LOG_INTERVAL_MS = 2500;
+
+interface RendererFrameProfile {
+  readonly lastFrameMs: number;
+  readonly averageFrameMs: number;
+  readonly frameCount: number;
+  readonly lastLoggedAtMs: number;
+}
+
+function createInitialFrameProfile(): RendererFrameProfile {
+  return {
+    lastFrameMs: 0,
+    averageFrameMs: 0,
+    frameCount: 0,
+    lastLoggedAtMs: 0
+  };
+}
+
+function readHighResolutionNow(): number {
+  if (
+    typeof globalThis !== "undefined" &&
+    globalThis.performance !== undefined &&
+    typeof globalThis.performance.now === "function"
+  ) {
+    return globalThis.performance.now();
+  }
+  return Date.now();
+}
+
+function normalizeRendererDevicePixelRatio(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 1;
+  }
+  return Math.min(MAX_DEVICE_PIXEL_RATIO, value);
+}
+
+function isRendererProfileLoggingEnabled(): boolean {
+  const env = (import.meta as ImportMeta & { readonly env?: { readonly DEV?: boolean } }).env;
+  return env?.DEV === true;
+}
 
 interface DisposableMaterial {
   dispose(): void;
@@ -216,6 +272,60 @@ function isMesh(value: unknown): value is Mesh {
   return value instanceof Mesh;
 }
 
+function collectMaterial(
+  material: Material | readonly Material[] | null | undefined,
+  materials: Set<Material>
+): void {
+  if (material === null || material === undefined) {
+    return;
+  }
+  if (Array.isArray(material)) {
+    for (const entry of material) {
+      materials.add(entry);
+    }
+    return;
+  }
+  materials.add(material as Material);
+}
+
+function countSceneMaterials(scene: Scene | null): number {
+  if (scene === null) {
+    return 0;
+  }
+  const materials = new Set<Material>();
+  scene.traverse((object) => {
+    const material = (object as unknown as {
+      readonly material?: Material | readonly Material[];
+    }).material;
+    collectMaterial(material, materials);
+  });
+  return materials.size;
+}
+
+function buildAgentHomeMistGeometry(): ThreeBufferGeometry {
+  const positions = new Float32Array(AGENT_HOME_MIST_PARTICLE_COUNT * 3);
+  const phi = (Math.sqrt(5) - 1) * 0.5;
+  const minorRadius = AGENT_HOME_MIST_EXTENT_RADIUS * 0.22;
+  const majorRadius = AGENT_HOME_MIST_EXTENT_RADIUS * 0.72;
+
+  for (let index = 0; index < AGENT_HOME_MIST_PARTICLE_COUNT; index += 1) {
+    const u = (index * phi) % 1;
+    const v = ((index * 11) % AGENT_HOME_MIST_PARTICLE_COUNT) / AGENT_HOME_MIST_PARTICLE_COUNT;
+    const theta = u * Math.PI * 2;
+    const psi = v * Math.PI * 2;
+    const ripple = 0.72 + 0.28 * Math.sin(theta * 3 + psi * 2);
+    const radius = majorRadius + Math.cos(psi) * minorRadius * ripple;
+
+    positions[index * 3] = Math.cos(theta) * radius;
+    positions[index * 3 + 1] = Math.sin(psi) * minorRadius * 0.42;
+    positions[index * 3 + 2] = Math.sin(theta) * radius;
+  }
+
+  const geometry = new ThreeBufferGeometry();
+  geometry.setAttribute("position", new BufferAttribute(positions, 3));
+  return geometry;
+}
+
 interface StarInstanceRecord {
   readonly instanceIndex: number;
   star: ProjectStar;
@@ -223,6 +333,7 @@ interface StarInstanceRecord {
 
 type RetainedSceneVisualObjectHandle = GalaxyObjectHandle<GalaxyVisualObjectDescriptor>;
 type SceneVisualObjectHandle = RetainedSceneVisualObjectHandle | SelectionHaloObjectHandle;
+type AgentHomeObject = Mesh | Points;
 
 class SceneVisualObjectFactory
   implements GalaxyObjectFactory<GalaxyVisualObjectDescriptor, RetainedSceneVisualObjectHandle>
@@ -272,6 +383,7 @@ interface MissionShipRecord {
   readonly trailGeometry: ThreeBufferGeometry;
   readonly trailMaterial: LineBasicMaterial;
   readonly trailPositions: Float32Array;
+  readonly trailScratchPositions: Float32Array;
   readonly trailCapacity: number;
   trailWriteHead: number;
   trailValidCount: number;
@@ -328,6 +440,9 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private renderLoopStarted = false;
   private state: GalaxySceneState = initialSceneState;
   private mountedAtMs: number = 0;
+  private frameProfile: RendererFrameProfile = createInitialFrameProfile();
+  private rendererHealthMonitor: RendererHealthMonitor | null = null;
+  private effectiveDevicePixelRatio = 1;
 
   private readonly instancedMaterialFactory: InstancedRecipeMaterialFactory;
   private readonly activeAgentVisualDescriptorFactory: ActiveAgentVisualDescriptorFactory;
@@ -357,7 +472,8 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private skyboxTextureKey: string | null = null;
   private agentHomeCore: Mesh | null = null;
   private agentHomeHalo: Mesh | null = null;
-  private agentHomeGroup: Mesh[] = [];
+  private agentHomeMist: Points | null = null;
+  private agentHomeGroup: AgentHomeObject[] = [];
   /**
    * One ship mesh per active mission. Map keyed by missionId so two
    * missions on the same target each get their own glyph.
@@ -375,6 +491,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private decorationSettings: DecorationSettings = DEFAULT_DECORATION_SETTINGS;
   private backdropSettings: BackdropSettings = DEFAULT_BACKDROP_SETTINGS;
   private skyboxRadius = 0;
+  private starLabelsDirty = true;
 
   public constructor(
     instancedMaterialFactory: InstancedRecipeMaterialFactory = new DefaultInstancedRecipeMaterialFactory()
@@ -403,9 +520,52 @@ export class DefaultGalaxyScene implements GalaxyScene {
     );
   }
 
+  private elapsedSecondsSinceMount(): number {
+    return Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
+  }
+
   public setDecorationSettings(settings: DecorationSettings): void {
     this.decorationSettings = settings;
+    this.starLabelsDirty = true;
     this.applyDecorationSettingsToExistingVisuals();
+  }
+
+  private currentHomePlanetRadiusMultiplier(): number {
+    const multiplier = this.decorationSettings.homePlanetRadiusMultiplier;
+    if (!Number.isFinite(multiplier) || multiplier <= 0) {
+      return DEFAULT_DECORATION_SETTINGS.homePlanetRadiusMultiplier;
+    }
+    return multiplier;
+  }
+
+  private currentHomePlanetRadius(): number {
+    return AGENT_HOME_RADIUS * this.currentHomePlanetRadiusMultiplier();
+  }
+
+  private currentHomePulseScale(elapsedSeconds: number = this.elapsedSecondsSinceMount()): number {
+    return 1 + Math.sin(elapsedSeconds * 1.4) * 0.04;
+  }
+
+  private syncHomeAnchorSyntheticStar(): void {
+    if (this.homeAnchorStarRecord !== null) {
+      this.homeAnchorStarRecord.star = buildHomeAnchorSyntheticStar(
+        this.currentHomePlanetRadius()
+      );
+    }
+  }
+
+  private applyAgentHomeScales(pulse: number = this.currentHomePulseScale()): void {
+    const multiplier = this.currentHomePlanetRadiusMultiplier();
+    if (this.agentHomeCore !== null) {
+      this.agentHomeCore.scale.setScalar(multiplier);
+    }
+    if (this.agentHomeHalo !== null) {
+      this.agentHomeHalo.scale.setScalar(multiplier * pulse);
+    }
+    if (this.agentHomeMist !== null) {
+      this.agentHomeMist.scale.setScalar(multiplier);
+    }
+    this.syncHomeAnchorSyntheticStar();
   }
 
   public setBackdropSettings(settings: BackdropSettings): void {
@@ -487,6 +647,8 @@ export class DefaultGalaxyScene implements GalaxyScene {
   private applyDecorationSettingsToExistingVisuals(): void {
     const settings = this.decorationSettings;
 
+    this.applyAgentHomeScales();
+
     const halo = this.currentSelectionHaloHandle();
     if (halo !== null) {
       this.selectionHaloObjectFactory.syncToCurrentStar(halo);
@@ -551,8 +713,9 @@ export class DefaultGalaxyScene implements GalaxyScene {
       const devicePixelRatioValue =
         typeof globalThis !== "undefined" &&
         typeof (globalThis as { devicePixelRatio?: number }).devicePixelRatio === "number"
-          ? (globalThis as { devicePixelRatio: number }).devicePixelRatio
+          ? normalizeRendererDevicePixelRatio((globalThis as { devicePixelRatio: number }).devicePixelRatio)
           : 1;
+      this.effectiveDevicePixelRatio = devicePixelRatioValue;
       renderer.setPixelRatio(devicePixelRatioValue);
       renderer.setSize(initialWidth, initialHeight, false);
 
@@ -593,25 +756,38 @@ export class DefaultGalaxyScene implements GalaxyScene {
       this.mountedCanvas = canvas;
 
       this.mountedAtMs = Date.now();
+      this.frameProfile = createInitialFrameProfile();
+      this.rendererHealthMonitor = isRendererProfileLoggingEnabled()
+        ? new RendererHealthMonitor({}, this.mountedAtMs)
+        : null;
+      this.starLabelsDirty = true;
       // Static camera by user request — animation loop only renders frames and
       // applies a slow pulse on agent home so the scene doesn't feel frozen.
       // Camera position stays at the user's last scroll-zoom value.
       renderer.setAnimationLoop(() => {
-        this.advanceAgentHomePulse();
-        this.advanceActiveMissionShips();
-        this.advanceSelectionHalo();
-        this.advanceFocusAnimation();
-        if (this.controls !== null) {
-          this.controls.update();
+        const frameStartedAtMs = readHighResolutionNow();
+        const nowMs = Date.now();
+        const elapsedSeconds = Math.max(0, (nowMs - this.mountedAtMs) / 1000);
+        this.advanceShaderUniforms(elapsedSeconds);
+        this.advanceAgentHomePulse(elapsedSeconds);
+        this.advanceActiveMissionShips(nowMs, elapsedSeconds);
+        this.advanceSelectionHalo(elapsedSeconds);
+        const focusMoved = this.advanceFocusAnimation();
+        const controlsMoved = this.controls?.update() ?? false;
+        if (focusMoved || controlsMoved) {
+          this.starLabelsDirty = true;
+          this.updateSkyboxTransform();
         }
-        this.updateSkyboxTransform();
         this.renderFrame();
         this.publishStarLabels();
+        this.recordFrameProfile(frameStartedAtMs);
       });
       this.renderLoopStarted = true;
+      const initialRenderStartedAtMs = readHighResolutionNow();
       if (!this.renderFrame()) {
         throw new Error(this.state.lastError ?? "Galaxy scene initial render failed.");
       }
+      this.recordFrameProfile(initialRenderStartedAtMs);
 
       this.state = {
         status: "mounted",
@@ -714,6 +890,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       instancedStarCount: this.starRecords.size,
       lastFrameAt: new Date().toISOString()
     };
+    this.starLabelsDirty = true;
 
     // Stars moved or arrived — re-sync any active mission rings to the
     // updated positions. Cheap (touches only rings already in the map).
@@ -746,11 +923,6 @@ export class DefaultGalaxyScene implements GalaxyScene {
     // NOT dispose immediately. Transition outbound/orbiting ships into
     // `returning` so they fly back to home with the bee trail still
     // recording. Ships already returning stay as-is.
-    for (const [, ship] of this.activeMissionShips) {
-      if (incoming.has(ship.targetStarId === "" ? "" : "")) {
-        // unreachable — placeholder removed below
-      }
-    }
     for (const [missionId, ship] of this.activeMissionShips) {
       if (incoming.has(missionId)) {
         // Mission still active: leave the ship in whatever phase it's in.
@@ -815,7 +987,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       if (this.homeAnchorStarRecord === null) {
         this.homeAnchorStarRecord = {
           instanceIndex: -1,
-          star: buildHomeAnchorSyntheticStar()
+          star: buildHomeAnchorSyntheticStar(this.currentHomePlanetRadius())
         };
       }
       return this.homeAnchorStarRecord;
@@ -886,6 +1058,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     // Bee trail: ring buffer of recent positions; geometry pre-allocated at
     // capacity so resizing the buffer is a `count` mutation, not a realloc.
     const trailPositions = new Float32Array(TRAIL_CAPACITY * 3);
+    const trailScratchPositions = new Float32Array(TRAIL_CAPACITY * 3);
     const trailGeometry = new ThreeBufferGeometry();
     const trailAttribute = new BufferAttribute(trailPositions, 3);
     trailAttribute.setUsage(35048); // DynamicDrawUsage value (avoids importing the constant)
@@ -918,6 +1091,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       trailGeometry,
       trailMaterial,
       trailPositions,
+      trailScratchPositions,
       trailCapacity: TRAIL_CAPACITY,
       trailWriteHead: 0,
       trailValidCount: 0,
@@ -1000,14 +1174,15 @@ export class DefaultGalaxyScene implements GalaxyScene {
     const cameraEnd = targetEnd.clone().add(currentOffset.normalize().multiplyScalar(distance));
 
     this.focusAnimation = { targetEnd, cameraEnd };
+    this.starLabelsDirty = true;
   }
 
-  private advanceFocusAnimation(): void {
+  private advanceFocusAnimation(): boolean {
     const focus = this.focusAnimation;
     const camera = this.camera;
     const controls = this.controls;
     if (focus === null || camera === null || controls === null) {
-      return;
+      return false;
     }
     controls.target.lerp(focus.targetEnd, DefaultGalaxyScene.FOCUS_LERP_ALPHA);
     camera.position.lerp(focus.cameraEnd, DefaultGalaxyScene.FOCUS_LERP_ALPHA);
@@ -1018,6 +1193,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       camera.position.copy(focus.cameraEnd);
       this.focusAnimation = null;
     }
+    return true;
   }
 
   private publishStarLabels(): void {
@@ -1027,8 +1203,12 @@ export class DefaultGalaxyScene implements GalaxyScene {
     if (callback === null || camera === null || canvas === null) {
       return;
     }
+    if (!this.starLabelsDirty) {
+      return;
+    }
     if (this.starRecords.size === 0) {
       callback([]);
+      this.starLabelsDirty = false;
       return;
     }
     const width = canvas.clientWidth || canvas.width || 1;
@@ -1057,14 +1237,13 @@ export class DefaultGalaxyScene implements GalaxyScene {
       });
     }
     callback(labels);
+    this.starLabelsDirty = false;
   }
 
-  private advanceActiveMissionShips(): void {
+  private advanceActiveMissionShips(now: number, elapsedSeconds: number): void {
     if (this.activeMissionShips.size === 0) {
       return;
     }
-    const now = Date.now();
-    const elapsedSeconds = Math.max(0, (now - this.mountedAtMs) / 1000);
 
     for (const ship of this.activeMissionShips.values()) {
       switch (ship.phase.kind) {
@@ -1072,7 +1251,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
           this.advanceShipOutbound(ship, now);
           break;
         case "orbiting":
-          this.advanceShipOrbit(ship, elapsedSeconds);
+          this.advanceShipOrbit(ship, elapsedSeconds, now);
           break;
         case "returning":
           this.advanceShipReturning(ship, now);
@@ -1161,7 +1340,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     return count;
   }
 
-  private advanceShipOrbit(ship: MissionShipRecord, elapsedSeconds: number): void {
+  private advanceShipOrbit(ship: MissionShipRecord, elapsedSeconds: number, nowMs: number): void {
     if (ship.phase.kind !== "orbiting") {
       return;
     }
@@ -1170,7 +1349,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       // Target dropped while orbiting — head home.
       ship.phase = {
         kind: "returning",
-        startedAtMs: Date.now(),
+        startedAtMs: nowMs,
         fromPosition: ship.mesh.position.clone()
       };
       return;
@@ -1248,7 +1427,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
       // home->planet outbound trace) sandwiched into orbital samples.
       // The polyline then visibly jumps back through home position
       // every few ticks once an orbiting agent's buffer fills up.
-      const ordered = new Float32Array(ship.trailCapacity * 3);
+      const ordered = ship.trailScratchPositions;
       for (let i = 0; i < ship.trailCapacity; i += 1) {
         const src = ((ship.trailWriteHead + i) % ship.trailCapacity) * 3;
         const dst = i * 3;
@@ -1364,12 +1543,11 @@ export class DefaultGalaxyScene implements GalaxyScene {
     }
   }
 
-  private advanceSelectionHalo(): void {
+  private advanceSelectionHalo(elapsedSeconds: number): void {
     const halo = this.currentSelectionHaloHandle();
     if (halo === null) {
       return;
     }
-    const elapsedSeconds = Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
     this.selectionHaloObjectFactory.advance(halo, elapsedSeconds);
   }
 
@@ -1380,14 +1558,25 @@ export class DefaultGalaxyScene implements GalaxyScene {
   public sampleDiagnostics(): RendererDiagnostics {
     const renderer = this.renderer;
     const sampledAt = new Date().toISOString();
+    const frame = this.frameProfile;
     if (renderer === null) {
       return {
         framesPerSecond: 0,
+        lastFrameMs: frame.lastFrameMs,
+        averageFrameMs: frame.averageFrameMs,
+        frameCount: frame.frameCount,
         drawCalls: 0,
         triangleCount: 0,
+        devicePixelRatio: this.effectiveDevicePixelRatio,
+        starCount: this.starRecords.size,
+        activeShipCount: this.activeMissionShips.size,
+        geometryCount: 0,
+        textureCount: 0,
+        materialCount: 0,
+        shaderProgramCount: 0,
         geometryMemoryBytes: 0,
         textureMemoryBytes: 0,
-        selectedObjectId: null,
+        selectedObjectId: this.selectedStarId,
         sampledAt
       };
     }
@@ -1396,18 +1585,90 @@ export class DefaultGalaxyScene implements GalaxyScene {
       info?: {
         render?: { calls?: number; triangles?: number };
         memory?: { geometries?: number; textures?: number };
+        programs?: readonly unknown[] | null;
       };
     }).info;
+    const geometryCount = info?.memory?.geometries ?? 0;
+    const textureCount = info?.memory?.textures ?? 0;
+    const averageFrameMs = frame.averageFrameMs;
 
     return {
-      framesPerSecond: 0,
+      framesPerSecond: averageFrameMs > 0 ? 1000 / averageFrameMs : 0,
+      lastFrameMs: frame.lastFrameMs,
+      averageFrameMs,
+      frameCount: frame.frameCount,
       drawCalls: info?.render?.calls ?? 0,
       triangleCount: info?.render?.triangles ?? 0,
-      geometryMemoryBytes: info?.memory?.geometries ?? 0,
-      textureMemoryBytes: info?.memory?.textures ?? 0,
-      selectedObjectId: null,
+      devicePixelRatio: this.effectiveDevicePixelRatio,
+      starCount: this.starRecords.size,
+      activeShipCount: this.activeMissionShips.size,
+      geometryCount,
+      textureCount,
+      materialCount: countSceneMaterials(this.scene),
+      shaderProgramCount: info?.programs?.length ?? 0,
+      geometryMemoryBytes: geometryCount,
+      textureMemoryBytes: textureCount,
+      selectedObjectId: this.selectedStarId,
       sampledAt
     };
+  }
+
+  private recordFrameProfile(frameStartedAtMs: number): void {
+    const frameEndedAtMs = readHighResolutionNow();
+    const lastFrameMs = Math.max(0, frameEndedAtMs - frameStartedAtMs);
+    const current = this.frameProfile;
+    const averageFrameMs =
+      current.frameCount === 0
+        ? lastFrameMs
+        : current.averageFrameMs * 0.9 + lastFrameMs * 0.1;
+    this.frameProfile = {
+      ...current,
+      lastFrameMs,
+      averageFrameMs,
+      frameCount: current.frameCount + 1
+    };
+    this.logRendererProfileIfDue(frameEndedAtMs);
+  }
+
+  private logRendererProfileIfDue(nowMs: number): void {
+    const monitor = this.rendererHealthMonitor;
+    if (monitor === null) {
+      return;
+    }
+    if (nowMs - this.frameProfile.lastLoggedAtMs < RENDERER_PROFILE_LOG_INTERVAL_MS) {
+      return;
+    }
+    this.frameProfile = {
+      ...this.frameProfile,
+      lastLoggedAtMs: nowMs
+    };
+    for (const issue of monitor.record(this.sampleDiagnostics(), nowMs)) {
+      this.logRendererHealthIssue(issue);
+    }
+  }
+
+  private logRendererHealthIssue(issue: RendererHealthIssue): void {
+    if (issue.severity === "critical") {
+      console.error("GalaxyScene health issue", issue.id, issue);
+      return;
+    }
+    if (issue.severity === "warning") {
+      console.warn("GalaxyScene health issue", issue.id, issue);
+      return;
+    }
+    console.info("GalaxyScene health issue", issue.id, issue);
+  }
+
+  private logRendererHealthSummary(): void {
+    const monitor = this.rendererHealthMonitor;
+    if (monitor === null) {
+      return;
+    }
+    const summary: RendererHealthSessionSummary = monitor.summarize(Date.now());
+    if (summary.sampleCount > 0) {
+      console.info("GalaxyScene health summary", summary);
+    }
+    this.rendererHealthMonitor = null;
   }
 
   private installSkyboxBackdrop(scene: Scene): void {
@@ -1486,7 +1747,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     if (mesh === null || camera === null) {
       return;
     }
-    mesh.position.copy(calculateSkyboxPosition(camera.position, this.backdropSettings));
+    mesh.position.copy(camera.position).multiplyScalar(1 - this.backdropSettings.parallaxStrength);
   }
 
   private applySkyboxVisibility(): void {
@@ -1517,41 +1778,56 @@ export class DefaultGalaxyScene implements GalaxyScene {
   }
 
   private installAgentHome(scene: Scene): void {
-    const coreColor = new Color(readDesignTokenValue("galaxyRealms.agentHomeCore"));
-    const haloColor = new Color(readDesignTokenValue("galaxyRealms.agentHomeHalo"));
-
-    // Using MeshBasicMaterial here intentionally: it routes through a no-lighting
-    // flat path that always compiles under WebGL2, while MeshStandardMaterial
-    // requires a populated light list to avoid washed-out output. The agent
-    // home doesn't need PBR shading to read as a glowing core.
-    const coreGeometry = new IcosahedronGeometry(AGENT_HOME_RADIUS, 1);
-    const coreMaterial = new MeshBasicMaterial({
-      color: coreColor,
-      transparent: false
+    const coreGeometry = new IcosahedronGeometry(AGENT_HOME_RADIUS, AGENT_HOME_CORE_DETAIL);
+    const coreMaterial = createShadedTokenMaterial(materialRecipes.agentHomeCore, {
+      rimStrength: 1.52,
+      surfaceDepth: 0.74,
+      mistStrength: 0.44,
+      bandFrequency: 10.5,
+      pulseStrength: 0.32
     });
     const core = new Mesh(coreGeometry, coreMaterial);
+    core.name = "agent-home-core";
     scene.add(core);
 
-    const haloGeometry = new IcosahedronGeometry(AGENT_HOME_HALO_RADIUS, 2);
-    const haloMaterial = new MeshBasicMaterial({
-      color: haloColor,
-      transparent: true,
-      opacity: 0.18,
-      depthWrite: false
+    const haloGeometry = new IcosahedronGeometry(AGENT_HOME_HALO_RADIUS, AGENT_HOME_HALO_DETAIL);
+    const haloMaterial = createShadedTokenMaterial(materialRecipes.agentHomeHalo, {
+      blending: AdditiveBlending,
+      depthWrite: false,
+      rimStrength: 1.68,
+      surfaceDepth: 0.24,
+      mistStrength: 0.66,
+      bandFrequency: 5.5,
+      pulseStrength: 0.46
     });
     const halo = new Mesh(haloGeometry, haloMaterial);
+    halo.name = "agent-home-halo";
     scene.add(halo);
+
+    const mistGeometry = buildAgentHomeMistGeometry();
+    const mistMaterial = new PointsMaterial({
+      color: new Color(readDesignTokenValue("galaxyRealms.memoryGraphMist")),
+      size: 0.82,
+      transparent: true,
+      opacity: 0.48,
+      sizeAttenuation: true,
+      depthWrite: false,
+      blending: AdditiveBlending
+    });
+    const mist = new Points(mistGeometry, mistMaterial);
+    mist.name = "agent-home-memory-mist";
+    scene.add(mist);
 
     this.agentHomeCore = core;
     this.agentHomeHalo = halo;
-    this.agentHomeGroup = [core, halo];
+    this.agentHomeMist = mist;
+    this.agentHomeGroup = [core, halo, mist];
+    this.applyAgentHomeScales();
   }
 
   private installAmbientLighting(scene: Scene): void {
-    // No-op for now: project star instanced material and agent home both use
-    // MeshBasicMaterial which ignores lights. Keeping this method as a stable
-    // insertion point for future PBR upgrades once the realm-level
-    // MeshStandardMaterial paths are wired into the main scene.
+    // Shader-backed planet materials carry their own token-driven light model.
+    // Keep this as the future insertion point for measured PBR paths.
     void scene;
   }
 
@@ -1673,18 +1949,38 @@ export class DefaultGalaxyScene implements GalaxyScene {
     }
   }
 
-  private advanceAgentHomePulse(): void {
+  private advanceShaderUniforms(elapsedSeconds: number): void {
+    setShadedTokenMaterialTime(this.starInstanceMaterial, elapsedSeconds);
+    setShadedTokenMaterialTime(
+      this.agentHomeCore?.material as Material | readonly Material[] | null | undefined,
+      elapsedSeconds
+    );
+    setShadedTokenMaterialTime(
+      this.agentHomeHalo?.material as Material | readonly Material[] | null | undefined,
+      elapsedSeconds
+    );
+  }
+
+  private advanceAgentHomePulse(elapsedSeconds: number): void {
     const core = this.agentHomeCore;
     const halo = this.agentHomeHalo;
     if (core === null || halo === null) {
       return;
     }
-    const elapsedSeconds = Math.max(0, (Date.now() - this.mountedAtMs) / 1000);
-    const pulse = 1 + Math.sin(elapsedSeconds * 1.4) * 0.04;
+    const multiplier = this.currentHomePlanetRadiusMultiplier();
+    const pulse = this.currentHomePulseScale(elapsedSeconds);
     core.rotation.y = elapsedSeconds * 0.24;
     core.rotation.x = elapsedSeconds * 0.11;
     halo.rotation.y = -elapsedSeconds * 0.08;
-    halo.scale.setScalar(pulse);
+    halo.scale.setScalar(multiplier * pulse);
+
+    const mist = this.agentHomeMist;
+    if (mist !== null) {
+      const mistPulse = 1 + Math.sin(elapsedSeconds * 0.88) * 0.025;
+      mist.rotation.y = elapsedSeconds * 0.055;
+      mist.rotation.z = Math.sin(elapsedSeconds * 0.18) * 0.08;
+      mist.scale.setScalar(multiplier * mistPulse);
+    }
   }
 
   private writeInstanceTransforms(): void {
@@ -1774,6 +2070,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.renderer.setSize(nextWidth, nextHeight, false);
     this.camera.aspect = nextWidth / nextHeight;
     this.camera.updateProjectionMatrix();
+    this.starLabelsDirty = true;
   }
 
   private renderFrame(): boolean {
@@ -1815,6 +2112,8 @@ export class DefaultGalaxyScene implements GalaxyScene {
   }
 
   private async teardownInternals(): Promise<void> {
+    this.logRendererHealthSummary();
+
     if (this.resizeObserver !== null) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -1882,6 +2181,7 @@ export class DefaultGalaxyScene implements GalaxyScene {
     this.agentHomeGroup = [];
     this.agentHomeCore = null;
     this.agentHomeHalo = null;
+    this.agentHomeMist = null;
     if (this.scene !== null) {
       this.scene.traverse((object) => {
         if (!isMesh(object)) {
@@ -1935,7 +2235,8 @@ function hashStringToAngle(s: string): number {
   return ((h >>> 0) / 0xffffffff) * Math.PI * 2;
 }
 
-function buildHomeAnchorSyntheticStar(): ProjectStar {
+function buildHomeAnchorSyntheticStar(radius: number = AGENT_HOME_RADIUS): ProjectStar {
+  const safeRadius = Number.isFinite(radius) && radius > 0 ? radius : AGENT_HOME_RADIUS;
   return {
     catalogEntry: {
       id: ANDROMEDA_HOME_STAR_ID,
@@ -1961,7 +2262,7 @@ function buildHomeAnchorSyntheticStar(): ProjectStar {
       lifecycle: "selected"
     },
     position: { x: HOME_ANCHOR_X, y: HOME_ANCHOR_Y, z: HOME_ANCHOR_Z },
-    radius: AGENT_HOME_RADIUS,
+    radius: safeRadius,
     surfaceDensity: 0,
     lodState: "standard",
     overlays: [],

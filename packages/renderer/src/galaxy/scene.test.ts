@@ -50,6 +50,7 @@ interface ScenePeek {
   starHighWaterMark: number;
   decorationSettings: typeof DEFAULT_DECORATION_SETTINGS;
   backdropSettings: typeof DEFAULT_BACKDROP_SETTINGS;
+  getStarRecordForTarget: (targetStarId: string) => { star: ProjectStar } | undefined;
 }
 
 function peek(scene: DefaultGalaxyScene): ScenePeek {
@@ -57,6 +58,30 @@ function peek(scene: DefaultGalaxyScene): ScenePeek {
 }
 
 describe("DefaultGalaxyScene.setStars diffing", () => {
+  it("reports safe renderer profiling defaults before mount", () => {
+    const scene = new DefaultGalaxyScene();
+    scene.setStars([makeStar("alpha", 0, 0), makeStar("beta", 10, 0)]);
+
+    expect(scene.sampleDiagnostics()).toMatchObject({
+      framesPerSecond: 0,
+      lastFrameMs: 0,
+      averageFrameMs: 0,
+      frameCount: 0,
+      drawCalls: 0,
+      triangleCount: 0,
+      devicePixelRatio: 1,
+      starCount: 2,
+      activeShipCount: 0,
+      geometryCount: 0,
+      textureCount: 0,
+      materialCount: 0,
+      shaderProgramCount: 0,
+      geometryMemoryBytes: 0,
+      textureMemoryBytes: 0,
+      selectedObjectId: null
+    });
+  });
+
   it("assigns stable instance indices to stars across calls", () => {
     const scene = new DefaultGalaxyScene();
     const initial = [makeStar("alpha", 0, 0), makeStar("beta", 10, 0), makeStar("gamma", 20, 0)];
@@ -115,6 +140,7 @@ describe("DefaultGalaxyScene.setDecorationSettings", () => {
     const scene = new DefaultGalaxyScene();
     const tweaked = {
       ...DEFAULT_DECORATION_SETTINGS,
+      homePlanetRadiusMultiplier: 2.25,
       haloShellMultiplier: 3.0,
       shipOrbitBaseMultiplier: 4.0,
       focusTargetRadiusRatio: 0.30
@@ -124,8 +150,30 @@ describe("DefaultGalaxyScene.setDecorationSettings", () => {
     const internals = peek(scene);
 
     expect(internals.decorationSettings.haloShellMultiplier).toBe(3.0);
+    expect(internals.decorationSettings.homePlanetRadiusMultiplier).toBe(2.25);
     expect(internals.decorationSettings.shipOrbitBaseMultiplier).toBe(4.0);
     expect(internals.decorationSettings.focusTargetRadiusRatio).toBe(0.30);
+  });
+
+  it("applies the home planet multiplier to the synthetic home target radius", () => {
+    const scene = new DefaultGalaxyScene();
+    const internals = peek(scene);
+
+    scene.setDecorationSettings({
+      ...DEFAULT_DECORATION_SETTINGS,
+      homePlanetRadiusMultiplier: 2
+    });
+    const initialHome = internals.getStarRecordForTarget("andromeda-home");
+
+    expect(initialHome?.star.radius).toBe(36);
+
+    scene.setDecorationSettings({
+      ...DEFAULT_DECORATION_SETTINGS,
+      homePlanetRadiusMultiplier: 3
+    });
+    const updatedHome = internals.getStarRecordForTarget("andromeda-home");
+
+    expect(updatedHome?.star.radius).toBe(54);
   });
 
   it("starts with the documented decoration defaults", () => {

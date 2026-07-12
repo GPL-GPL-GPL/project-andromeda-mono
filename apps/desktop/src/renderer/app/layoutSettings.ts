@@ -153,6 +153,10 @@ function mergeDecorations(
     return fallback;
   }
   return {
+    homePlanetRadiusMultiplier: asNumber(
+      stored.homePlanetRadiusMultiplier,
+      fallback.homePlanetRadiusMultiplier
+    ),
     haloShellMultiplier: asNumber(stored.haloShellMultiplier, fallback.haloShellMultiplier),
     haloRingInnerMultiplier: asNumber(stored.haloRingInnerMultiplier, fallback.haloRingInnerMultiplier),
     haloRingOuterMultiplier: asNumber(stored.haloRingOuterMultiplier, fallback.haloRingOuterMultiplier),
